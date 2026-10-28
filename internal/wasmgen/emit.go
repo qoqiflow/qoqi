@@ -294,6 +294,39 @@ func (e *emitter) instr(in *inst) {
 	case kFast:
 		e.fast(in)
 
+	case kInitSlot:
+		// Made with its final shape, it has the slot: the field is set
+		// there; made the first time, its shape grows (rt_init_field)
+		e.get(in.args[0])
+		e.cur.byte(opI32WrapI64)
+		e.cur.set(e.tmp)
+		e.cur.get(e.tmp)
+		e.loadAt(12) // len
+		e.cur.i32c(int32(in.n))
+		e.cur.byte(opI32GtU)
+		e.cur.ifVoid()
+		e.cur.get(e.tmp)
+		e.loadAt(20) // slots
+		e.get(in.args[2])
+		e.cur.storeI64(uint32(8 + 8*in.n))
+		e.cur.byte(opElse)
+		e.get(in.args[0])
+		e.get(in.args[1])
+		e.get(in.args[2])
+		e.cur.call(e.g.index["rt_init_field"])
+		e.cur.end()
+
+	case kSiteDone:
+		e.cur.i32c(int32(in.n))
+		e.loadAt(0)
+		e.cur.byte(opI32Eqz)
+		e.cur.ifVoid()
+		e.cur.i32c(int32(in.n))
+		e.get(in.args[0])
+		e.cur.i32c(int32(in.t1))
+		e.cur.call(e.g.index["rt_site_done"])
+		e.cur.end()
+
 	case kCellRaw:
 		e.get(in.args[0])
 		e.put(in.dest)

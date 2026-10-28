@@ -321,6 +321,38 @@ EXPORT(rt_new_object) Value rt_new_object(u32 kind, Value name, u32 nfields) {
 	return mk_ptr(o);
 }
 
+// A struct made where it was made before: with the shape it had once its
+// fields were set, which the site keeps (rt_site_done). The generated code
+// sets each field in its slot.
+EXPORT(rt_new_site) Value rt_new_site(Shape **site, u32 kind, Value name, u32 nfields) {
+	Shape *s = *site;
+	if (!s) {
+		return rt_new_object(kind, name, nfields);
+	}
+	u32 size = sizeof(Object) + 8 + 8 * nfields;
+	if (!gc_room(size)) {
+		return signal_gc();
+	}
+	Object *o = gc_alloc(T_OBJECT, size);
+	o->shape = s;
+	Buf *b = (Buf *)(o + 1);
+	b->h.type = T_BUF;
+	b->h.size = 8 + 8 * nfields;
+	o->slots = b;
+	o->cap = o->len = nfields;
+	for (u32 i = 0; i < nfields; i++) {
+		b->items[i] = V_NULL;
+	}
+	return mk_ptr(o);
+}
+
+EXPORT(rt_site_done) void rt_site_done(Shape **site, Value v, u32 nfields) {
+	Object *o = object_of(v);
+	if (o && o->len == nfields && o->shape->nkeys == nfields) {
+		*site = o->shape;
+	}
+}
+
 // ---- Functions and cells ----
 
 EXPORT(rt_new_func) Value rt_new_func(u32 index, u32 arity, Value name, u32 nups) {

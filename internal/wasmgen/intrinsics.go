@@ -62,6 +62,8 @@ var intrinsics = map[string]intrinsic{
 	"rt_slice":        {"lllll", "l", cSuspend},
 
 	"rt_new_object": {"ili", "l", cSuspend},
+	"rt_new_site":   {"iili", "l", cSuspend},
+	"rt_site_done":  {"ili", "", cPure},
 	"rt_new_array":  {"i", "l", cSuspend},
 	"rt_new_func":   {"iili", "l", cSuspend},
 	"rt_new_cell":   {"l", "l", cSuspend},
