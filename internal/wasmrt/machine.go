@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -93,7 +94,7 @@ func machineOf(ctx context.Context) *Machine { return ctx.Value(machineKey{}).(*
 
 func compiledOf(ctx context.Context, res *wasmgen.Result) (*compiledProgram, error) {
 	sharedOnce.Do(func() {
-		shared = wazero.NewRuntime(context.Background())
+		shared = wazero.NewRuntimeWithConfig(context.Background(), wazero.NewRuntimeConfig().WithCompilationCache(diskCache()))
 		rtCompiled, rtErr = shared.CompileModule(countingCtx(context.Background()), runtimeWasm)
 	})
 	if rtErr != nil {
@@ -742,4 +743,16 @@ func (m *Machine) entry(name string) api.Function {
 	f := m.program.ExportedFunction(name)
 	m.inst.entries[name] = f
 	return f
+}
+
+// diskCache keeps what wazero compiled across processes, in the user's
+// cache: qoqi run compiles the runtime once, and a program again only
+// when it changed. In memory only when there is no such folder.
+func diskCache() wazero.CompilationCache {
+	if dir, err := os.UserCacheDir(); err == nil {
+		if cache, err := wazero.NewCompilationCacheWithDir(filepath.Join(dir, "qoqi", "wasm")); err == nil {
+			return cache
+		}
+	}
+	return wazero.NewCompilationCache()
 }
