@@ -2,7 +2,6 @@ package wasmrt
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,9 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
 
 	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
@@ -67,35 +68,54 @@ type Config struct {
 	OnIdle func(m *Machine) error
 }
 
-// compiled keeps what wazero compiled, for every machine of the process:
-// the runtime is compiled once, and a program thawed again and again is
-// not compiled each time. wazero drops compiled code once no module uses
-// it, so keeper, a runtime that is never closed, holds every module
-// compiled once (keep).
+// All machines of the process share one wazero runtime, where every
+// module is compiled once: the runtime, each program, and the host module
+// of each program, whose functions find their machine in the context of
+// the call (machineOf). Each machine instantiates the three under names of
+// its own, the program's imports resolved to its own instances.
 var (
-	compiled   = wazero.NewCompilationCache()
-	keeper     wazero.Runtime
-	keeperOnce sync.Once
-	kept       sync.Map // sha256 of a module -> wazero.CompiledModule
+	shared     wazero.Runtime
+	sharedOnce sync.Once
+	rtCompiled wazero.CompiledModule
+	rtErr      error
+	programs   sync.Map // *wasmgen.Result -> *compiledProgram
+	instances  atomic.Int64
 )
 
-func keep(ctx context.Context, wasm []byte) {
-	keeperOnce.Do(func() {
-		keeper = wazero.NewRuntimeWithConfig(context.Background(), wazero.NewRuntimeConfig().WithCompilationCache(compiled))
+type compiledProgram struct {
+	program, host wazero.CompiledModule
+}
+
+type machineKey struct{}
+
+func machineOf(ctx context.Context) *Machine { return ctx.Value(machineKey{}).(*Machine) }
+
+func compiledOf(ctx context.Context, res *wasmgen.Result) (*compiledProgram, error) {
+	sharedOnce.Do(func() {
+		shared = wazero.NewRuntime(context.Background())
+		rtCompiled, rtErr = shared.CompileModule(context.Background(), runtimeWasm)
 	})
-	key := sha256.Sum256(wasm)
-	if _, ok := kept.Load(key); ok {
-		return
+	if rtErr != nil {
+		return nil, fmt.Errorf("the runtime: %w", rtErr)
 	}
-	if mod, err := keeper.CompileModule(ctx, wasm); err == nil {
-		kept.Store(key, mod)
+	if c, ok := programs.Load(res); ok {
+		return c.(*compiledProgram), nil
 	}
+	host, err := hostModule(res).Compile(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the host module: %w", err)
+	}
+	program, err := shared.CompileModule(ctx, res.Wasm)
+	if err != nil {
+		return nil, fmt.Errorf("the program: %w", err)
+	}
+	c, _ := programs.LoadOrStore(res, &compiledProgram{program: program, host: host})
+	return c.(*compiledProgram), nil
 }
 
 // Machine is a program instantiated, ready to run.
 type Machine struct {
 	ctx     context.Context
-	rt      wazero.Runtime
 	runtime api.Module
 	program api.Module
 	host    api.Module
@@ -105,9 +125,10 @@ type Machine struct {
 	natives *vm.VM
 	exports map[string]api.Function
 
-	exit    error // the program asked to end
-	failed  error // a host function failed for a reason of its own
-	callers []int // the places of the calls in progress, once unwound to see them
+	hostFns []func(args []uint64) uint64 // what each host import does, for this machine
+	exit    error                        // the program asked to end
+	failed  error                        // a host function failed for a reason of its own
+	callers []int                        // the places of the calls in progress, once unwound to see them
 	sched   *scheduler
 
 	clock   func() int64
@@ -122,7 +143,7 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	if cfg.Out == nil {
 		cfg.Out = os.Stdout
 	}
-	m := &Machine{ctx: ctx, res: res, cfg: cfg, natives: cfg.Natives, exports: map[string]api.Function{},
+	m := &Machine{res: res, cfg: cfg, natives: cfg.Natives, exports: map[string]api.Function{},
 		wakes: make(chan *task, 256), done: make(chan struct{})}
 	if m.natives == nil {
 		m.natives = vm.NewVM()
@@ -130,15 +151,30 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	m.natives.SetOutput(cfg.Out)
 	m.natives.SetBlocking(m.blocking)
 
-	keep(ctx, runtimeWasm)
-	keep(ctx, res.Wasm)
-	m.rt = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCompilationCache(compiled))
-	if err := m.hostModule(); err != nil {
-		m.Close()
+	c, err := compiledOf(ctx, res)
+	if err != nil {
 		return nil, err
 	}
-	rtMod, err := m.rt.InstantiateWithConfig(ctx, runtimeWasm, wazero.NewModuleConfig().WithName("rt"))
-	if err != nil {
+	n := instances.Add(1)
+	var rtMod, hostMod api.Module
+	m.ctx = experimental.WithImportResolver(context.WithValue(ctx, machineKey{}, m), func(name string) api.Module {
+		switch name {
+		case "rt":
+			return rtMod
+		case "host":
+			return hostMod
+		}
+		return nil
+	})
+	m.hostFns = make([]func(args []uint64) uint64, len(res.Hosts))
+	for i, h := range res.Hosts {
+		m.hostFns[i] = m.hostFunction(h.Name)
+	}
+	if hostMod, err = shared.InstantiateModule(m.ctx, c.host, wazero.NewModuleConfig().WithName(fmt.Sprintf("host#%d", n))); err != nil {
+		return nil, fmt.Errorf("the host module: %w", err)
+	}
+	m.host = hostMod
+	if rtMod, err = shared.InstantiateModule(m.ctx, rtCompiled, wazero.NewModuleConfig().WithName(fmt.Sprintf("rt#%d", n))); err != nil {
 		m.Close()
 		return nil, fmt.Errorf("the runtime: %w", err)
 	}
@@ -152,7 +188,7 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 			return nil, errors.New("the memory cannot hold the program")
 		}
 	}
-	prog, err := m.rt.InstantiateWithConfig(ctx, res.Wasm, wazero.NewModuleConfig().WithName("program"))
+	prog, err := shared.InstantiateModule(m.ctx, c.program, wazero.NewModuleConfig().WithName(fmt.Sprintf("program#%d", n)))
 	if err != nil {
 		m.Close()
 		return nil, fmt.Errorf("the program: %w", err)
@@ -339,9 +375,12 @@ func frameParts(stack []vm.StackFrame) []string {
 
 // ---- Host functions ----
 
-func (m *Machine) hostModule() error {
-	b := m.rt.NewHostModuleBuilder("host")
+// hostModule is the host module of a program: each function calls what
+// its machine made of it (hostFns).
+func hostModule(res *wasmgen.Result) wazero.HostModuleBuilder {
+	b := shared.NewHostModuleBuilder("host")
 	b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
+		m := machineOf(ctx)
 		f := api.DecodeF64(stack[0])
 		text := strconv.FormatFloat(f, 'g', -1, 64)
 		m.mem.Write(uint32(stack[1]), []byte(text))
@@ -349,6 +388,7 @@ func (m *Machine) hostModule() error {
 	}), []api.ValueType{api.ValueTypeF64, api.ValueTypeI32}, []api.ValueType{api.ValueTypeI32}).Export("format_float")
 
 	b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
+		m := machineOf(ctx)
 		src, n, dst, room := uint32(stack[0]), uint32(stack[1]), uint32(stack[2]), uint32(stack[3])
 		data, _ := m.mem.Read(src, n)
 		q := strconv.Quote(string(data))
@@ -362,24 +402,21 @@ func (m *Machine) hostModule() error {
 		stack[0] = api.EncodeF64(math.Mod(api.DecodeF64(stack[0]), api.DecodeF64(stack[1])))
 	}), []api.ValueType{api.ValueTypeF64, api.ValueTypeF64}, []api.ValueType{api.ValueTypeF64}).Export("fmod")
 
-	for _, h := range m.res.Hosts {
-		h := h
-		params := make([]api.ValueType, h.Arity)
-		for i := range params {
-			params[i] = api.ValueTypeI64
+	for i, h := range res.Hosts {
+		i, arity := i, h.Arity
+		params := make([]api.ValueType, arity)
+		for j := range params {
+			params[j] = api.ValueTypeI64
 		}
-		fn := m.hostFunction(h.Name)
 		b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
-			args := append([]uint64(nil), stack[:h.Arity]...)
-			r := fn(args)
+			args := append([]uint64(nil), stack[:arity]...)
+			r := machineOf(ctx).hostFns[i](args)
 			if len(stack) > 0 {
 				stack[0] = r
 			}
 		}), params, []api.ValueType{api.ValueTypeI64}).Export(h.Name)
 	}
-	host, err := b.Instantiate(m.ctx)
-	m.host = host
-	return err
+	return b
 }
 
 // hostFunction is what a host import does.

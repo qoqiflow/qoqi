@@ -247,7 +247,7 @@ void methods_roots(void (*mark)(Value));
 
 // ---- Mark ----
 
-#define STACK_MAX (1 << 18)
+#define STACK_MAX (1 << 15) // more is traced again from the heap
 static u32 mark_stack[STACK_MAX];
 static u32 msp;
 static int overflowed;
