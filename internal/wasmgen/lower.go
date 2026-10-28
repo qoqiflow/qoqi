@@ -70,6 +70,8 @@ type inst struct {
 	overridden bool
 
 	handler int // the block a failure here goes to, or -1 (see handlers)
+
+	stage *stageMeta // a stage of a flow: what it is called and what is alive there
 }
 
 type block struct {
@@ -529,7 +531,7 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 		l.emit(&inst{k: kRet})
 
 	case ir.OpCall:
-		return l.call(in, d)
+		return l.call(in, d, rest)
 
 	case ir.OpNewStruct, ir.OpNewVariant:
 		name, _ := in.Operands[0].(ir.Constant).Val.(string)
@@ -625,7 +627,7 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 	return nil
 }
 
-func (l *lowerer) call(in *ir.Instruction, d int) error {
+func (l *lowerer) call(in *ir.Instruction, d int, rest []*ir.Instruction) error {
 	args, err := l.args(in.Operands[1:])
 	if err != nil {
 		return err
@@ -640,13 +642,20 @@ func (l *lowerer) call(in *ir.Instruction, d int) error {
 		l.emit(&inst{k: kDyn, dest: d, args: append([]arg{f}, args...)})
 		return nil
 	}
-	if _, defined := l.g.defined[name]; defined {
-		want := len(l.g.defined[name].Params)
+	if fn, defined := l.g.defined[name]; defined {
+		want := len(fn.Params)
 		if want != len(args) {
 			return fmt.Errorf("a call of %s with %d arguments, it takes %d", name, len(args), want)
 		}
+		if fn.Step {
+			l.stepCall(fn, d, args)
+			return nil
+		}
 		l.emit(&inst{k: kCall, dest: d, name: name, args: args})
 		return nil
+	}
+	if name == "std.flow.passStage" && len(rest) > 0 && rest[0].Op == ir.OpStage {
+		return l.stage(d, rest[0])
 	}
 	switch name {
 	case "println", "print", "panic":
@@ -845,4 +854,56 @@ func (l *lowerer) runtimeFirst(rt, name string, d int, args []arg) {
 	l.emit(&inst{k: kHost, dest: d, name: name, args: args})
 	l.emit(&inst{k: kJmp, t1: done.id})
 	l.cur = done
+}
+
+// stepCall is a call of a step of a flow: the runtime of flows is asked
+// first (the host), and may answer it, with what the step returned once
+// already; otherwise the program calls it as any function.
+//
+//	cur:  a = host.$step_ask(name, args...); br a, yes, no
+//	yes:  dest = host.$step_answer(); jmp done
+//	no:   dest = fn(args...); jmp done
+func (l *lowerer) stepCall(fn *ir.Function, d int, args []arg) {
+	a := l.out.reg()
+	if d == 0 {
+		d = l.out.reg()
+	}
+	yes, no, done := l.out.newBlock(), l.out.newBlock(), l.out.newBlock()
+	l.emit(&inst{k: kHost, dest: a, name: "$step_ask", args: append([]arg{v(l.g.statics.str(fn.Name))}, args...)})
+	l.emit(&inst{k: kBr, args: []arg{r(a)}, t1: yes.id, t2: no.id})
+	l.cur = yes
+	l.emit(&inst{k: kHost, dest: d, name: "$step_answer"})
+	l.emit(&inst{k: kJmp, t1: done.id})
+	l.cur = no
+	l.emit(&inst{k: kCall, dest: d, name: fn.Name, args: args})
+	l.emit(&inst{k: kJmp, t1: done.id})
+	l.cur = done
+}
+
+// stage is `stage name;` in a flow: the host is told, with the variables
+// alive there, which it keeps as data. It is where an instance can be
+// taken up from (StartAtStage): wasmgen notes where the call is and
+// where each variable is in the frame of the function.
+func (l *lowerer) stage(d int, at *ir.Instruction) error {
+	name, _ := at.Operands[0].(ir.Constant).Val.(string)
+	meta := &stageMeta{name: name}
+	args := []arg{v(l.g.statics.str(name))}
+	for i := 2; i+1 < len(at.Operands); i += 2 {
+		variable, _ := at.Operands[i].(ir.Constant).Val.(string)
+		rr, ok := regOf(at.Operands[i+1])
+		if !ok {
+			return fmt.Errorf("stage %s: %s is not in a register", name, variable)
+		}
+		meta.vars = append(meta.vars, variable)
+		meta.regs = append(meta.regs, rr.ID)
+		args = append(args, r(rr.ID))
+	}
+	l.emit(&inst{k: kHost, dest: d, name: "$stage", args: args, stage: meta})
+	return nil
+}
+
+type stageMeta struct {
+	name string
+	vars []string
+	regs []int
 }

@@ -61,6 +61,18 @@ type FuncInfo struct {
 	Arity     int
 	NameValue uint64 // the static text of its name
 	Helper    bool
+	Step      bool // a step of a flow
+}
+
+// StageInfo is where a stage of a flow is in the function that passes it:
+// the case of the call that passes it, and where each variable alive
+// there is in a frame of the function. An instance is taken up from the
+// stage by a frame made so, rewound (wasmrt's StartAtStage).
+type StageInfo struct {
+	Case      int
+	FrameSize int             // bytes: the i64 locals, then the state
+	Locals    map[string]int  // a variable: its local, a word of the frame
+	Cells     map[string]bool // a variable closures capture: its local holds a cell
 }
 
 // MethodInfo is a method of a type, for rt_def_method.
@@ -90,6 +102,7 @@ type Result struct {
 	Methods    []MethodInfo
 	Onces      int
 	Selectors  int
+	Stages     map[string]map[string]StageInfo // by function, then by stage
 	Places     []Place
 	Hosts      []HostImport
 
@@ -113,6 +126,7 @@ type gen struct {
 	places    []Place
 	placeOf   map[Place]int
 	selectors map[string]int // the names of methods asked for on values, numbered
+	stages    map[string]map[string]StageInfo
 	mod       module
 }
 
@@ -142,6 +156,7 @@ func Generate(prog *ir.Program, opts Options) (*Result, error) {
 		index:     map[string]uint32{},
 		placeOf:   map[Place]int{},
 		selectors: map[string]int{},
+		stages:    map[string]map[string]StageInfo{},
 	}
 	if g.statics.base == 0 {
 		g.statics.base = 1 << 16
@@ -299,9 +314,11 @@ func (g *gen) run() (*Result, error) {
 	// What the host makes when the program starts: function values,
 	// methods. Their names are statics too, so they are written last.
 	for i, f := range g.fns {
-		res.Funcs = append(res.Funcs, FuncInfo{
-			Name: f.name, Arity: len(f.params), NameValue: g.statics.str(f.name), Helper: i >= len(g.prog.Functions),
-		})
+		info := FuncInfo{Name: f.name, Arity: len(f.params), NameValue: g.statics.str(f.name), Helper: i >= len(g.prog.Functions)}
+		if !info.Helper {
+			info.Step = g.prog.Functions[i].Step
+		}
+		res.Funcs = append(res.Funcs, info)
 	}
 	for _, m := range g.prog.Methods {
 		if i, ok := g.funcIndex[m.Func]; ok {
@@ -313,6 +330,7 @@ func (g *gen) run() (*Result, error) {
 		}
 	}
 	res.Selectors = len(g.selectors)
+	res.Stages = g.stages
 
 	g.mod.table = true
 	end := g.statics.end()
@@ -528,7 +546,7 @@ func (g *gen) place(f *lfn, pos token.Position) int32 {
 // those that take any number of arguments, how many.
 func hostKey(in *inst) string {
 	switch in.name {
-	case "print", "print_line", "panic":
+	case "print", "print_line", "panic", "$step_ask", "$stage":
 		return fmt.Sprintf("%s/%d", in.name, len(in.args))
 	}
 	return in.name
