@@ -679,6 +679,10 @@ func (l *lowerer) call(in *ir.Instruction, d int) error {
 			l.rt(d, rt, args...)
 			return nil
 		}
+		if rt, ok := nativeFirst[name]; ok && len(args) == len(intrinsics[rt].params) {
+			l.runtimeFirst(rt, name, d, args)
+			return nil
+		}
 		l.emit(&inst{k: kHost, dest: d, name: name, args: args})
 	}
 	return nil
@@ -816,6 +820,29 @@ func (l *lowerer) typeTest(name string, d int, value, descriptor arg) {
 
 	l.cur = host
 	l.emit(&inst{k: kHost, dest: d, name: name, args: []arg{value, descriptor}})
+	l.emit(&inst{k: kJmp, t1: done.id})
+	l.cur = done
+}
+
+// runtimeFirst calls a native the runtime does when it can, the host when
+// it gives 0:
+//
+//	cur:  t = rt(args); brzero t, host, ok
+//	ok:   dest = t; jmp done
+//	host: dest = host.name(args); jmp done
+func (l *lowerer) runtimeFirst(rt, name string, d int, args []arg) {
+	t := l.out.reg()
+	if d == 0 {
+		d = l.out.reg()
+	}
+	ok, host, done := l.out.newBlock(), l.out.newBlock(), l.out.newBlock()
+	l.rt(t, rt, args...)
+	l.emit(&inst{k: kBrZero, args: []arg{r(t)}, t1: host.id, t2: ok.id})
+	l.cur = ok
+	l.emit(&inst{k: kMov, dest: d, args: []arg{r(t)}})
+	l.emit(&inst{k: kJmp, t1: done.id})
+	l.cur = host
+	l.emit(&inst{k: kHost, dest: d, name: name, args: args})
 	l.emit(&inst{k: kJmp, t1: done.id})
 	l.cur = done
 }

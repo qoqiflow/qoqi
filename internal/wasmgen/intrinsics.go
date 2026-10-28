@@ -94,6 +94,47 @@ var intrinsics = map[string]intrinsic{
 	"rt_frame_pop":  {"i", "i", cPure},
 }
 
+// Natives the runtime does when it can, and leaves to the host otherwise
+// (it gives the word 0): std.strings, where Go's unicode package matters
+// only past ASCII, and failures are said by the host as the VM says them.
+var nativeFirst = map[string]string{
+	"std.strings.byteLength":  "rt_str_byte_length",
+	"std.strings.upper":       "rt_str_upper",
+	"std.strings.lower":       "rt_str_lower",
+	"std.strings.trim":        "rt_str_trim",
+	"std.strings.trimStart":   "rt_str_trim_start",
+	"std.strings.trimEnd":     "rt_str_trim_end",
+	"std.strings.indexOf":     "rt_str_index_of",
+	"std.strings.lastIndexOf": "rt_str_last_index_of",
+	"std.strings.substring":   "rt_str_substring",
+	"std.strings.split":       "rt_str_split",
+	"std.strings.join":        "rt_str_join",
+	"std.strings.replace":     "rt_str_replace",
+	"std.strings.repeat":      "rt_str_repeat",
+	"std.strings.hash":        "rt_str_hash",
+}
+
+func init() {
+	for name, sig := range map[string]intrinsic{
+		"rt_str_byte_length":   {"l", "l", cPure},
+		"rt_str_upper":         {"l", "l", cSuspend},
+		"rt_str_lower":         {"l", "l", cSuspend},
+		"rt_str_trim":          {"l", "l", cSuspend},
+		"rt_str_trim_start":    {"l", "l", cSuspend},
+		"rt_str_trim_end":      {"l", "l", cSuspend},
+		"rt_str_index_of":      {"ll", "l", cPure},
+		"rt_str_last_index_of": {"ll", "l", cPure},
+		"rt_str_substring":     {"lll", "l", cSuspend},
+		"rt_str_split":         {"ll", "l", cSuspend},
+		"rt_str_join":          {"ll", "l", cSuspend},
+		"rt_str_replace":       {"lll", "l", cSuspend},
+		"rt_str_repeat":        {"ll", "l", cSuspend},
+		"rt_str_hash":          {"l", "l", cPure},
+	} {
+		intrinsics[name] = sig
+	}
+}
+
 // Natives the runtime does itself: they change what they are given.
 var nativeIntrinsics = map[string]string{
 	"std.arrays.cutLast": "rt_arr_cut_last",
