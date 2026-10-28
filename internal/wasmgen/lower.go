@@ -21,26 +21,28 @@ import (
 type kind int
 
 const (
-	kMov     kind = iota // dest = a0
-	kBin                 // dest = a0 op a1
-	kUn                  // dest = op a0
-	kJmp                 // go to t1
-	kBr                  // a0 is not false ? t1 : t2
-	kBrZero              // a0 is the word 0 ? t1 : t2
-	kRet                 // return a0, or null
-	kCall                // dest = name(args): a function of the program
-	kRT                  // dest = the runtime's name(args)
-	kHost                // dest = the host's name(args)
-	kDyn                 // dest = a0(args...): a function value
-	kTry                 // a failure from here goes to t1; go on at t2
-	kEndTry              // the last kTry no longer holds
-	kCellNew             // the local of captured dest = a new cell holding a0
-	kCellRaw             // dest = the cell of captured register a0
-	kUpCell              // dest = the cell of upvalue n of this closure
-	kLoadUp              // dest = the value of upvalue n
-	kStoreUp             // the value of upvalue n = a0
-	kSetUp               // upvalue n of the function a0 = the cell a1
-	kFast                // an operation on an array or an object, done here when it can be (name: which)
+	kMov      kind = iota // dest = a0
+	kBin                  // dest = a0 op a1
+	kUn                   // dest = op a0
+	kJmp                  // go to t1
+	kBr                   // a0 is not false ? t1 : t2
+	kBrZero               // a0 is the word 0 ? t1 : t2
+	kRet                  // return a0, or null
+	kCall                 // dest = name(args): a function of the program
+	kRT                   // dest = the runtime's name(args)
+	kHost                 // dest = the host's name(args)
+	kDyn                  // dest = a0(args...): a function value
+	kTry                  // a failure from here goes to t1; go on at t2
+	kEndTry               // the last kTry no longer holds
+	kCellNew              // the local of captured dest = a new cell holding a0
+	kCellRaw              // dest = the cell of captured register a0
+	kUpCell               // dest = the cell of upvalue n of this closure
+	kLoadUp               // dest = the value of upvalue n
+	kStoreUp              // the value of upvalue n = a0
+	kSetUp                // upvalue n of the function a0 = the cell a1
+	kFast                 // an operation on an array or an object, done here when it can be (name: which)
+	kInitSlot             // field n of a0, being made at a site (a1 its name): its slot, or rt_init_field
+	kSiteDone             // a0 is made at the site n, of t1 fields: the site keeps its shape
 )
 
 // An arg is a register, a value, or an i32.
@@ -207,6 +209,16 @@ type lowerer struct {
 	text map[int]string // registers that only ever hold a text constant
 	used map[int]bool   // those of them read as values
 	made map[int]bool   // registers just made by NEW*, set field by field
+	site map[int]*site  // of them, those made at a site that keeps their shape
+}
+
+// site is a place a struct is made, its fields set one after the other:
+// once made, the object has its final shape, which the site keeps, and
+// the next ones are made with it.
+type site struct {
+	at     uint32 // the static that keeps the shape
+	fields int
+	next   int // the next field set
 }
 
 func (g *gen) lower(fn *ir.Function) (*lfn, error) {
@@ -280,6 +292,7 @@ func (g *gen) lower(fn *ir.Function) (*lfn, error) {
 	for i, b := range fn.Blocks {
 		l.cur = out.blocks[i]
 		l.made = map[int]bool{}
+		l.site = map[int]*site{}
 		if b == fn.EntryBlock || (fn.EntryBlock == nil && i == 0) {
 			l.prologue()
 		}
@@ -547,8 +560,31 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 				}
 			}
 		}
-		l.rt(d, "rt_new_object", raw(kindNum), v(l.g.statics.str(name)), raw(fields))
+		// The fields, in the order they are set: all known, each once,
+		// the object is made with its final shape from the second time on
+		var names []string
+		distinct := map[string]bool{}
+		for _, next := range rest {
+			if next.Op == ir.OpSetField && len(next.Operands) > 1 {
+				if rr, ok := regOf(next.Operands[0]); ok && rr.ID == d {
+					key, isText := next.Operands[1].(ir.Constant).Val.(string)
+					if !isText || distinct[key] {
+						names = nil
+						break
+					}
+					distinct[key] = true
+					names = append(names, key)
+				}
+			}
+		}
 		l.made[d] = true
+		if len(names) > 0 && len(names) == fields && !l.out.captured[d] {
+			at := l.g.statics.cache()
+			l.site[d] = &site{at: at, fields: fields}
+			l.rt(d, "rt_new_site", raw(int(at)), raw(kindNum), v(l.g.statics.str(name)), raw(fields))
+		} else {
+			l.rt(d, "rt_new_object", raw(kindNum), v(l.g.statics.str(name)), raw(fields))
+		}
 
 	case ir.OpSetField:
 		target, err := l.operand(in.Operands[0])
@@ -560,7 +596,14 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 		if err != nil {
 			return err
 		}
-		if l.made[target.reg] && !l.out.captured[target.reg] {
+		if st := l.site[target.reg]; st != nil && st.next < st.fields {
+			l.emit(&inst{k: kInitSlot, args: []arg{target, v(l.g.statics.str(name)), value}, n: st.next})
+			st.next++
+			if st.next == st.fields {
+				l.emit(&inst{k: kSiteDone, args: []arg{target}, n: int(st.at), t1: st.fields})
+				delete(l.site, target.reg)
+			}
+		} else if l.made[target.reg] && !l.out.captured[target.reg] {
 			l.rt(0, "rt_init_field", target, v(l.g.statics.str(name)), value)
 		} else {
 			l.emit(&inst{k: kFast, name: "set_field", args: []arg{target, v(l.g.statics.str(name)), value}, n: int(l.g.statics.cache())})

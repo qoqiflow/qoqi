@@ -272,7 +272,7 @@ func (g *gen) run() (*Result, error) {
 		}
 	}
 	// Every function with frames pushes and pops them; every check traces
-	for _, name := range []string{"rt_frame_push", "rt_frame_pop", "rt_trace", "rt_catch", "rt_callee", "rt_overflow", "rt_div_zero"} {
+	for _, name := range []string{"rt_frame_push", "rt_frame_pop", "rt_trace", "rt_catch", "rt_callee", "rt_overflow", "rt_div_zero", "rt_init_field", "rt_site_done"} {
 		g.rtUsed[name] = true
 	}
 	var rtNames []string

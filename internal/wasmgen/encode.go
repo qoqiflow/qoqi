@@ -41,6 +41,7 @@ const (
 	opI32Eq             = 0x46
 	opI32Ne             = 0x47
 	opI32LtU            = 0x49
+	opI32GtU            = 0x4B
 	opI32GeU            = 0x4F
 	opI64Eqz            = 0x50
 	opI64Eq             = 0x51
