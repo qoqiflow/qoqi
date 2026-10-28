@@ -56,6 +56,8 @@ type scheduler struct {
 	slots    []uint32
 	nextSlot uint32
 	lastPark *task
+	mainDone bool
+	result   uint64 // what main returned
 }
 
 type sliceEnd int
@@ -70,21 +72,26 @@ const (
 // schedule runs main, and the tasks it starts, to the end of the program.
 func (m *Machine) schedule(entry string, args []uint64) (vm.Value, error) {
 	s := &scheduler{tasks: map[int64]*task{}, nextSlot: 1}
-	m.sched = s
-	defer func() { m.sched = nil }()
 	main := &task{id: 0, slot: 0, status: taskReady, entry: entry, params: append([]uint64{nullBits}, args...)}
 	m.rtCall("rt_task_new", 0, nullBits)
 	s.main = main
 	s.tasks[0] = main
 	s.ready = []*task{main}
+	m.sched = s
+	return m.loop()
+}
 
-	var result uint64
-	mainDone := false
+// loop passes the turn around until the program ends, or is frozen.
+func (m *Machine) loop() (vm.Value, error) {
+	s := m.sched
 	for {
-		t := m.next(s)
+		t, err := m.next(s)
+		if err != nil {
+			return vm.NewNull(), err
+		}
 		if t == nil {
-			if mainDone && s.others == 0 {
-				return m.finish(s, result)
+			if s.mainDone && s.others == 0 {
+				return m.finish(s, s.result)
 			}
 			return vm.NewNull(), m.deadlock(s)
 		}
@@ -93,15 +100,15 @@ func (m *Machine) schedule(entry string, args []uint64) (vm.Value, error) {
 		case sliceParked:
 			s.lastPark = t
 		case sliceEnded:
-			if t == main {
-				mainDone = true
-				result = value
+			if t == s.main {
+				s.mainDone = true
+				s.result = value
 				t.status = taskEnded
 				continue
 			}
 			m.ended(s, t, nil)
 		case sliceFailed:
-			if t == main {
+			if t == s.main {
 				return vm.NewNull(), err
 			}
 			failure, _ := err.(*vm.RuntimeError)
@@ -112,23 +119,41 @@ func (m *Machine) schedule(entry string, args []uint64) (vm.Value, error) {
 		case sliceLeft:
 			return vm.NewNull(), err
 		}
-		if mainDone && s.others == 0 {
-			return m.finish(s, result)
+		if s.mainDone && s.others == 0 {
+			return m.finish(s, s.result)
 		}
 	}
 }
 
-// next is the task whose turn it is, waiting for the clock if every task
-// that can go on waits for it.
-func (m *Machine) next(s *scheduler) *task {
+// next is the task whose turn it is. When none can go on, the OnIdle
+// hook is asked first, if there is one (which may freeze the program);
+// otherwise the clock is waited for, if a task waits for it.
+func (m *Machine) next(s *scheduler) (*task, error) {
 	for {
 		if len(s.ready) > 0 {
 			t := s.ready[0]
 			s.ready = s.ready[1:]
-			return t
+			return t, nil
+		}
+		if m.cfg.OnIdle != nil {
+			m.wakeDue(s)
+			if len(s.ready) > 0 {
+				continue
+			}
+			if s.mainDone && s.others == 0 {
+				return nil, nil
+			}
+			if err := m.cfg.OnIdle(m); err != nil {
+				return nil, err
+			}
+			m.wakeDue(s) // the hook may have waited for the clock
+			if len(s.ready) > 0 {
+				continue
+			}
+			return nil, nil
 		}
 		if len(s.outside) == 0 {
-			return nil
+			return nil, nil
 		}
 		sort.SliceStable(s.outside, func(i, j int) bool { return s.outside[i].until.Before(s.outside[j].until) })
 		t := s.outside[0]
@@ -140,6 +165,31 @@ func (m *Machine) next(s *scheduler) *task {
 		t.resumed, t.resumeVal = true, falseBits
 		s.ready = append(s.ready, t)
 	}
+}
+
+// wakeDue makes ready the tasks the clock has come for, earliest first.
+func (m *Machine) wakeDue(s *scheduler) {
+	now := time.Now()
+	sort.SliceStable(s.outside, func(i, j int) bool { return s.outside[i].until.Before(s.outside[j].until) })
+	for len(s.outside) > 0 && !s.outside[0].until.After(now) {
+		t := s.outside[0]
+		s.outside = s.outside[1:]
+		t.status = taskReady
+		t.resumed, t.resumeVal = true, falseBits
+		s.ready = append(s.ready, t)
+	}
+}
+
+// NextWake is, from the OnIdle hook, the earliest moment a task waits for
+// the clock until, or the zero time if none does.
+func (m *Machine) NextWake() time.Time {
+	var next time.Time
+	for _, t := range m.sched.outside {
+		if next.IsZero() || t.until.Before(next) {
+			next = t.until
+		}
+	}
+	return next
 }
 
 // slice runs a task until it waits, ends or fails.
@@ -460,4 +510,10 @@ func (m *Machine) typeName(v uint64) string {
 		return "function"
 	}
 	return "struct"
+}
+
+func sleepUntil(t time.Time) {
+	if d := time.Until(t); d > 0 {
+		time.Sleep(d)
+	}
 }

@@ -57,7 +57,18 @@ type Config struct {
 
 	// HeapLimit, in bytes; 0 for none.
 	HeapLimit uint64
+
+	// OnIdle is asked when no task can go on, with every task unwound:
+	// it may wake one, freeze the program (return a *FrozenError made of
+	// Freeze), or end it with an error. Without it, the machine waits for
+	// the clock when a task does, and a deadlock is a failure.
+	OnIdle func(m *Machine) error
 }
+
+// compiled keeps what wazero compiled, for every machine of the process:
+// the runtime is compiled once, and a program thawed again and again is
+// not compiled each time.
+var compiled = wazero.NewCompilationCache()
 
 // Machine is a program instantiated, ready to run.
 type Machine struct {
@@ -88,7 +99,7 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	}
 	m.natives.SetOutput(cfg.Out)
 
-	m.rt = wazero.NewRuntime(ctx)
+	m.rt = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCompilationCache(compiled))
 	if err := m.hostModule(); err != nil {
 		m.Close()
 		return nil, err

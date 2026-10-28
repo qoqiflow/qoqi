@@ -485,3 +485,6 @@ void frames_set(const u8 *data, u32 size) {
 	memcpy((void *)at, data, size);
 }
 void frames_clear(void) { frames_sp = 0; }
+
+// Where the heap ends: what a frozen program keeps of the memory.
+EXPORT(rt_heap_top) u32 rt_heap_top(void) { return heap_top; }
