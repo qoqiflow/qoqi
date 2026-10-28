@@ -126,15 +126,19 @@ type emitter struct {
 	tmp    uint32
 	s1, s2 uint32 // i64 scratch
 	fd     uint32 // f64 scratch
-	caseOf map[int]int
-	cases  int
-	segs   []buf
 	cur    buf
 	err    error
+
+	ecases    []*ecase    // structure.go
+	blockCase map[int]int // the first case of each block
+	entries   []int
+	labels    []label
+	region    int // the region being written
+	curCase   int // the case being written
 }
 
 func (g *gen) emit(f *lfn) (buf, []byte, error) {
-	e := &emitter{g: g, f: f, cls: g.classOf[f.name], locals: map[int]uint32{}, caseOf: map[int]int{}}
+	e := &emitter{g: g, f: f, cls: g.classOf[f.name], locals: map[int]uint32{}}
 
 	// Locals: env, the parameters, every register, two scratch; then the
 	// state and a scratch i32; then a scratch f64
@@ -173,61 +177,19 @@ func (g *gen) emit(f *lfn) (buf, []byte, error) {
 	e.fd = next + 2
 	types = append(types, i32, i32, f64)
 
-	// The cases: one per block, and one per call that can suspend
-	n := 0
-	for _, b := range f.blocks {
-		e.caseOf[b.id] = n
-		n++
-		if e.cls == cSuspend {
-			for _, in := range b.insts {
-				if e.startsCase(in) {
-					n++
-				}
-			}
-		}
+	e.cutCases()
+	if err := e.makeRegions(); err != nil {
+		return nil, nil, err
 	}
-	e.cases = n
-
-	for _, b := range f.blocks {
-		for _, in := range b.insts {
-			e.instr(in)
-		}
-		if !terminates(b) {
-			e.cur.byte(opUnreachable)
-		}
-		e.endCase()
+	if e.cls == cSuspend {
+		e.prologue(&e.cur)
 	}
+	e.writeRegions()
+	e.cur.i64c(valueNull)
 	if e.err != nil {
 		return nil, nil, e.err
 	}
-	if len(e.segs) != n {
-		return nil, nil, fmt.Errorf("%d cases written for %d counted", len(e.segs), n)
-	}
-
-	var body buf
-	if e.cls == cSuspend {
-		e.prologue(&body)
-	}
-	body.byte(opLoop)
-	body.byte(blockVoid)
-	for i := 0; i < n; i++ {
-		body.byte(opBlock)
-		body.byte(blockVoid)
-	}
-	body.get(e.state)
-	body.byte(opBrTable)
-	body.vec(n)
-	for i := 0; i < n; i++ {
-		body.u32(uint32(i))
-	}
-	body.u32(uint32(n - 1))
-	for i := 0; i < n; i++ {
-		body.end()
-		body.bytes(e.segs[i])
-	}
-	body.end()
-	body.i64c(valueNull)
-	return body, types, nil
+	return e.cur, types, nil
 }
 
 func terminates(b *block) bool {
@@ -246,50 +208,6 @@ func terminates(b *block) bool {
 // again.
 func (e *emitter) startsCase(in *inst) bool {
 	return e.cls == cSuspend && e.g.callClass(e.f, in) == cSuspend
-}
-
-func (e *emitter) endCase() {
-	e.segs = append(e.segs, e.cur)
-	e.cur = nil
-}
-
-// depth is how many labels lie between the current case and the loop.
-func (e *emitter) depth(extra uint32) uint32 {
-	return uint32(e.cases-1-len(e.segs)) + extra
-}
-
-func (e *emitter) goTo(block int, extra uint32) {
-	e.cur.i32c(int32(e.caseOf[block]))
-	e.cur.set(e.state)
-	e.cur.br(e.depth(extra))
-}
-
-// isNext says whether a block is the case written right after the current
-// one: a jump there at the end of the case is falling through.
-func (e *emitter) isNext(block int) bool {
-	return e.caseOf[block] == len(e.segs)+1
-}
-
-// branch goes to yes when the i32 on the stack is not zero, to no
-// otherwise, falling through to whichever comes next.
-func (e *emitter) branch(yes, no int) {
-	switch {
-	case e.isNext(no):
-		e.cur.ifVoid()
-		e.goTo(yes, 1)
-		e.cur.end()
-	case e.isNext(yes):
-		e.cur.byte(opI32Eqz)
-		e.cur.ifVoid()
-		e.goTo(no, 1)
-		e.cur.end()
-	default:
-		e.cur.ifVoid()
-		e.goTo(yes, 1)
-		e.cur.byte(opElse)
-		e.goTo(no, 1)
-		e.cur.end()
-	}
 }
 
 func (e *emitter) fail(format string, args ...interface{}) {
@@ -356,26 +274,11 @@ func (e *emitter) instr(in *inst) {
 	case kUn:
 		e.unary(in)
 
-	case kJmp:
-		if !e.isNext(in.t1) {
-			e.goTo(in.t1, 0)
-		}
-
-	case kTry:
-		e.goTo(in.t2, 0)
+	case kJmp, kTry, kBr, kBrZero:
+		// The control flow is structure.go's
+		e.fail("a %d left in the middle of a case", in.k)
 
 	case kEndTry:
-
-	case kBr:
-		e.get(in.args[0])
-		e.cur.i64c(valueFalse)
-		e.cur.byte(opI64Ne)
-		e.branch(in.t1, in.t2)
-
-	case kBrZero:
-		e.get(in.args[0])
-		e.cur.byte(opI64Eqz)
-		e.branch(in.t1, in.t2)
 
 	case kRet:
 		if len(in.args) > 0 {
@@ -431,11 +334,6 @@ func (e *emitter) instr(in *inst) {
 // call writes a call and what checks MODE after it.
 func (e *emitter) call(in *inst) {
 	c := e.g.callClass(e.f, in)
-	if e.startsCase(in) {
-		e.cur.i32c(int32(len(e.segs) + 1))
-		e.cur.set(e.state)
-		e.endCase()
-	}
 	switch in.k {
 	case kCall:
 		e.cur.i64c(valueNull) // no closure
@@ -528,7 +426,7 @@ func (e *emitter) check(in *inst, c class, nest uint32) {
 		e.cur.i32c(reasonSuspend)
 		e.cur.byte(opI32GeU)
 		e.cur.ifVoid()
-		e.saveFrame(len(e.segs))
+		e.saveFrame(e.stateOf())
 		e.cur.i32c(pos) // where it is, when the calls in progress are asked for
 		e.cur.call(e.g.index["rt_trace"])
 		e.cur.i64c(0)
@@ -542,7 +440,7 @@ func (e *emitter) check(in *inst, c class, nest uint32) {
 		e.cur.ifVoid()
 		e.cur.i32c(pos)
 		e.cur.call(e.g.index["rt_catch"])
-		e.goTo(in.handler, nest+2)
+		e.toEntry(e.blockCase[in.handler], nest+2)
 		e.cur.end()
 	}
 	e.cur.i32c(pos)
@@ -944,13 +842,6 @@ func (e *emitter) indexInS2(index arg, nest uint32) {
 func (e *emitter) fast(in *inst) {
 	slow := fastOps[in.name]
 	spec := intrinsics[slow]
-	if e.startsCase(in) {
-		// Rewinding comes back to the start: the fast path finds what it
-		// found the first time, and the call is made again
-		e.cur.i32c(int32(len(e.segs) + 1))
-		e.cur.set(e.state)
-		e.endCase()
-	}
 	e.cur.byte(opBlock)
 	e.cur.byte(blockVoid) // done
 	e.cur.byte(opBlock)
@@ -1108,7 +999,7 @@ func (e *emitter) noteStage(st *stageMeta) {
 	if e.g.stages[e.f.name] == nil {
 		e.g.stages[e.f.name] = map[string]StageInfo{}
 	}
-	info := StageInfo{Case: len(e.segs), FrameSize: int(e.frameSize()), Vars: st.vars, Locals: map[string]int{}, Cells: map[string]bool{}}
+	info := StageInfo{Case: e.stateOf(), FrameSize: int(e.frameSize()), Vars: st.vars, Locals: map[string]int{}, Cells: map[string]bool{}}
 	for i, name := range st.vars {
 		info.Locals[name] = int(e.locals[st.regs[i]])
 		if e.f.captured[st.regs[i]] {
