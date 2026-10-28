@@ -58,6 +58,7 @@ var intrinsics = map[string]intrinsic{
 	"rt_get_method":   {"ll", "l", cThrow},
 	"rt_is_type":      {"ll", "l", cPure},
 	"rt_is":           {"ll", "l", cPure},
+	"rt_is_name":      {"lli", "l", cPure},
 	"rt_slice":        {"lllll", "l", cSuspend},
 
 	"rt_new_object": {"ili", "l", cSuspend},
@@ -131,10 +132,12 @@ func hostClass(name string) class {
 // The operations done in the generated code when they can be, and the
 // function of the runtime that does them otherwise.
 var fastOps = map[string]string{
-	"get_index": "rt_get_index",
-	"set_index": "rt_set_index",
-	"len":       "rt_len",
-	"push":      "rt_push",
-	"get_field": "rt_get_field_ic",
-	"set_field": "rt_set_field_ic",
+	"get_index":  "rt_get_index",
+	"set_index":  "rt_set_index",
+	"len":        "rt_len",
+	"push":       "rt_push",
+	"get_field":  "rt_get_field_ic",
+	"set_field":  "rt_set_field_ic",
+	"is_name":    "rt_is_name",
+	"get_method": "rt_get_method",
 }

@@ -40,6 +40,7 @@ type frozen struct {
 	Module  string       `json:"module"`
 	Memory  []byte       `json:"memory"` // deflated
 	Size    uint32       `json:"size"`
+	Pages   uint32       `json:"pages"` // what the memory had: the heap counts on all of it
 	Tasks   []frozenTask `json:"tasks"`
 	Ready   []int64      `json:"ready"`
 	Outside []int64      `json:"outside"`
@@ -97,7 +98,7 @@ func (m *Machine) Freeze() ([]byte, error) {
 	w.Close()
 
 	f := frozen{
-		Format: FreezeFormat, Module: ModuleID(m.res), Memory: packed.Bytes(), Size: top,
+		Format: FreezeFormat, Module: ModuleID(m.res), Memory: packed.Bytes(), Size: top, Pages: m.mem.Size() / 65536,
 		LastID: s.lastID, Next: s.nextSlot, Slots: s.slots, Done: s.mainDone, Result: s.result, Main: s.main.id,
 	}
 	for _, t := range s.tasks {
@@ -151,8 +152,12 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 	if err != nil {
 		return nil, err
 	}
-	if have := m.mem.Size(); have < f.Size {
-		if _, ok := m.mem.Grow((f.Size - have + 65535) / 65536); !ok {
+	want := f.Pages * 65536
+	if want < f.Size {
+		want = f.Size
+	}
+	if have := m.mem.Size(); have < want {
+		if _, ok := m.mem.Grow((want - have + 65535) / 65536); !ok {
 			m.Close()
 			return nil, fmt.Errorf("the memory cannot hold the frozen program")
 		}

@@ -210,8 +210,15 @@ Shape *root_shape(String *type, int variant) {
 		}
 		return plain;
 	}
+	// The same text first (the compiler makes each once), then the same
+	// characters (a name the host made)
 	for (u32 i = 0; i < nroots; i++) {
-		if ((roots[i]->type == type || string_eq(roots[i]->type, type)) && roots[i]->variant == (u32)variant) {
+		if (roots[i]->type == type && roots[i]->variant == (u32)variant) {
+			return roots[i];
+		}
+	}
+	for (u32 i = 0; i < nroots; i++) {
+		if (string_eq(roots[i]->type, type) && roots[i]->variant == (u32)variant) {
 			return roots[i];
 		}
 	}
@@ -220,7 +227,7 @@ Shape *root_shape(String *type, int variant) {
 	s->type = type;
 	s->variant = (u32)variant;
 	s->root = s;
-	s->methods = (u32)-1;
+	s->methods = methods_of_type(type);
 	gc_keep_shape(s);
 	if (nroots < 4096) {
 		roots[nroots++] = s;
@@ -293,15 +300,22 @@ int object_set(Object *o, String *key, Value v) {
 }
 
 // kind: 0 a plain object, 1 a value of a struct, 2 a value of an enum
+// The object and its slots are made as one: the slots are a buffer that
+// follows the object in the same block of the heap. Should the object grow
+// past them, it gets a buffer of its own.
 EXPORT(rt_new_object) Value rt_new_object(u32 kind, Value name, u32 nfields) {
-	if (!gc_room(sizeof(Object) + 8 + 8 * nfields + sizeof(Shape))) {
+	u32 size = sizeof(Object) + (nfields ? 8 + 8 * nfields : 0);
+	if (!gc_room(size + sizeof(Shape))) {
 		return signal_gc();
 	}
 	Shape *s = root_shape(kind ? string_of(name) : NULLPTR, kind == 2);
-	Object *o = gc_alloc(T_OBJECT, sizeof(Object));
+	Object *o = gc_alloc(T_OBJECT, size);
 	o->shape = s;
 	if (nfields) {
-		o->slots = gc_alloc(T_BUF, 8 + 8 * nfields);
+		Buf *b = (Buf *)(o + 1);
+		b->h.type = T_BUF;
+		b->h.size = 8 + 8 * nfields;
+		o->slots = b;
 		o->cap = nfields;
 	}
 	return mk_ptr(o);

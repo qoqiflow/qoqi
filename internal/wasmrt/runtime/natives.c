@@ -4,7 +4,7 @@
 // (internal/vm/native_arrays.go, native_dict.go)
 #include "rt.h"
 
-static const char *FROZEN = "cannot change what a constant holds: it is the same value wherever the constant is used. Change a copy (arrays.copy, or a new struct)";
+static const char *FROZEN_ARRAY = "cannot change what a constant holds: it is the same value wherever the constant is used. Change a copy (arrays.copy, or a new struct)";
 
 static Array *arg_array(const char *native, Value v, u32 n) {
 	Array *a = array_of(v);
@@ -16,7 +16,7 @@ static Array *arg_array(const char *native, Value v, u32 n) {
 
 static int writable(const char *native, Array *a) {
 	if (a->h.flags & F_FROZEN) {
-		failf(K_LIBRARY, "%s: %s", native, FROZEN);
+		failf(K_LIBRARY, "%s: %s", native, FROZEN_ARRAY);
 		return 0;
 	}
 	return 1;

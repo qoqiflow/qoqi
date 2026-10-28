@@ -108,7 +108,7 @@ struct Shape {
 	String **keys;  // the fields, in the order they were set
 	Shape *child;   // the shapes with one more field
 	Shape *sibling; // the next shape with the same parent
-	u32 methods;    // the methods of the type (in the root): an index in the method table
+	Value *methods; // the methods of the type, by selector (methods.c), or NULLPTR
 };
 
 typedef struct {
@@ -222,6 +222,7 @@ IMPORT(host, quote) u32 host_quote(const u8 *src, u32 len, u8 *dst, u32 cap);
 
 // methods.c
 i32 method_of(Shape *root, String *name);
+Value *methods_of_type(String *type);
 Value method_value(i32 m);
 
 #endif

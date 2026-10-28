@@ -67,6 +67,7 @@ type FuncInfo struct {
 type MethodInfo struct {
 	Type, Name uint64 // static texts
 	Func       int
+	Selector   int // its name's number, -1 if no instruction asks for it
 }
 
 // HostImport is a function of the host the module calls.
@@ -88,6 +89,7 @@ type Result struct {
 	Funcs      []FuncInfo
 	Methods    []MethodInfo
 	Onces      int
+	Selectors  int
 	Places     []Place
 	Hosts      []HostImport
 
@@ -110,7 +112,19 @@ type gen struct {
 	index     map[string]uint32 // function index space: imports, then defined
 	places    []Place
 	placeOf   map[Place]int
+	selectors map[string]int // the names of methods asked for on values, numbered
 	mod       module
+}
+
+// selector is the number of a method's name, for the tables of methods
+// the shapes of each type hold.
+func (g *gen) selector(name string) int {
+	if n, ok := g.selectors[name]; ok {
+		return n
+	}
+	n := len(g.selectors)
+	g.selectors[name] = n
+	return n
 }
 
 // Generate compiles prog.
@@ -127,6 +141,7 @@ func Generate(prog *ir.Program, opts Options) (*Result, error) {
 		rtUsed:    map[string]bool{},
 		index:     map[string]uint32{},
 		placeOf:   map[Place]int{},
+		selectors: map[string]int{},
 	}
 	if g.statics.base == 0 {
 		g.statics.base = 1 << 16
@@ -290,9 +305,14 @@ func (g *gen) run() (*Result, error) {
 	}
 	for _, m := range g.prog.Methods {
 		if i, ok := g.funcIndex[m.Func]; ok {
-			res.Methods = append(res.Methods, MethodInfo{Type: g.statics.str(m.Type), Name: g.statics.str(m.Name), Func: i})
+			sel, asked := g.selectors[m.Name]
+			if !asked {
+				sel = -1
+			}
+			res.Methods = append(res.Methods, MethodInfo{Type: g.statics.str(m.Type), Name: g.statics.str(m.Name), Func: i, Selector: sel})
 		}
 	}
+	res.Selectors = len(g.selectors)
 
 	g.mod.table = true
 	end := g.statics.end()

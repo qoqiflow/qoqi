@@ -157,8 +157,9 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	for i, f := range res.Funcs {
 		m.rtCall("rt_def_func", uint64(i), uint64(i), uint64(f.Arity), f.NameValue)
 	}
+	m.rtCall("rt_init_selectors", uint64(res.Selectors))
 	for _, method := range res.Methods {
-		m.rtCall("rt_def_method", method.Type, method.Name, uint64(method.Func))
+		m.rtCall("rt_def_method", method.Type, method.Name, uint64(method.Func), uint64(uint32(int32(method.Selector))))
 	}
 	m.rtCall("rt_init_once", uint64(res.Onces))
 	m.rtCall("rt_init_chars")

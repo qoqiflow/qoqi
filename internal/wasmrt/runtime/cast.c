@@ -211,3 +211,26 @@ EXPORT(rt_is) Value rt_is(Value v, Value descriptor) {
 	}
 	return mk_bool(r);
 }
+
+// `value is Name`, for a struct or a variant, with the cache of the
+// instruction: the last root shape it said yes to, and the last it said
+// no to (see wasmgen's fast paths).
+typedef struct {
+	Shape *yes;
+	Shape *no;
+} NameCache;
+
+EXPORT(rt_is_name) Value rt_is_name(Value v, Value name, NameCache *cache) {
+	Object *o = object_of(v);
+	if (!o) {
+		return V_FALSE;
+	}
+	Shape *root = o->shape->root;
+	String *n = string_of(name);
+	if (root->type && n && string_eq(root->type, n)) {
+		cache->yes = root;
+		return V_TRUE;
+	}
+	cache->no = root;
+	return V_FALSE;
+}

@@ -410,6 +410,17 @@ EXPORT(rt_set_field) Value rt_set_field(Value target, Value name, Value v) {
 EXPORT(rt_init_field) void rt_init_field(Value target, Value name, Value v) {
 	Object *o = object_of(target);
 	String *key = string_of(name);
+	// The commonest: the next field of a struct being made, whose shape
+	// was made before by the same code
+	if (o->len < o->cap) {
+		for (Shape *c = o->shape->child; c; c = c->sibling) {
+			if (c->keys[c->nkeys - 1] == key) {
+				o->shape = c;
+				o->slots->items[o->len++] = v;
+				return;
+			}
+		}
+	}
 	i32 slot = shape_slot(o->shape, key);
 	if (slot >= 0) {
 		o->slots->items[slot] = v;

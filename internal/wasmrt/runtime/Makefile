@@ -9,5 +9,9 @@ LDFLAGS = -Wl,--no-entry -Wl,--export=__heap_base -Wl,--export-memory \
 
 SOURCES = heap.c values.c text.c errors.c ops.c methods.c tasks.c natives.c cast.c
 
+# One translation unit, so that the small functions every file calls
+# (string_of, object_of...) are inlined everywhere
 runtime.wasm: $(SOURCES) rt.h host.syms
-	$(CLANG) $(CFLAGS) $(LDFLAGS) -o $@ $(SOURCES)
+	printf '#include "%s"\n' $(SOURCES) > all.c
+	$(CLANG) $(CFLAGS) $(LDFLAGS) -o $@ all.c
+	rm all.c

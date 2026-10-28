@@ -162,11 +162,34 @@ func (s *statics) str(text string) uint64 {
 
 func (s *statics) end() uint32 { return s.base + uint32(len(s.data)) }
 
+// simpleStruct says whether a descriptor constant is {Name}: one struct or
+// variant, no fields to check; and gives the name.
+func (s *statics) simpleStruct(a arg) (string, bool) {
+	if !a.isConst() || a.raw || a.val&0xFFFF000000000000 != kindHeap {
+		return "", false
+	}
+	for text, at := range s.index {
+		if uint64(at) == a.val&payload {
+			if len(text) > 2 && text[0] == '{' && text[len(text)-1] == '}' && !strings.ContainsAny(text[1:len(text)-1], ":|{}") {
+				return text[1 : len(text)-1], true
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
 // cache is the place of an inline cache: 8 bytes, a shape and a slot,
 // zero until the first time the instruction finds its field.
-func (s *statics) cache() uint32 {
+func (s *statics) cache() uint32 { return s.cacheOf(8) }
+
+// cacheOf is the place of an inline cache of that many bytes, aligned.
+func (s *statics) cacheOf(n int) uint32 {
+	for len(s.data)%8 != 0 {
+		s.data = append(s.data, 0)
+	}
 	at := s.base + uint32(len(s.data))
-	s.data = append(s.data, make([]byte, 8)...)
+	s.data = append(s.data, make([]byte, n)...)
 	return at
 }
 
@@ -179,6 +202,7 @@ type lowerer struct {
 	cur  *block
 	pos  token.Position
 	name map[int]string // registers that hold the name of a function
+	text map[int]string // registers that only ever hold a text constant
 	used map[int]bool   // those of them read as values
 	made map[int]bool   // registers just made by NEW*, set field by field
 }
@@ -188,7 +212,8 @@ func (g *gen) lower(fn *ir.Function) (*lfn, error) {
 	if out.types == nil {
 		out.types = map[int]string{}
 	}
-	l := &lowerer{g: g, fn: fn, out: out, name: map[int]string{}, used: map[int]bool{}}
+	l := &lowerer{g: g, fn: fn, out: out, name: map[int]string{}, used: map[int]bool{}, text: map[int]string{}}
+	defs := map[int]int{}
 
 	// Registers: what holds a function's name, and what closures capture
 	other := map[int]bool{}
@@ -197,6 +222,12 @@ func (g *gen) lower(fn *ir.Function) (*lfn, error) {
 			if in.Dest != nil {
 				if in.Dest.ID > out.next {
 					out.next = in.Dest.ID
+				}
+				defs[in.Dest.ID]++
+				if c, ok := constOf(in); ok && c.Type == "String" {
+					if str, ok := c.Val.(string); ok {
+						l.text[in.Dest.ID] = str
+					}
 				}
 				if c, ok := constOf(in); ok && c.Type == "FuncRef" {
 					if s, ok := c.Val.(string); ok {
@@ -225,6 +256,11 @@ func (g *gen) lower(fn *ir.Function) (*lfn, error) {
 	}
 	for id := range other {
 		delete(l.name, id)
+	}
+	for id, n := range defs {
+		if n != 1 {
+			delete(l.text, id)
+		}
 	}
 	for _, p := range fn.Params {
 		out.params = append(out.params, p.ID)
@@ -535,7 +571,7 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 		}
 		name, _ := in.Operands[1].(ir.Constant).Val.(string)
 		if in.Op == ir.OpGetMethod {
-			l.rt(d, "rt_get_method", target, v(l.g.statics.str(name)))
+			l.emit(&inst{k: kFast, dest: d, name: "get_method", args: []arg{target, v(l.g.statics.str(name))}, n: l.g.selector(name)})
 			break
 		}
 		l.emit(&inst{k: kFast, dest: d, name: "get_field", args: []arg{target, v(l.g.statics.str(name))}, n: int(l.g.statics.cache())})
@@ -736,6 +772,31 @@ func (l *lowerer) typeTest(name string, d int, value, descriptor arg) {
 	t := l.out.reg()
 	if d == 0 {
 		d = l.out.reg()
+	}
+	if descriptor.reg != 0 {
+		if text, ok := l.text[descriptor.reg]; ok {
+			descriptor = v(l.g.statics.str(text))
+		}
+	}
+	if typeName, ok := l.g.statics.simpleStruct(descriptor); ok {
+		// {Name}: whether it is a value of that struct or variant, with
+		// the answers of the last shapes kept (an inline cache)
+		cache := int(l.g.statics.cache())
+		if name == "__is" {
+			l.emit(&inst{k: kFast, dest: d, name: "is_name", args: []arg{value, v(l.g.statics.str(typeName))}, n: cache})
+			return
+		}
+		ok, host, done := l.out.newBlock(), l.out.newBlock(), l.out.newBlock()
+		l.emit(&inst{k: kFast, dest: t, name: "is_name", args: []arg{value, v(l.g.statics.str(typeName))}, n: cache})
+		l.emit(&inst{k: kBr, args: []arg{r(t)}, t1: ok.id, t2: host.id})
+		l.cur = ok
+		l.emit(&inst{k: kMov, dest: d, args: []arg{value}})
+		l.emit(&inst{k: kJmp, t1: done.id})
+		l.cur = host
+		l.emit(&inst{k: kHost, dest: d, name: name, args: []arg{value, descriptor}})
+		l.emit(&inst{k: kJmp, t1: done.id})
+		l.cur = done
+		return
 	}
 	known, host, done := l.out.newBlock(), l.out.newBlock(), l.out.newBlock()
 	l.rt(t, "rt_is", value, descriptor)
