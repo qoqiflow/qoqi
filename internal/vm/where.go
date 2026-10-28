@@ -33,8 +33,20 @@ type PlaceFrame struct {
 	Column   int    `json:"column,omitempty"`
 }
 
+// WhereIn reads, by their format, where the tasks of programs frozen by
+// another machine are: the WebAssembly backend's (internal/flowwasm).
+var WhereIn = map[string]func(chunk *Chunk, state []byte) ([]Place, error){}
+
 // Where reads where the tasks of a frozen program are.
 func Where(chunk *Chunk, state []byte) ([]Place, error) {
+	var format struct {
+		Format string `json:"format"`
+	}
+	if json.Unmarshal(state, &format) == nil && format.Format != FreezeFormat {
+		if where, ok := WhereIn[format.Format]; ok {
+			return where(chunk, state)
+		}
+	}
 	var program frozenProgram
 	if err := json.Unmarshal(state, &program); err != nil {
 		return nil, fmt.Errorf("not a frozen program: %v", err)

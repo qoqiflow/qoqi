@@ -76,17 +76,17 @@ func (m *Machine) runHook(t *task, work func() hookEvent) hookEvent {
 
 // parked is a task whose goroutine parked: it waits as it said, and is
 // unwound.
-func (m *Machine) parked(t *task, ev hookEvent) uint64 {
+func (m *Machine) parked(t *task, ev hookEvent, waiting string) uint64 {
 	s := m.sched
 	t.status = ev.status
 	switch ev.status {
 	case taskOutside:
-		t.until = ev.until
+		t.until, t.real = ev.until, false
 		s.outside = append(s.outside, t)
 	case taskWorld:
 		s.world++
 	}
-	return m.park()
+	return m.park(waiting)
 }
 
 // hookPark parks the goroutine of the task that has the turn, from that
@@ -193,6 +193,7 @@ var waitingNatives = map[string]bool{
 	"std.sql.end": true, "std.sql.close": true, "std.sql.storeTx": true,
 	"std.io.readLine": true, "std.io.readBytes": true,
 	"std.os.execute": true, "std.os.executeIn": true, "std.os.nextSignal": true,
+	"std.flow.deliver": true, "std.flow.deliverUndone": true,
 }
 
 // Waits says which host functions can wait, for wasmgen.Options.
@@ -216,7 +217,7 @@ func (m *Machine) waitingNative(name string) func(args []uint64) uint64 {
 			return hookEvent{result: result, err: err}
 		})
 		if ev.park {
-			return m.parked(t, ev)
+			return m.parked(t, ev, name)
 		}
 		m.pending--
 		defer m.release()

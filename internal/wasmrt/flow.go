@@ -11,6 +11,7 @@ import (
 
 	"github.com/qoqiflow/qoqi/internal/sqldb"
 	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/wasmgen"
 )
 
 // The program of an instance of a flow, run for the runtime of flows
@@ -36,6 +37,9 @@ type flowState struct {
 	onStage func(name string) error
 	queues  vm.Queues
 	held    *vm.VM
+	open    func() (*sql.DB, sqldb.Kind, error)
+	host    vm.FlowHost
+	remote  map[string]*vm.VM // the natives of steps run in another version, by key
 
 	stage  *stageNow
 	undos  []vm.Undo
@@ -69,11 +73,12 @@ type StepCall struct {
 	once    bool
 	byQueue bool
 
-	m      *Machine
-	task   *task
-	given  bool
-	result vm.Value
-	err    error
+	m         *Machine
+	elsewhere *wasmgen.Result // the version it runs in, when not this one (RunIn)
+	task      *task
+	given     bool
+	result    vm.Value
+	err       error
 }
 
 func (c *StepCall) Name() string     { return c.name }
@@ -101,9 +106,36 @@ func (c *StepCall) Give(result vm.Value, err error) {
 	}
 }
 
-// RunIn would have the step run in another version of the program: a
-// machine runs one module, so the step runs where it was called.
-func (c *StepCall) RunIn(chunk *vm.Chunk) bool { return false }
+// RunIn has the step run in another version of the program, from the
+// OnIdle hook, before RunStep: the newest, so that a step fixed there is
+// fixed for every instance at its next attempt. Only a step of the same
+// name and signature there is taken, and it runs in a machine of its own
+// (RunStep); otherwise it runs where it was called, and RunIn says so.
+func (c *StepCall) RunIn(chunk *vm.Chunk) bool {
+	if ModuleOf == nil {
+		return false
+	}
+	mod := ModuleOf(chunk)
+	if mod == nil || mod == c.m.res {
+		return false
+	}
+	i, ok := c.m.funcInfo(c.name)
+	if !ok {
+		return false
+	}
+	mine := c.m.res.Funcs[i]
+	for _, f := range mod.Funcs {
+		if f.Name == c.name && !f.Helper && f.Step && f.Signature == mine.Signature && f.Arity == mine.Arity && f.Once == mine.Once {
+			c.elsewhere = mod
+			return true
+		}
+	}
+	return false
+}
+
+// ModuleOf is the module of a version of the program, for RunIn: set by
+// internal/flowwasm, which knows them.
+var ModuleOf func(chunk *vm.Chunk) *wasmgen.Result
 
 // held is the VM the values handed to the runtime of flows are kept on.
 func (m *Machine) held() *vm.VM {
@@ -115,6 +147,10 @@ func (m *Machine) held() *vm.VM {
 
 // ---- What the runtime of flows gives ----
 
+// KeepValuesOn has the values handed to the runtime of flows kept on a VM
+// of its own, which runs nothing.
+func (m *Machine) KeepValuesOn(held *vm.VM) { m.flow.held = held }
+
 func (m *Machine) SetOnStep(hook func(call *StepCall) (vm.Value, bool, error)) {
 	m.flow.onStep = hook
 }
@@ -125,12 +161,18 @@ func (m *Machine) SetOnDraw(hook func(fresh vm.Drawn) vm.Drawn) {
 func (m *Machine) SetOnIdle(hook func() error) {
 	m.cfg.OnIdle = func(*Machine) error { return hook() }
 }
-func (m *Machine) SetFlowHost(host vm.FlowHost) { m.natives.SetFlowHost(host) }
+func (m *Machine) SetFlowHost(host vm.FlowHost) {
+	m.flow.host = host
+	m.natives.SetFlowHost(host)
+}
 func (m *Machine) SetQueues(queues vm.Queues) {
 	m.flow.queues = queues
 	m.natives.SetQueues(queues)
 }
-func (m *Machine) SetStore(open func() (*sql.DB, sqldb.Kind, error)) { m.natives.SetStore(open) }
+func (m *Machine) SetStore(open func() (*sql.DB, sqldb.Kind, error)) {
+	m.flow.open = open
+	m.natives.SetStore(open)
+}
 func (m *Machine) SetOutput(w io.Writer) {
 	m.cfg.Out = w
 	m.natives.SetOutput(w)
@@ -279,7 +321,13 @@ func (m *Machine) AwaitUntil(name string, until int64) error {
 }
 
 // TakeStoreTx is the transaction of flow.store() of a step.
-func (m *Machine) TakeStoreTx(key string) (*sql.Tx, bool) { return m.natives.TakeStoreTx(key) }
+func (m *Machine) TakeStoreTx(key string) (*sql.Tx, bool) {
+	if natives, ok := m.flow.remote[key]; ok {
+		delete(m.flow.remote, key)
+		return natives.TakeStoreTx(key)
+	}
+	return m.natives.TakeStoreTx(key)
+}
 
 // RunStep runs, from the OnIdle hook, a step a task waits for, in a task
 // of its own. done is told what came of it; an error it returns ends the
@@ -531,7 +579,7 @@ func (m *Machine) stepAsk(args []uint64) uint64 {
 		return hookEvent{result: v, answered: answered, err: err}
 	})
 	if ev.park {
-		return m.parked(t, ev)
+		return m.parked(t, ev, "step")
 	}
 	if ev.err != nil {
 		m.raise(ev.err)
@@ -559,7 +607,7 @@ func (m *Machine) stagePassed(args []uint64) uint64 {
 	m.flow.stage = &stageNow{name: name, fn: m.stringAt(args[1]), vals: args[2:]}
 	ev := m.runHook(t, func() hookEvent { return hookEvent{err: m.flow.onStage(name)} })
 	if ev.park {
-		return m.parked(t, ev)
+		return m.parked(t, ev, "stage")
 	}
 	m.flow.stage = nil
 	if ev.err != nil {
@@ -660,11 +708,55 @@ func (m *Machine) deliver(args []uint64) uint64 {
 		return hookEvent{result: v}
 	})
 	if ev.park {
-		return m.parked(t, ev)
+		return m.parked(t, ev, "step")
 	}
 	if ev.err != nil {
 		m.raise(ev.err)
 		return 0
 	}
 	return m.in(ev.result)
+}
+
+// runElsewhere runs a step in the version RunIn chose, in a machine of its
+// own, while the other tasks wait: what it gives, as the runtime is given
+// it.
+func (m *Machine) runElsewhere(t *task) (vm.Value, error) {
+	call, ctx := t.step.call, t.ctx
+	args := make([][]byte, len(call.args))
+	for i, a := range call.args {
+		data, err := m.held().DataOf(a)
+		if err != nil {
+			return vm.NewNull(), fmt.Errorf("what %s is given is data: %v", call.name, err)
+		}
+		args[i] = data
+	}
+	natives := vm.NewVM()
+	w, err := New(m.ctx, call.elsewhere, Config{Out: m.cfg.Out, Natives: natives, SourceLine: m.cfg.SourceLine, HeapLimit: m.cfg.HeapLimit})
+	if err != nil {
+		return vm.NewNull(), err
+	}
+	defer w.Close()
+	if m.clock != nil {
+		w.SetClock(m.clock)
+	}
+	if m.flow.open != nil {
+		w.SetStore(m.flow.open)
+	}
+	if m.flow.host != nil {
+		w.SetFlowHost(m.flow.host)
+	}
+	if m.flow.queues != nil {
+		w.SetQueues(m.flow.queues)
+	}
+	w.KeepValuesOn(m.held())
+	result, err := w.StartStep(call.name, ctx.key, ctx.try, args...)
+	if err == nil {
+		result, err = w.Out(result)
+	}
+	m.flow.undos = append(m.flow.undos, w.TakeUndos(ctx.key)...)
+	if m.flow.remote == nil {
+		m.flow.remote = map[string]*vm.VM{}
+	}
+	m.flow.remote[ctx.key] = natives
+	return result, err
 }

@@ -70,6 +70,7 @@ type frozenTask struct {
 	Name      string           `json:"name,omitempty"`
 	Children  int              `json:"children,omitempty"`
 	Skip      bool             `json:"skip,omitempty"`
+	Waiting   string           `json:"waiting,omitempty"`
 }
 
 // ModuleID names a compiled program, runtime included: a program is taken
@@ -123,7 +124,7 @@ func (m *Machine) Freeze() ([]byte, error) {
 		ft := frozenTask{
 			ID: t.id, Slot: t.slot, Status: t.status, Entry: t.entry, Params: t.params,
 			Started: t.started, Resumed: t.resumed, ResumeVal: t.resumeVal, Failure: t.failure, Stack: t.stack,
-			Until: t.until, Name: t.name, Children: t.children, Skip: t.skip,
+			Until: t.until, Name: t.name, Children: t.children, Skip: t.skip, Waiting: t.waiting,
 		}
 		if t.hook != nil {
 			ft.Status, ft.Resumed, ft.ResumeVal, ft.Until = taskReady, false, 0, 0
@@ -197,7 +198,7 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 		t := &task{
 			id: ft.ID, slot: ft.Slot, status: ft.Status, entry: ft.Entry, params: ft.Params,
 			started: ft.Started, resumed: ft.Resumed, resumeVal: ft.ResumeVal, failure: ft.Failure, stack: ft.Stack,
-			name: ft.Name, children: ft.Children, skip: ft.Skip,
+			name: ft.Name, children: ft.Children, skip: ft.Skip, waiting: ft.Waiting,
 		}
 		t.until = ft.Until
 		s.tasks[t.id] = t
@@ -235,4 +236,41 @@ func (m *Machine) Resume() (vm.Value, error) {
 		return vm.NewNull(), fmt.Errorf("nothing to resume: the machine was not thawed")
 	}
 	return m.loop()
+}
+
+// Where reads where the tasks of a program frozen on a module are, as
+// vm.Where does those the VM froze.
+func Where(res *wasmgen.Result, state []byte) ([]vm.Place, error) {
+	var f frozen
+	if err := json.Unmarshal(state, &f); err != nil {
+		return nil, fmt.Errorf("not a frozen program: %v", err)
+	}
+	if f.Format != FreezeFormat {
+		return nil, fmt.Errorf("a frozen program of format %q, not %q", f.Format, FreezeFormat)
+	}
+	ready := map[int64]bool{}
+	for _, id := range f.Ready {
+		ready[id] = true
+	}
+	m := &Machine{res: res}
+	var places []vm.Place
+	for _, t := range f.Tasks {
+		if t.Status == taskEnded && t.Failure == nil {
+			continue
+		}
+		place := vm.Place{Task: t.Name, Waiting: t.Waiting, Until: t.Until, Ready: ready[t.ID], Started: t.Started}
+		if place.Task == "" {
+			place.Task = fmt.Sprint(t.ID)
+		}
+		if t.Failure != nil {
+			place.Failed = t.Failure.Message
+		}
+		if t.Started && t.Failure == nil {
+			for _, frame := range m.frames(t.Stack, false) {
+				place.Frames = append(place.Frames, vm.PlaceFrame{Function: frame.Function, File: frame.File, Line: frame.Line, Column: frame.Column})
+			}
+		}
+		places = append(places, place)
+	}
+	return places, nil
 }
