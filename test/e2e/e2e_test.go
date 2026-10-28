@@ -168,35 +168,61 @@ func checkStdout(t *testing.T, got, goldenPath string) {
 func TestCases(t *testing.T) {
 	for _, path := range sources(t, "test/e2e/cases") {
 		name := strings.TrimSuffix(filepath.Base(path), ".qi")
-		base := strings.TrimSuffix(path, ".qi")
+		t.Run(name, func(t *testing.T) { checkCase(t, path) })
+	}
+}
 
-		t.Run(name, func(t *testing.T) {
-			res := runQoqi(t, "run", filepath.Join("test/e2e/cases", name+".qi"))
+// notOnWasmYet are the cases the WebAssembly backend cannot run yet (see
+// docs/internals/wasm.md).
+var notOnWasmYet = map[string]bool{
+	"tasks":          true,
+	"tasks_deadlock": true,
+	"tasks_failure":  true,
+}
 
-			wantExit := 0
-			if text, ok := readOptional(t, base+".exit"); ok {
-				code, err := strconv.Atoi(strings.TrimSpace(text))
-				if err != nil {
-					t.Fatalf("invalid %s.exit: %v", name, err)
-				}
-				wantExit = code
-			}
-			if res.exit != wantExit {
-				t.Errorf("expected exit code %d, got %d\nstderr:\n%s", wantExit, res.exit, res.stderr)
-			}
+// TestCasesOnWasm runs the same cases on the WebAssembly backend: they
+// must say and do exactly what they do on the VM.
+func TestCasesOnWasm(t *testing.T) {
+	for _, path := range sources(t, "test/e2e/cases") {
+		name := strings.TrimSuffix(filepath.Base(path), ".qi")
+		if notOnWasmYet[name] {
+			continue
+		}
+		t.Run(name, func(t *testing.T) { checkCase(t, path, "--wasm") })
+	}
+}
 
-			checkStdout(t, res.stdout, base+".out")
+// checkCase runs a program of cases/ and compares what it did with what
+// is next to it.
+func checkCase(t *testing.T, path string, options ...string) {
+	t.Helper()
+	name := strings.TrimSuffix(filepath.Base(path), ".qi")
+	base := strings.TrimSuffix(path, ".qi")
+	args := append(append([]string{"run"}, options...), filepath.Join("test/e2e/cases", name+".qi"))
+	res := runQoqi(t, args...)
 
-			wantErr, hasErr := readOptional(t, base+".err")
-			if !hasErr && res.stderr != "" {
-				t.Errorf("expected nothing on stderr, got:\n%s", res.stderr)
-			}
-			for _, line := range strings.Split(wantErr, "\n") {
-				if line = strings.TrimSpace(line); line != "" && !strings.Contains(res.stderr, line) {
-					t.Errorf("expected stderr to contain %q, got:\n%s", line, res.stderr)
-				}
-			}
-		})
+	wantExit := 0
+	if text, ok := readOptional(t, base+".exit"); ok {
+		code, err := strconv.Atoi(strings.TrimSpace(text))
+		if err != nil {
+			t.Fatalf("invalid %s.exit: %v", name, err)
+		}
+		wantExit = code
+	}
+	if res.exit != wantExit {
+		t.Errorf("expected exit code %d, got %d\nstderr:\n%s", wantExit, res.exit, res.stderr)
+	}
+
+	checkStdout(t, res.stdout, base+".out")
+
+	wantErr, hasErr := readOptional(t, base+".err")
+	if !hasErr && res.stderr != "" {
+		t.Errorf("expected nothing on stderr, got:\n%s", res.stderr)
+	}
+	for _, line := range strings.Split(wantErr, "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.Contains(res.stderr, line) {
+			t.Errorf("expected stderr to contain %q, got:\n%s", line, res.stderr)
+		}
 	}
 }
 

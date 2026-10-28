@@ -9,6 +9,7 @@ import (
 	"github.com/qoqiflow/qoqi/internal/analysis"
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/ir"
+	"github.com/qoqiflow/qoqi/internal/types"
 )
 
 // FunctionCompiler compiles a single function
@@ -144,7 +145,20 @@ func (fc *FunctionCompiler) compileBody(params []*ast.Param, body *ast.BlockStmt
 
 	// Allocate registers for parameters
 	for _, param := range params {
-		fc.declare(param.Name, fc.builder.AddParam())
+		reg := fc.builder.AddParam()
+		fc.declare(param.Name, reg)
+		if param.Type != nil && param.Type.Kind == ast.TypeBasic && len(param.Type.Generics) == 0 {
+			switch param.Type.Name {
+			case "Int":
+				fc.noteType(reg, types.Int)
+			case "Float":
+				fc.noteType(reg, types.Float)
+			case "Bool":
+				fc.noteType(reg, types.Bool)
+			case "String":
+				fc.noteType(reg, types.String)
+			}
+		}
 	}
 
 	// Check if this function captures variables

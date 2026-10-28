@@ -1,0 +1,486 @@
+package wasmrt
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+
+	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/wasmgen"
+)
+
+// Fixed places in memory (runtime/rt.h).
+const (
+	addrMode   = 16
+	addrReason = 20
+
+	modeRun    = 0
+	modeUnwind = 1
+	modeRewind = 2
+
+	reasonThrow = 1
+	reasonExit  = 2
+	reasonGC    = 8
+	reasonWait  = 9
+	reasonYield = 10
+	reasonTrace = 11
+)
+
+// Kinds of failure the runtime says (runtime/rt.h).
+const (
+	kindPanic   = 1
+	kindMemory  = 6
+	kindLibrary = 7
+	kindOther   = 8
+)
+
+// Config is what a machine is given besides the program.
+type Config struct {
+	// Out is where print writes. Default: os.Stdout.
+	Out io.Writer
+
+	// Natives is the VM the natives of the standard library run on: its
+	// arguments, output and limits are the program's. Default: a new one.
+	Natives *vm.VM
+
+	// SourceLine gives the text of a line, for the place of a failure.
+	SourceLine func(file string, line int) (string, bool)
+
+	// HeapLimit, in bytes; 0 for none.
+	HeapLimit uint64
+}
+
+// Machine is a program instantiated, ready to run.
+type Machine struct {
+	ctx     context.Context
+	rt      wazero.Runtime
+	runtime api.Module
+	program api.Module
+	mem     api.Memory
+	res     *wasmgen.Result
+	cfg     Config
+	natives *vm.VM
+	exports map[string]api.Function
+
+	exit    error // the program asked to end
+	failed  error // a host function failed for a reason of its own
+	callers []int // the places of the calls in progress, once unwound to see them
+}
+
+// New instantiates a compiled program.
+func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error) {
+	if cfg.Out == nil {
+		cfg.Out = os.Stdout
+	}
+	m := &Machine{ctx: ctx, res: res, cfg: cfg, natives: cfg.Natives, exports: map[string]api.Function{}}
+	if m.natives == nil {
+		m.natives = vm.NewVM()
+	}
+	m.natives.SetOutput(cfg.Out)
+
+	m.rt = wazero.NewRuntime(ctx)
+	if err := m.hostModule(); err != nil {
+		m.Close()
+		return nil, err
+	}
+	rtMod, err := m.rt.InstantiateWithConfig(ctx, runtimeWasm, wazero.NewModuleConfig().WithName("rt"))
+	if err != nil {
+		m.Close()
+		return nil, fmt.Errorf("the runtime: %w", err)
+	}
+	m.runtime = rtMod
+	m.mem = rtMod.Memory()
+
+	// Room for the statics, which the program's data puts there
+	if need := (res.StaticsEnd + 65535) / 65536; m.mem.Size()/65536 < need {
+		if _, ok := m.mem.Grow(need - m.mem.Size()/65536); !ok {
+			m.Close()
+			return nil, errors.New("the memory cannot hold the program")
+		}
+	}
+	prog, err := m.rt.InstantiateWithConfig(ctx, res.Wasm, wazero.NewModuleConfig().WithName("program"))
+	if err != nil {
+		m.Close()
+		return nil, fmt.Errorf("the program: %w", err)
+	}
+	m.program = prog
+
+	m.rtCall("rt_inhibit", 1)
+	m.rtCall("rt_init", uint64(res.StaticsEnd))
+	m.rtCall("rt_init_funcs", uint64(len(res.Funcs)))
+	for i, f := range res.Funcs {
+		m.rtCall("rt_def_func", uint64(i), uint64(i), uint64(f.Arity), f.NameValue)
+	}
+	for _, method := range res.Methods {
+		m.rtCall("rt_def_method", method.Type, method.Name, uint64(method.Func))
+	}
+	m.rtCall("rt_init_once", uint64(res.Onces))
+	m.rtCall("rt_init_chars")
+	if cfg.HeapLimit > 0 {
+		m.rtCall("rt_set_limit", cfg.HeapLimit)
+	}
+	m.rtCall("rt_inhibit", 0)
+	return m, nil
+}
+
+// Close lets go of everything the machine holds.
+func (m *Machine) Close() {
+	if m.rt != nil {
+		m.rt.Close(m.ctx)
+	}
+}
+
+func (m *Machine) rtFunc(name string) api.Function {
+	if f, ok := m.exports[name]; ok {
+		return f
+	}
+	f := m.runtime.ExportedFunction(name)
+	if f == nil {
+		panic("the runtime has no function " + name)
+	}
+	m.exports[name] = f
+	return f
+}
+
+// rtCall calls a function of the runtime from the host.
+func (m *Machine) rtCall(name string, args ...uint64) uint64 {
+	res, err := m.rtFunc(name).Call(m.ctx, args...)
+	if err != nil {
+		panic(fmt.Sprintf("%s: %v", name, err))
+	}
+	if len(res) > 0 {
+		return res[0]
+	}
+	return 0
+}
+
+func (m *Machine) u32(at uint32) uint32 {
+	v, _ := m.mem.ReadUint32Le(at)
+	return v
+}
+
+func (m *Machine) setU32(at, v uint32) { m.mem.WriteUint32Le(at, v) }
+
+// Run calls a function of the program and gives what it returned. A
+// failure of the program is a *vm.RuntimeError, as the VM's.
+func (m *Machine) Run(entry string, args ...uint64) (vm.Value, error) {
+	fn := m.program.ExportedFunction(entry)
+	if fn == nil {
+		return vm.NewNull(), fmt.Errorf("the program has no function %s", entry)
+	}
+	params := append([]uint64{nullBits}, args...)
+	for {
+		results, err := fn.Call(m.ctx, params...)
+		if err != nil {
+			return vm.NewNull(), m.trap(err)
+		}
+		if m.u32(addrMode) == modeRun {
+			return vm.Value(results[0]), nil
+		}
+		switch m.u32(addrReason) {
+		case reasonGC:
+			m.rtCall("rt_collect")
+			if m.rtCall("rt_after_collect", 0) == 0 {
+				m.rtCall("rt_frames_reset")
+				return vm.NewNull(), m.failure()
+			}
+			m.setU32(addrMode, modeRewind)
+		case reasonThrow:
+			return vm.NewNull(), m.failure()
+		case reasonTrace:
+			// Every function noted where it is on the way out
+			n := uint32(m.rtCall("rt_fail_ntrace"))
+			m.callers = []int{}
+			for i := uint32(0); i < n; i++ {
+				m.callers = append(m.callers, int(m.rtCall("rt_fail_trace", uint64(i))))
+			}
+			m.setU32(addrMode, modeRewind)
+		case reasonExit:
+			m.rtCall("rt_frames_reset")
+			if m.exit != nil {
+				return vm.NewNull(), m.exit
+			}
+			return vm.NewNull(), errors.New("the program ended")
+		default:
+			return vm.NewNull(), fmt.Errorf("the program unwound for reason %d, which this host does not handle yet", m.u32(addrReason))
+		}
+	}
+}
+
+const nullBits = 0x7FF4000000000000
+
+func (m *Machine) trap(err error) error {
+	msg := err.Error()
+	if strings.Contains(msg, "stack overflow") || strings.Contains(msg, "call stack exhausted") {
+		return &vm.RuntimeError{Kind: vm.KindDepth, Message: "stack overflow: calls nested too deep"}
+	}
+	if m.failed != nil {
+		return m.failed
+	}
+	return &vm.RuntimeError{Kind: vm.KindInternal, Message: "the program trapped: " + msg}
+}
+
+// failure makes the runtime's failure into the VM's.
+func (m *Machine) failure() error {
+	n := uint32(m.rtCall("rt_fail_ntrace"))
+	trace := make([]int, n)
+	for i := range trace {
+		trace[i] = int(m.rtCall("rt_fail_trace", uint64(i)))
+	}
+	e := m.makeError(m.rtCall("rt_fail_kind"), m.text(uint32(m.rtCall("rt_fail_msg")), uint32(m.rtCall("rt_fail_msg_len"))), trace)
+	m.rtCall("rt_clear")
+	return e
+}
+
+func (m *Machine) text(at, n uint32) string {
+	if n == 0 {
+		return ""
+	}
+	b, _ := m.mem.Read(at, n)
+	return string(b)
+}
+
+// makeError is a failure as the VM says it: its kind, its message, and
+// the calls it went through, innermost first.
+func (m *Machine) makeError(kind uint64, msg string, trace []int) *vm.RuntimeError {
+	e := &vm.RuntimeError{Message: msg}
+	switch kind {
+	case kindPanic:
+		e.Kind = vm.KindPanic
+	case kindMemory:
+		e.Kind = vm.KindMemory
+	default:
+		e.Kind = vm.KindOf(msg)
+	}
+	e.Stack = m.frames(trace, true)
+	e.AtTheCall()
+	return e
+}
+
+// frames are the places of a trace, as the VM lists its calls.
+func (m *Machine) frames(trace []int, failing bool) []vm.StackFrame {
+	var stack []vm.StackFrame
+	for i, at := range trace {
+		if at >= len(m.res.Places) {
+			continue
+		}
+		place := m.res.Places[at]
+		if strings.HasPrefix(place.Func, "$") {
+			continue // the machinery
+		}
+		if i > 0 && strings.HasSuffix(place.Func, "."+vm.ShowMethod) {
+			continue
+		}
+		frame := vm.StackFrame{Function: place.Func, File: place.Pos.File, Line: place.Pos.Line, Column: place.Pos.Col}
+		if m.cfg.SourceLine != nil {
+			frame.SourceLine, _ = m.cfg.SourceLine(place.Pos.File, place.Pos.Line)
+		}
+		stack = append(stack, frame)
+	}
+	return stack
+}
+
+// stringArray makes an array of texts in the program's heap.
+func (m *Machine) stringArray(items []string) uint64 {
+	m.rtCall("rt_inhibit", 1)
+	defer m.rtCall("rt_inhibit", 0)
+	arr := m.rtCall("rt_new_array", uint64(len(items)))
+	for _, item := range items {
+		m.rtCall("rt_push", arr, m.newString(item))
+	}
+	return arr
+}
+
+func frameParts(stack []vm.StackFrame) []string {
+	var parts []string
+	for _, f := range stack {
+		parts = append(parts, f.Function, f.File, strconv.Itoa(f.Line), strconv.Itoa(f.Column))
+	}
+	return parts
+}
+
+// ---- Host functions ----
+
+func (m *Machine) hostModule() error {
+	b := m.rt.NewHostModuleBuilder("host")
+	b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
+		f := api.DecodeF64(stack[0])
+		text := strconv.FormatFloat(f, 'g', -1, 64)
+		m.mem.Write(uint32(stack[1]), []byte(text))
+		stack[0] = uint64(len(text))
+	}), []api.ValueType{api.ValueTypeF64, api.ValueTypeI32}, []api.ValueType{api.ValueTypeI32}).Export("format_float")
+
+	b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
+		src, n, dst, room := uint32(stack[0]), uint32(stack[1]), uint32(stack[2]), uint32(stack[3])
+		data, _ := m.mem.Read(src, n)
+		q := strconv.Quote(string(data))
+		if uint32(len(q)) <= room {
+			m.mem.Write(dst, []byte(q))
+		}
+		stack[0] = uint64(len(q))
+	}), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32, api.ValueTypeI32, api.ValueTypeI32}, []api.ValueType{api.ValueTypeI32}).Export("quote")
+
+	b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
+		stack[0] = api.EncodeF64(math.Mod(api.DecodeF64(stack[0]), api.DecodeF64(stack[1])))
+	}), []api.ValueType{api.ValueTypeF64, api.ValueTypeF64}, []api.ValueType{api.ValueTypeF64}).Export("fmod")
+
+	for _, h := range m.res.Hosts {
+		h := h
+		params := make([]api.ValueType, h.Arity)
+		for i := range params {
+			params[i] = api.ValueTypeI64
+		}
+		fn := m.hostFunction(h.Name)
+		b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
+			args := append([]uint64(nil), stack[:h.Arity]...)
+			r := fn(args)
+			if len(stack) > 0 {
+				stack[0] = r
+			}
+		}), params, []api.ValueType{api.ValueTypeI64}).Export(h.Name)
+	}
+	_, err := b.Instantiate(m.ctx)
+	return err
+}
+
+// hostFunction is what a host import does.
+func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
+	if i := strings.LastIndexByte(name, '/'); i > 0 {
+		name = name[:i] // print/3: print with three arguments
+	}
+	switch name {
+	case "print", "print_line":
+		end := ""
+		if name == "print_line" {
+			end = "\n"
+		}
+		return func(args []uint64) uint64 {
+			parts := make([]string, len(args))
+			for i, a := range args {
+				parts[i] = m.stringAt(a)
+			}
+			fmt.Fprint(m.cfg.Out, strings.Join(parts, " ")+end)
+			return nullBits
+		}
+	case "panic":
+		return func(args []uint64) uint64 {
+			parts := make([]string, len(args))
+			for i, a := range args {
+				parts[i] = m.stringAt(a)
+			}
+			m.fail(kindPanic, strings.Join(parts, " "))
+			return 0
+		}
+	case "std.result.callers":
+		return func(args []uint64) uint64 {
+			if m.callers == nil {
+				m.rtCall("rt_start_trace")
+				return 0
+			}
+			stack := m.frames(m.callers, false)
+			m.callers = nil
+			return m.stringArray(frameParts(stack))
+		}
+	case "std.result.failure":
+		return func(args []uint64) uint64 {
+			kind := m.rtCall("rt_prot_kind")
+			if kind == 0 {
+				return m.stringArray(nil)
+			}
+			n := uint32(m.rtCall("rt_prot_ntrace"))
+			trace := make([]int, n)
+			for i := range trace {
+				trace[i] = int(m.rtCall("rt_prot_trace", uint64(i)))
+			}
+			e := m.makeError(kind, m.text(uint32(m.rtCall("rt_prot_msg")), uint32(m.rtCall("rt_prot_msg_len"))), trace)
+			m.rtCall("rt_prot_clear")
+			return m.stringArray(append([]string{string(e.Kind), e.Message}, frameParts(e.Stack)...))
+		}
+	case "__cast":
+		return func(args []uint64) uint64 {
+			if _, ok := m.native("__cast", args); !ok {
+				return 0
+			}
+			return args[0] // the value itself
+		}
+	}
+	return func(args []uint64) uint64 {
+		r, ok := m.native(name, args)
+		if !ok {
+			return 0
+		}
+		return r
+	}
+}
+
+// fail fails the program from a host function.
+func (m *Machine) fail(kind uint32, msg string) {
+	at := uint32(m.rtCall("rt_scratch", uint64(len(msg)+1)))
+	m.mem.Write(at, []byte(msg))
+	m.rtCall("rt_fail", uint64(kind), uint64(at), uint64(len(msg)))
+}
+
+// native calls a native of the standard library on the VM, its arguments
+// copied there and its result copied back.
+func (m *Machine) native(name string, args []uint64) (uint64, bool) {
+	defer m.natives.Release()
+	vals := make([]vm.Value, len(args))
+	for i, a := range args {
+		v, err := m.toVM(a, 0)
+		if err != nil {
+			m.fail(kindOther, fmt.Sprintf("%s: %v", name, err))
+			return 0, false
+		}
+		vals[i] = m.natives.Pin(v)
+	}
+	result, err := m.natives.CallNative(name, vals)
+	if err != nil {
+		if vm.Leaving(err) {
+			m.exit = err
+			m.rtCall("rt_exit")
+			return 0, false
+		}
+		kind, msg := vm.FailureKind(err)
+		code := uint32(kindOther)
+		switch kind {
+		case vm.KindPanic:
+			code = kindPanic
+		case vm.KindMemory:
+			code = kindMemory
+		case vm.KindLibrary:
+			code = kindLibrary
+		}
+		m.fail(code, msg)
+		return 0, false
+	}
+	m.rtCall("rt_inhibit", 1)
+	defer m.rtCall("rt_inhibit", 0)
+	return m.fromVM(result, 0), true
+}
+
+// stringAt is the text of a text value of the program.
+func (m *Machine) stringAt(v uint64) string {
+	if v&kindMask != kindHeap {
+		return ""
+	}
+	at := uint32(v & payloadMask)
+	if b, _ := m.mem.ReadByte(at); b != tString {
+		return ""
+	}
+	n := m.u32(at + 8)
+	data, _ := m.mem.Read(at+16, n)
+	return string(data)
+}
+
+var errNoBridge = errors.New("this value cannot be handed to the standard library yet")
+
+func le32(b []byte) uint32 { return binary.LittleEndian.Uint32(b) }

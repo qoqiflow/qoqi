@@ -101,6 +101,12 @@ type Function struct {
 	// ByQueue marks a step the application carries out, through its
 	// queue: one that has no attempt written has not left
 	ByQueue bool
+
+	// Types are what the type checker knows of some registers: "Int",
+	// "Float", "Bool" or "String", for a register that only ever holds a
+	// value of that type. The bytecode goes without it; the wasm backend
+	// uses it to work on numbers without asking what they are.
+	Types map[int]string
 }
 
 // Program represents the complete compilation unit

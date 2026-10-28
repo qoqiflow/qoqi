@@ -1,0 +1,64 @@
+# The WebAssembly backend
+
+A second way to run a program, beside the virtual machine: the IR is compiled to a WebAssembly module, which runs on [wazero](https://wazero.io) against a runtime written in C. It is meant to replace the virtual machine, and keeps what makes Qoqi Flow what it is: a flow that waits is kept as the state of its execution and taken up at the line it was at, with no replay ([faq](../faq.md)).
+
+```text
+qoqi run --wasm program.qi        # or QOQI_BACKEND=wasm qoqi run program.qi
+```
+
+| Package | |
+|--|--|
+| `internal/wasmgen` | IR → wasm: the lowering, the classes of functions, the state machines |
+| `internal/wasmrt/runtime` | The runtime in the module: heap, collector, texts, arrays, objects, failures. C, built to `runtime.wasm`, which is committed |
+| `internal/wasmrt` | The host: instantiates both modules, runs the collector, the natives, makes failures what the VM's are |
+
+## Status
+
+Every case of `test/e2e/cases` passes except the three on tasks, and the example projects but `flows`: tasks, the steps and waits of flows, and freezing are what is left (see [what is left](#what-is-left)). The natives of the standard library run on a VM of their own, their arguments copied there and their results copied back; the ones that change what they are given (`std.arrays`, the index of `std.dict`) are in the runtime.
+
+## Two modules, one memory
+
+The runtime is a module of its own (`rt`), which exports its memory and its functions; the program's module imports both. The memory is laid out:
+
+```text
+0      16 MODE  20 REASON              the words the generated code reads
+1024   the runtime's data and stack
+__heap_base   the statics: every text the compiler made, as objects
+              the heap: objects one after the other, up to heap_top
+```
+
+A value is a NaN-boxed `i64`, exactly as the VM's (`internal/vm/value.go`); a heap value holds an address in memory. The objects are laid out in `runtime/rt.h`, which the host (`convert.go`) and the generator (`lower.go`, `emit.go`) follow.
+
+## One way to interrupt anything: unwinding
+
+A failure, a collection, a wait, a task giving the turn: each is the runtime or the host setting `MODE` to unwinding with a `REASON`, and returning. After every call that can lead there, the generated code looks at `MODE`:
+
+- **a failure** (`R_THROW`): a function with a handler there (a `defer`, or `attempt`) goes on at it; the others tell the runtime where they were (`rt_trace`, which makes the stack of the failure) and return;
+- **anything else** (`R_GC`, `R_WAIT`, ...): the function writes its registers and where it was into a frame, on a stack in memory, and returns. The host does what was asked, then calls the entry again with `MODE` set to rewinding: every function takes its frame back and makes the call it was in again; the last frame taken back sets `MODE` to running, and that call happens for real.
+
+So a function is a state machine: its blocks, and one more case after every call that can suspend it, are the cases of a loop a `br_table` dispatches. What it pays depends on what it can do, worked out over the call graph:
+
+| Class | Can | Pays |
+|--|--|--|
+| pure | neither fail nor be suspended | nothing: plain wasm |
+| throw | fail | a test of `MODE` after the calls that can fail |
+| suspend | also be collected around, wait, give the turn | that, and frames, written only while unwinding |
+
+The IR knows what type the checker gave some registers (`ir.Function.Types`), so `a + b` on two Ints is written in wasm, the overflow included, with no call; a function of numbers is pure or throw.
+
+### The collector
+
+Mark and sweep, objects never moved. It runs only when the program is unwound: a function that allocates asks for room first (`gc_room`), and when there is none it signals `R_GC` and returns without doing anything. Every function on the way keeps its frame, so every value the program holds is in memory; the host calls `rt_collect`, whose roots are the frames, the globals, what the runtime keeps, and the program goes on by rewinding, making the allocation again. Nothing ever needs to be pinned in the generated code, and no register of the machine can hold a pointer the collector does not see.
+
+A host function that makes a result (a native) holds the collector off while it does (`rt_inhibit`): it never suspends the program, so it costs its callers no frames.
+
+### Calling the program back
+
+The runtime cannot call a function of the program: only generated code may, since the program may be suspended inside it. Where the VM calls the program from a native — a `show` while printing, an `==` of a type that implements `Equal`, `attempt` — the runtime stops at the value it needs a method for and says which; a helper written in the IR (`helpers.go`) calls it, hands its answer over, and asks again.
+
+## What is left
+
+- **Tasks**: each task gets a stack of frames of its own; giving the turn is unwinding with `R_YIELD`, and the scheduler is the host's.
+- **Flows**: the steps and waits of `std.flow` as host functions that wait, and freezing a flow as the memory of its module (the frames are in it), in place of `vm.Freeze`.
+- **Speed**: field access by an inline cache, arrays read in wasm, structured control flow in place of the dispatch loop, compiled modules kept between runs.
+- **The natives in the runtime or the host directly**, without a VM to run on; then `internal/vm` goes.

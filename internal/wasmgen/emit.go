@@ -1,0 +1,822 @@
+package wasmgen
+
+import (
+	"fmt"
+
+	"github.com/qoqiflow/qoqi/internal/ir"
+)
+
+// ---- What an operation is compiled to ----
+
+// A plan says how a kBin or kUn is done: by the code itself (how), or by
+// a call of the runtime (rt, with op as its last argument when op >= 0),
+// or of a helper.
+type plan struct {
+	how    string // "int", "float", "bool", "eqstr" or ""
+	rt     string
+	op     int
+	helper string
+	invert bool // NEQ: the opposite of what is asked
+	class  class
+}
+
+var compareOps = map[ir.OpType]int{ir.OpLt: 0, ir.OpLte: 1, ir.OpGt: 2, ir.OpGte: 3}
+var bitOps = map[ir.OpType]int{ir.OpBitAnd: 0, ir.OpBitOr: 1, ir.OpBitXor: 2, ir.OpShl: 3, ir.OpShr: 4}
+
+func (g *gen) typeOf(f *lfn, a arg) string {
+	if a.isConst() {
+		switch {
+		case a.raw:
+			return ""
+		case a.val&0xFFFF000000000000 == kindInt:
+			return "Int"
+		case a.val&0xFFFF000000000000 == kindBool:
+			return "Bool"
+		case a.val&0x7FF0000000000000 != 0x7FF0000000000000:
+			return "Float"
+		case a.val&0xFFFF000000000000 == kindHeap:
+			return "String" // the only heap constants are texts
+		}
+		return ""
+	}
+	return f.types[a.reg]
+}
+
+func (g *gen) plan(f *lfn, in *inst) plan {
+	if in.k == kUn {
+		t := g.typeOf(f, in.args[0])
+		switch {
+		case in.op == ir.OpNeg && t == "Int":
+			return plan{how: "int", class: cThrow}
+		case in.op == ir.OpNeg && t == "Float":
+			return plan{how: "float", class: cPure}
+		case in.op == ir.OpNot && t == "Bool":
+			return plan{how: "bool", class: cPure}
+		case in.op == ir.OpNeg:
+			return plan{rt: "rt_neg", op: -1, class: cThrow}
+		}
+		return plan{rt: "rt_not", op: -1, class: cThrow}
+	}
+
+	a, b := g.typeOf(f, in.args[0]), g.typeOf(f, in.args[1])
+	same := a == b && a != ""
+	numeric := func(t string) bool { return t == "Int" || t == "Float" }
+	switch in.op {
+	case ir.OpEq, ir.OpNeq:
+		invert := in.op == ir.OpNeq
+		switch {
+		case same && (a == "Int" || a == "Bool"):
+			return plan{how: "bool", invert: invert, class: cPure} // the same bits
+		case same && a == "Float":
+			return plan{how: "float", invert: invert, class: cPure}
+		case a != "" || b != "":
+			// A scalar on one side: no method to call
+			return plan{rt: "rt_equal", op: -1, invert: invert, class: cPure}
+		}
+		return plan{helper: helperEq, invert: invert, class: cSuspend}
+	case ir.OpLt, ir.OpLte, ir.OpGt, ir.OpGte:
+		if same && (a == "Int" || a == "Float") {
+			return plan{how: a2how(a), class: cPure}
+		}
+		return plan{rt: "rt_compare", op: compareOps[in.op], class: cThrow}
+	case ir.OpBitAnd, ir.OpBitOr, ir.OpBitXor:
+		if same && a == "Int" {
+			return plan{how: "int", class: cPure}
+		}
+		return plan{rt: "rt_bits", op: bitOps[in.op], class: cThrow}
+	case ir.OpShl, ir.OpShr:
+		return plan{rt: "rt_bits", op: bitOps[in.op], class: cThrow}
+	case ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpDiv:
+		if same && a == "Int" {
+			return plan{how: "int", class: cThrow}
+		}
+		if same && a == "Float" {
+			return plan{how: "float", class: cPure}
+		}
+	case ir.OpMod:
+		if same && a == "Int" {
+			return plan{how: "int", class: cThrow}
+		}
+	}
+	names := map[ir.OpType]string{ir.OpAdd: "rt_add", ir.OpSub: "rt_sub", ir.OpMul: "rt_mul", ir.OpDiv: "rt_div", ir.OpMod: "rt_mod"}
+	c := cThrow
+	if in.op == ir.OpAdd && !numeric(a) && !numeric(b) {
+		c = cSuspend // two texts are joined into a new one
+	}
+	return plan{rt: names[in.op], op: -1, class: c}
+}
+
+func a2how(t string) string {
+	if t == "Int" {
+		return "int"
+	}
+	return "float"
+}
+
+// ---- Emitting a function ----
+
+type emitter struct {
+	g      *gen
+	f      *lfn
+	cls    class
+	locals map[int]uint32
+	nI64   uint32 // the i64 locals, parameters included: what a frame keeps
+	state  uint32
+	tmp    uint32
+	s1, s2 uint32 // i64 scratch
+	fd     uint32 // f64 scratch
+	caseOf map[int]int
+	cases  int
+	segs   []buf
+	cur    buf
+	err    error
+}
+
+func (g *gen) emit(f *lfn) (buf, []byte, error) {
+	e := &emitter{g: g, f: f, cls: g.classOf[f.name], locals: map[int]uint32{}, caseOf: map[int]int{}}
+
+	// Locals: env, the parameters, every register, two scratch; then the
+	// state and a scratch i32; then a scratch f64
+	next := uint32(1)
+	for _, p := range f.params {
+		e.locals[p] = next
+		next++
+	}
+	var types []byte
+	addReg := func(id int) {
+		if id == 0 {
+			return
+		}
+		if _, ok := e.locals[id]; !ok {
+			e.locals[id] = next
+			next++
+			types = append(types, i64)
+		}
+	}
+	for _, b := range f.blocks {
+		for _, in := range b.insts {
+			addReg(in.dest)
+			for _, a := range in.args {
+				addReg(a.reg)
+			}
+		}
+	}
+	for id := range f.captured {
+		addReg(id)
+	}
+	e.s1, e.s2 = next, next+1
+	next += 2
+	types = append(types, i64, i64)
+	e.nI64 = next
+	e.state, e.tmp = next, next+1
+	e.fd = next + 2
+	types = append(types, i32, i32, f64)
+
+	// The cases: one per block, and one per call that can suspend
+	n := 0
+	for _, b := range f.blocks {
+		e.caseOf[b.id] = n
+		n++
+		if e.cls == cSuspend {
+			for _, in := range b.insts {
+				if e.startsCase(in) {
+					n++
+				}
+			}
+		}
+	}
+	e.cases = n
+
+	for _, b := range f.blocks {
+		for _, in := range b.insts {
+			e.instr(in)
+		}
+		if !terminates(b) {
+			e.cur.byte(opUnreachable)
+		}
+		e.endCase()
+	}
+	if e.err != nil {
+		return nil, nil, e.err
+	}
+	if len(e.segs) != n {
+		return nil, nil, fmt.Errorf("%d cases written for %d counted", len(e.segs), n)
+	}
+
+	var body buf
+	if e.cls == cSuspend {
+		e.prologue(&body)
+	}
+	body.byte(opLoop)
+	body.byte(blockVoid)
+	for i := 0; i < n; i++ {
+		body.byte(opBlock)
+		body.byte(blockVoid)
+	}
+	body.get(e.state)
+	body.byte(opBrTable)
+	body.vec(n)
+	for i := 0; i < n; i++ {
+		body.u32(uint32(i))
+	}
+	body.u32(uint32(n - 1))
+	for i := 0; i < n; i++ {
+		body.end()
+		body.bytes(e.segs[i])
+	}
+	body.end()
+	body.i64c(valueNull)
+	return body, types, nil
+}
+
+func terminates(b *block) bool {
+	if len(b.insts) == 0 {
+		return false
+	}
+	switch b.insts[len(b.insts)-1].k {
+	case kJmp, kBr, kBrZero, kRet, kTry:
+		return true
+	}
+	return false
+}
+
+// startsCase says whether a call starts a case of its own: one that can
+// suspend, in a function that has frames, so that rewinding makes it
+// again.
+func (e *emitter) startsCase(in *inst) bool {
+	return e.cls == cSuspend && e.g.callClass(e.f, in) == cSuspend
+}
+
+func (e *emitter) endCase() {
+	e.segs = append(e.segs, e.cur)
+	e.cur = nil
+}
+
+// depth is how many labels lie between the current case and the loop.
+func (e *emitter) depth(extra uint32) uint32 {
+	return uint32(e.cases-1-len(e.segs)) + extra
+}
+
+func (e *emitter) goTo(block int, extra uint32) {
+	e.cur.i32c(int32(e.caseOf[block]))
+	e.cur.set(e.state)
+	e.cur.br(e.depth(extra))
+}
+
+func (e *emitter) fail(format string, args ...interface{}) {
+	if e.err == nil {
+		e.err = fmt.Errorf(format, args...)
+	}
+}
+
+// get pushes the value of an argument.
+func (e *emitter) get(a arg) {
+	if a.isConst() {
+		if a.raw {
+			e.cur.i32c(int32(uint32(a.val)))
+		} else {
+			e.cur.i64c(a.val)
+		}
+		return
+	}
+	l, ok := e.locals[a.reg]
+	if !ok {
+		e.fail("register %d has no local", a.reg)
+		return
+	}
+	e.cur.get(l)
+	if e.f.captured[a.reg] && !a.local {
+		// What its cell holds
+		e.cur.byte(opI32WrapI64)
+		e.cur.loadI64(8)
+	}
+}
+
+// put stores the value on the stack into a register.
+func (e *emitter) put(dest int) {
+	if dest == 0 {
+		e.cur.byte(opDrop)
+		return
+	}
+	l := e.locals[dest]
+	if !e.f.captured[dest] {
+		e.cur.set(l)
+		return
+	}
+	e.cur.set(e.s1)
+	e.cur.get(l)
+	e.cur.byte(opI32WrapI64)
+	e.cur.get(e.s1)
+	e.cur.storeI64(8)
+}
+
+// putLocal stores into the local itself, captured or not.
+func (e *emitter) putLocal(dest int) {
+	e.cur.set(e.locals[dest])
+}
+
+func (e *emitter) instr(in *inst) {
+	switch in.k {
+	case kMov:
+		e.get(in.args[0])
+		e.put(in.dest)
+
+	case kBin:
+		e.binary(in)
+
+	case kUn:
+		e.unary(in)
+
+	case kJmp:
+		e.goTo(in.t1, 0)
+
+	case kTry:
+		e.goTo(in.t2, 0)
+
+	case kEndTry:
+
+	case kBr:
+		e.get(in.args[0])
+		e.cur.i64c(valueFalse)
+		e.cur.byte(opI64Ne)
+		e.cur.ifVoid()
+		e.goTo(in.t1, 1)
+		e.cur.byte(opElse)
+		e.goTo(in.t2, 1)
+		e.cur.end()
+
+	case kBrZero:
+		e.get(in.args[0])
+		e.cur.byte(opI64Eqz)
+		e.cur.ifVoid()
+		e.goTo(in.t1, 1)
+		e.cur.byte(opElse)
+		e.goTo(in.t2, 1)
+		e.cur.end()
+
+	case kRet:
+		if len(in.args) > 0 {
+			e.get(in.args[0])
+		} else {
+			e.cur.i64c(valueNull)
+		}
+		e.cur.byte(opReturn)
+
+	case kCall, kRT, kHost, kDyn, kCellNew:
+		e.call(in)
+
+	case kCellRaw:
+		e.get(in.args[0])
+		e.put(in.dest)
+
+	case kUpCell:
+		e.cur.get(0)
+		e.cur.byte(opI32WrapI64)
+		e.cur.loadI64(uint32(24 + 8*in.n))
+		e.put(in.dest)
+
+	case kLoadUp:
+		e.cur.get(0)
+		e.cur.byte(opI32WrapI64)
+		e.cur.loadI64(uint32(24 + 8*in.n))
+		e.cur.byte(opI32WrapI64)
+		e.cur.loadI64(8)
+		e.put(in.dest)
+
+	case kStoreUp:
+		e.cur.get(0)
+		e.cur.byte(opI32WrapI64)
+		e.cur.loadI64(uint32(24 + 8*in.n))
+		e.cur.byte(opI32WrapI64)
+		e.get(in.args[0])
+		e.cur.storeI64(8)
+
+	case kSetUp:
+		e.get(in.args[0])
+		e.cur.byte(opI32WrapI64)
+		e.get(in.args[1])
+		e.cur.storeI64(uint32(24 + 8*in.n))
+
+	default:
+		e.fail("instruction %d not written", in.k)
+	}
+}
+
+// call writes a call and what checks MODE after it.
+func (e *emitter) call(in *inst) {
+	c := e.g.callClass(e.f, in)
+	if e.startsCase(in) {
+		e.cur.i32c(int32(len(e.segs) + 1))
+		e.cur.set(e.state)
+		e.endCase()
+	}
+	switch in.k {
+	case kCall:
+		e.cur.i64c(valueNull) // no closure
+		for _, a := range in.args {
+			e.get(a)
+		}
+		e.cur.call(e.g.index[in.name])
+		e.put(in.dest)
+
+	case kRT:
+		spec := intrinsics[in.name]
+		if len(spec.params) != len(in.args) {
+			e.fail("%s takes %d arguments, given %d", in.name, len(spec.params), len(in.args))
+			return
+		}
+		for i, a := range in.args {
+			e.get(a)
+			if spec.params[i] == 'i' && !a.raw {
+				e.cur.byte(opI32WrapI64)
+			}
+		}
+		e.cur.call(e.g.index[in.name])
+		switch spec.result {
+		case "i":
+			if in.dest != 0 {
+				e.cur.byte(opI64ExtendU)
+				e.put(in.dest)
+			} else {
+				e.cur.byte(opDrop)
+			}
+		case "l":
+			e.put(in.dest)
+		default:
+			if in.dest != 0 {
+				e.cur.i64c(valueNull)
+				e.put(in.dest)
+			}
+		}
+
+	case kHost:
+		for _, a := range in.args {
+			e.get(a)
+		}
+		e.cur.call(e.g.index["host:"+hostKey(in)])
+		e.put(in.dest)
+
+	case kDyn:
+		e.get(in.args[0])
+		e.cur.i32c(int32(len(in.args) - 1))
+		e.cur.call(e.g.index["rt_callee"])
+		e.cur.set(e.tmp)
+		e.check(in, cThrow, 0)
+		e.get(in.args[0]) // the closure, as env
+		for _, a := range in.args[1:] {
+			e.get(a)
+		}
+		e.cur.get(e.tmp)
+		e.cur.byte(opCallIndirect)
+		e.cur.u32(uint32(e.g.mod.typeIndex(funcType{repeat('l', len(in.args)), "l"})))
+		e.cur.byte(0)
+		e.put(in.dest)
+
+	case kCellNew:
+		e.get(in.args[0])
+		e.cur.call(e.g.index["rt_new_cell"])
+		e.putLocal(in.dest)
+	}
+	e.check(in, c, 0)
+}
+
+// check writes what follows a call of class c: if MODE says to unwind,
+// keep the frame (for a suspension), go to the handler (for a failure
+// with one), or note where it was and return.
+func (e *emitter) check(in *inst, c class, nest uint32) {
+	if c == cPure {
+		return
+	}
+	pos := e.g.place(e.f, in.pos)
+	e.cur.loadI32(addrMode)
+	e.cur.ifVoid()
+	if c == cSuspend && e.cls == cSuspend {
+		e.cur.loadI32(addrReason)
+		e.cur.i32c(reasonSuspend)
+		e.cur.byte(opI32GeU)
+		e.cur.ifVoid()
+		e.saveFrame(len(e.segs))
+		e.cur.i32c(pos) // where it is, when the calls in progress are asked for
+		e.cur.call(e.g.index["rt_trace"])
+		e.cur.i64c(0)
+		e.cur.byte(opReturn)
+		e.cur.end()
+	}
+	if in.handler >= 0 {
+		e.cur.loadI32(addrReason)
+		e.cur.i32c(reasonThrow)
+		e.cur.byte(opI32Eq)
+		e.cur.ifVoid()
+		e.cur.i32c(pos)
+		e.cur.call(e.g.index["rt_catch"])
+		e.goTo(in.handler, nest+2)
+		e.cur.end()
+	}
+	e.cur.i32c(pos)
+	e.cur.call(e.g.index["rt_trace"])
+	e.cur.i64c(0)
+	e.cur.byte(opReturn)
+	e.cur.end()
+}
+
+func (e *emitter) frameSize() int32 { return int32(8 * (e.nI64 + 1)) }
+
+func (e *emitter) saveFrame(state int) {
+	e.cur.i32c(e.frameSize())
+	e.cur.call(e.g.index["rt_frame_push"])
+	e.cur.set(e.tmp)
+	for j := uint32(0); j < e.nI64; j++ {
+		e.cur.get(e.tmp)
+		e.cur.get(j)
+		e.cur.storeI64(8 * j)
+	}
+	e.cur.get(e.tmp)
+	e.cur.i64c(uint64(state))
+	e.cur.storeI64(8 * e.nI64)
+}
+
+// prologue takes the frame back when rewinding.
+func (e *emitter) prologue(b *buf) {
+	b.loadI32(addrMode)
+	b.i32c(modeRewind)
+	b.byte(opI32Eq)
+	b.ifVoid()
+	b.i32c(e.frameSize())
+	b.call(e.g.index["rt_frame_pop"])
+	b.set(e.tmp)
+	for j := uint32(0); j < e.nI64; j++ {
+		b.get(e.tmp)
+		b.loadI64(8 * j)
+		b.set(j)
+	}
+	b.get(e.tmp)
+	b.loadI64(8 * e.nI64)
+	b.byte(opI32WrapI64)
+	b.set(e.state)
+	b.end()
+}
+
+// ---- Operations ----
+
+// signExtend turns the boxed Int on the stack into its number.
+func (e *emitter) unboxInt() {
+	e.cur.i64c(16)
+	e.cur.byte(opI64Shl)
+	e.cur.i64c(16)
+	e.cur.byte(opI64ShrS)
+}
+
+func (e *emitter) boxInt() {
+	e.cur.i64c(payload)
+	e.cur.byte(opI64And)
+	e.cur.i64c(kindInt)
+	e.cur.byte(opI64Or)
+}
+
+// overflowCheck fails the program unless the number in s2 fits an Int.
+func (e *emitter) overflowCheck(in *inst) {
+	e.cur.get(e.s2)
+	e.unboxInt()
+	e.cur.get(e.s2)
+	e.cur.byte(opI64Ne)
+	e.cur.ifVoid()
+	e.raise(in, "rt_overflow", 1)
+	e.cur.end()
+}
+
+// raise calls a function of the runtime that fails the program.
+func (e *emitter) raise(in *inst, name string, nest uint32) {
+	e.cur.call(e.g.index[name])
+	e.cur.byte(opDrop)
+	e.check(in, cThrow, nest)
+}
+
+// boolOf turns the i32 condition on the stack into true or false.
+func (e *emitter) boolOf() {
+	e.cur.set(e.tmp)
+	e.cur.i64c(valueTrue)
+	e.cur.i64c(valueFalse)
+	e.cur.get(e.tmp)
+	e.cur.byte(opSelect)
+}
+
+// canonical leaves the bits of the f64 in fd, NaN as the VM writes it.
+func (e *emitter) canonical() {
+	e.cur.get(e.fd)
+	e.cur.byte(opI64ReinterpretF64)
+	e.cur.i64c(canonNaN)
+	e.cur.get(e.fd)
+	e.cur.get(e.fd)
+	e.cur.byte(opF64Eq)
+	e.cur.byte(opSelect)
+}
+
+func (e *emitter) binary(in *inst) {
+	p := e.g.plan(e.f, in)
+	a, b := in.args[0], in.args[1]
+	switch {
+	case p.helper != "":
+		call := &inst{k: kCall, dest: in.dest, name: p.helper, args: in.args, pos: in.pos, handler: in.handler}
+		e.call(call)
+		if p.invert {
+			e.invert(in.dest)
+		}
+		return
+	case p.rt != "":
+		args := append([]arg(nil), in.args...)
+		if p.op >= 0 {
+			args = append(args, raw(p.op))
+		}
+		call := &inst{k: kRT, dest: in.dest, name: p.rt, args: args, pos: in.pos, handler: in.handler}
+		// The class of the plan, not the table's: rt_add of numbers
+		// cannot suspend, rt_equal with a scalar cannot fail
+		e.callAs(call, p.class)
+		if p.invert {
+			e.invert(in.dest)
+		}
+		return
+	}
+
+	switch p.how {
+	case "bool": // the same bits
+		e.get(a)
+		e.get(b)
+		if p.invert {
+			e.cur.byte(opI64Ne)
+		} else {
+			e.cur.byte(opI64Eq)
+		}
+		e.boolOf()
+		e.put(in.dest)
+		return
+	case "float":
+		e.get(a)
+		e.cur.byte(opF64ReinterpretI64)
+		e.get(b)
+		e.cur.byte(opF64ReinterpretI64)
+		switch in.op {
+		case ir.OpEq:
+			e.cur.byte(opF64Eq)
+			e.boolOf()
+		case ir.OpNeq:
+			e.cur.byte(opF64Ne)
+			e.boolOf()
+		case ir.OpLt:
+			e.cur.byte(opF64Lt)
+			e.boolOf()
+		case ir.OpLte:
+			e.cur.byte(opF64Le)
+			e.boolOf()
+		case ir.OpGt:
+			e.cur.byte(opF64Gt)
+			e.boolOf()
+		case ir.OpGte:
+			e.cur.byte(opF64Ge)
+			e.boolOf()
+		default:
+			op := map[ir.OpType]byte{ir.OpAdd: opF64Add, ir.OpSub: opF64Sub, ir.OpMul: opF64Mul, ir.OpDiv: opF64Div}[in.op]
+			e.cur.byte(op)
+			e.cur.set(e.fd)
+			e.canonical()
+		}
+		e.put(in.dest)
+		return
+	}
+
+	// Ints
+	switch in.op {
+	case ir.OpLt, ir.OpLte, ir.OpGt, ir.OpGte:
+		// The tag shifted out, the order of the numbers is the order of
+		// the words
+		e.get(a)
+		e.cur.i64c(16)
+		e.cur.byte(opI64Shl)
+		e.get(b)
+		e.cur.i64c(16)
+		e.cur.byte(opI64Shl)
+		e.cur.byte(map[ir.OpType]byte{ir.OpLt: opI64LtS, ir.OpLte: opI64LeS, ir.OpGt: opI64GtS, ir.OpGte: opI64GeS}[in.op])
+		e.boolOf()
+		e.put(in.dest)
+	case ir.OpBitAnd, ir.OpBitOr, ir.OpBitXor:
+		e.get(a)
+		e.unboxInt()
+		e.get(b)
+		e.unboxInt()
+		e.cur.byte(map[ir.OpType]byte{ir.OpBitAnd: opI64And, ir.OpBitOr: opI64Or, ir.OpBitXor: opI64Xor}[in.op])
+		e.boxInt()
+		e.put(in.dest)
+	case ir.OpAdd, ir.OpSub:
+		e.get(a)
+		e.unboxInt()
+		e.get(b)
+		e.unboxInt()
+		if in.op == ir.OpAdd {
+			e.cur.byte(opI64Add)
+		} else {
+			e.cur.byte(opI64Sub)
+		}
+		e.cur.set(e.s2)
+		e.overflowCheck(in)
+		e.cur.get(e.s2)
+		e.boxInt()
+		e.put(in.dest)
+	case ir.OpMul:
+		// x*y, failing unless it fits: with both under 2^47, x*y/x == y
+		// tells an i64 that wrapped
+		e.get(a)
+		e.unboxInt()
+		e.cur.set(e.s1)
+		e.get(b)
+		e.unboxInt()
+		e.cur.get(e.s1)
+		e.cur.byte(opI64Mul)
+		e.cur.set(e.s2)
+		e.cur.get(e.s1)
+		e.cur.byte(opI64Eqz)
+		e.cur.byte(opI32Eqz)
+		e.cur.ifVoid()
+		e.cur.get(e.s2)
+		e.cur.get(e.s1)
+		e.cur.byte(opI64DivS)
+		e.get(b)
+		e.unboxInt()
+		e.cur.byte(opI64Ne)
+		e.cur.ifVoid()
+		e.raise(in, "rt_overflow", 2)
+		e.cur.end()
+		e.cur.end()
+		e.overflowCheck(in)
+		e.cur.get(e.s2)
+		e.boxInt()
+		e.put(in.dest)
+	case ir.OpDiv, ir.OpMod:
+		e.get(b)
+		e.unboxInt()
+		e.cur.byte(opI64Eqz)
+		e.cur.ifVoid()
+		e.raise(in, "rt_div_zero", 1)
+		e.cur.end()
+		e.get(a)
+		e.unboxInt()
+		e.get(b)
+		e.unboxInt()
+		if in.op == ir.OpDiv {
+			e.cur.byte(opI64DivS)
+			e.cur.set(e.s2)
+			e.overflowCheck(in) // the smallest Int divided by -1
+			e.cur.get(e.s2)
+		} else {
+			e.cur.byte(opI64RemS)
+		}
+		e.boxInt()
+		e.put(in.dest)
+	default:
+		e.fail("operation %v on Ints not written", in.op)
+	}
+}
+
+func (e *emitter) invert(dest int) {
+	if dest == 0 {
+		return
+	}
+	e.get(r(dest))
+	e.cur.i64c(1)
+	e.cur.byte(opI64Xor)
+	e.put(dest)
+}
+
+// callAs is call with the class a plan gives.
+func (e *emitter) callAs(in *inst, c class) {
+	in.class, in.overridden = c, true
+	e.call(in)
+}
+
+func (e *emitter) unary(in *inst) {
+	p := e.g.plan(e.f, in)
+	if p.rt != "" {
+		e.callAs(&inst{k: kRT, dest: in.dest, name: p.rt, args: in.args, pos: in.pos, handler: in.handler}, p.class)
+		return
+	}
+	switch p.how {
+	case "bool":
+		e.get(in.args[0])
+		e.cur.i64c(1)
+		e.cur.byte(opI64Xor)
+	case "float":
+		e.get(in.args[0])
+		e.cur.byte(opF64ReinterpretI64)
+		e.cur.byte(opF64Neg)
+		e.cur.set(e.fd)
+		e.canonical()
+	case "int":
+		e.cur.i64c(0)
+		e.get(in.args[0])
+		e.unboxInt()
+		e.cur.byte(opI64Sub)
+		e.cur.set(e.s2)
+		e.overflowCheck(in)
+		e.cur.get(e.s2)
+		e.boxInt()
+	}
+	e.put(in.dest)
+}
