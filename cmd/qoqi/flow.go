@@ -95,6 +95,7 @@ func cmdFlow(args []string) {
 		if len(rest) > 0 {
 			fatal(fmt.Errorf("qoqi serve runs no program of its own: start it, then qoqi deploy %s", rest[0]))
 		}
+		onWasm() // the instances of flows on wasm, with --wasm
 		flowServe(options)
 	case "undeploy":
 		if len(rest) != 1 {

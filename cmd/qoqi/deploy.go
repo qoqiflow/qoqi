@@ -138,6 +138,9 @@ func packageOf(file string) (*flowd.Package, []string, error) {
 	if err != nil {
 		return nil, files, err
 	}
+	if err := withWasm(pkg, result); err != nil {
+		return nil, files, err
+	}
 	cfg, err := project.Find(filepath.Dir(file))
 	if err != nil {
 		return nil, files, err
