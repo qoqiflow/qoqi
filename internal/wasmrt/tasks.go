@@ -1,0 +1,463 @@
+package wasmrt
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/wasmgen"
+)
+
+// Tasks, as internal/vm/task.go has them: one runs at a time, until it
+// has to wait; then the next that can go on does. Here a task waits by
+// unwinding (R_YIELD): its frames are put aside in the runtime, and taken
+// back to rewind it when its turn comes. The order tasks get the turn in
+// is the VM's, so that programs say the same things in the same order.
+
+type taskStatus int
+
+const (
+	taskRunning taskStatus = iota
+	taskReady
+	taskWaiting // for another task: to end, or to resume it
+	taskOutside // for the clock (suspendFor)
+	taskEnded
+)
+
+type task struct {
+	id      int64
+	slot    uint32
+	status  taskStatus
+	entry   string
+	params  []uint64
+	started bool // it has unwound once: its frames are in the runtime
+
+	// Rewound to go on from where it waited: the native it waited in
+	// returns resumeVal
+	resumed   bool
+	resumeVal uint64
+
+	until   time.Time // when the clock wakes it (suspendFor)
+	waiters []*task
+	failure *vm.RuntimeError
+	stack   []int // where it waits, innermost first
+}
+
+type scheduler struct {
+	tasks    map[int64]*task
+	ready    []*task
+	outside  []*task
+	running  *task
+	main     *task
+	lastID   int64
+	others   int // tasks that have not ended, main left out
+	slots    []uint32
+	nextSlot uint32
+	lastPark *task
+}
+
+type sliceEnd int
+
+const (
+	sliceEnded sliceEnd = iota
+	sliceParked
+	sliceFailed
+	sliceLeft // the program ends: std.os.exit, or a fault of its own
+)
+
+// schedule runs main, and the tasks it starts, to the end of the program.
+func (m *Machine) schedule(entry string, args []uint64) (vm.Value, error) {
+	s := &scheduler{tasks: map[int64]*task{}, nextSlot: 1}
+	m.sched = s
+	defer func() { m.sched = nil }()
+	main := &task{id: 0, slot: 0, status: taskReady, entry: entry, params: append([]uint64{nullBits}, args...)}
+	m.rtCall("rt_task_new", 0, nullBits)
+	s.main = main
+	s.tasks[0] = main
+	s.ready = []*task{main}
+
+	var result uint64
+	mainDone := false
+	for {
+		t := m.next(s)
+		if t == nil {
+			if mainDone && s.others == 0 {
+				return m.finish(s, result)
+			}
+			return vm.NewNull(), m.deadlock(s)
+		}
+		end, value, err := m.slice(s, t)
+		switch end {
+		case sliceParked:
+			s.lastPark = t
+		case sliceEnded:
+			if t == main {
+				mainDone = true
+				result = value
+				t.status = taskEnded
+				continue
+			}
+			m.ended(s, t, nil)
+		case sliceFailed:
+			if t == main {
+				return vm.NewNull(), err
+			}
+			failure, _ := err.(*vm.RuntimeError)
+			if failure != nil {
+				failure.Stack = withoutStart(failure.Stack)
+			}
+			m.ended(s, t, failure)
+		case sliceLeft:
+			return vm.NewNull(), err
+		}
+		if mainDone && s.others == 0 {
+			return m.finish(s, result)
+		}
+	}
+}
+
+// next is the task whose turn it is, waiting for the clock if every task
+// that can go on waits for it.
+func (m *Machine) next(s *scheduler) *task {
+	for {
+		if len(s.ready) > 0 {
+			t := s.ready[0]
+			s.ready = s.ready[1:]
+			return t
+		}
+		if len(s.outside) == 0 {
+			return nil
+		}
+		sort.SliceStable(s.outside, func(i, j int) bool { return s.outside[i].until.Before(s.outside[j].until) })
+		t := s.outside[0]
+		if wait := time.Until(t.until); wait > 0 {
+			time.Sleep(wait)
+		}
+		s.outside = s.outside[1:]
+		t.status = taskReady
+		t.resumed, t.resumeVal = true, falseBits
+		s.ready = append(s.ready, t)
+	}
+}
+
+// slice runs a task until it waits, ends or fails.
+func (m *Machine) slice(s *scheduler, t *task) (sliceEnd, uint64, error) {
+	fn := m.program.ExportedFunction(t.entry)
+	if fn == nil {
+		return sliceLeft, 0, fmt.Errorf("the program has no function %s", t.entry)
+	}
+	params := t.params
+	if t.started {
+		m.rtCall("rt_task_load", uint64(t.slot))
+		m.setU32(addrMode, modeRewind)
+		params = make([]uint64, len(t.params))
+	}
+	s.running = t
+	t.status = taskRunning
+	for {
+		results, err := fn.Call(m.ctx, params...)
+		if err != nil {
+			return sliceLeft, 0, m.trap(err)
+		}
+		if m.u32(addrMode) == modeRun {
+			return sliceEnded, results[0], nil
+		}
+		switch m.u32(addrReason) {
+		case reasonGC:
+			m.rtCall("rt_collect")
+			if m.rtCall("rt_after_collect", 0) == 0 {
+				m.rtCall("rt_frames_reset")
+				return sliceFailed, 0, m.failure()
+			}
+			m.setU32(addrMode, modeRewind)
+		case reasonTrace:
+			m.callers = m.trace()
+			m.setU32(addrMode, modeRewind)
+		case reasonYield:
+			t.stack = m.trace()
+			m.rtCall("rt_task_save", uint64(t.slot))
+			m.setU32(addrMode, modeRun)
+			m.setU32(addrReason, 0)
+			t.started = true
+			return sliceParked, 0, nil
+		case reasonThrow:
+			return sliceFailed, 0, m.failure()
+		case reasonExit:
+			m.rtCall("rt_frames_reset")
+			if m.exit != nil {
+				return sliceLeft, 0, m.exit
+			}
+			return sliceLeft, 0, fmt.Errorf("the program ended")
+		default:
+			return sliceLeft, 0, &vm.RuntimeError{Kind: vm.KindInternal, Message: fmt.Sprintf("the program unwound for reason %d, which this host does not handle", m.u32(addrReason))}
+		}
+	}
+}
+
+// trace is the places the functions noted on their way out.
+func (m *Machine) trace() []int {
+	n := uint32(m.rtCall("rt_fail_ntrace"))
+	places := make([]int, n)
+	for i := range places {
+		places[i] = int(m.rtCall("rt_fail_trace", uint64(i)))
+	}
+	return places
+}
+
+// ended is a task that has ended, how it failed if it did.
+func (m *Machine) ended(s *scheduler, t *task, failure *vm.RuntimeError) {
+	t.status = taskEnded
+	t.failure = failure
+	s.others--
+	m.rtCall("rt_task_free", uint64(t.slot))
+	s.slots = append(s.slots, t.slot)
+	for _, w := range t.waiters {
+		m.wakeUp(s, w)
+	}
+	t.waiters = nil
+	if failure == nil {
+		delete(s.tasks, t.id)
+	}
+}
+
+// finish is how the program went once main and every task have ended: a
+// task that failed with nobody to take its failure fails the program.
+func (m *Machine) finish(s *scheduler, result uint64) (vm.Value, error) {
+	var lost *task
+	for _, t := range s.tasks {
+		if t.failure != nil && (lost == nil || t.id < lost.id) {
+			lost = t
+		}
+	}
+	if lost != nil {
+		return vm.NewNull(), lost.failure
+	}
+	return vm.Value(result), nil
+}
+
+func (m *Machine) wakeUp(s *scheduler, t *task) {
+	switch t.status {
+	case taskWaiting:
+		t.status = taskReady
+		t.resumed, t.resumeVal = true, nullBits
+		s.ready = append(s.ready, t)
+	case taskOutside:
+		for i, o := range s.outside {
+			if o == t {
+				s.outside = append(s.outside[:i], s.outside[i+1:]...)
+				break
+			}
+		}
+		t.status = taskReady
+		t.resumed, t.resumeVal = true, trueBits
+		s.ready = append(s.ready, t)
+	}
+}
+
+// deadlock says that every task waits for another.
+func (m *Machine) deadlock(s *scheduler) error {
+	var waiting []*task
+	for _, t := range s.tasks {
+		if t.status == taskWaiting {
+			waiting = append(waiting, t)
+		}
+	}
+	sort.Slice(waiting, func(i, j int) bool { return waiting[i].id < waiting[j].id })
+	if len(waiting) == 0 {
+		return &vm.RuntimeError{Kind: vm.KindDeadlock, Message: "deadlock: the task waits for something no other task is left to do"}
+	}
+	at := s.lastPark
+	if at == nil || at.status != taskWaiting {
+		at = waiting[0]
+	}
+	message := "deadlock: the task waits for something no other task is left to do"
+	if len(waiting) > 1 {
+		message = fmt.Sprintf("deadlock: %d tasks wait for each other, and none can go on", len(waiting))
+	}
+	stack := withoutStart(m.frames(at.stack, false))
+	for len(stack) > 1 && strings.HasPrefix(stack[0].File, "<std>/") {
+		stack = stack[1:]
+	}
+	return &vm.RuntimeError{Kind: vm.KindDeadlock, Message: message, Stack: stack}
+}
+
+// withoutStart leaves out the library starting a task (std.task.start).
+func withoutStart(stack []vm.StackFrame) []vm.StackFrame {
+	for len(stack) > 1 && stack[len(stack)-1].File == "<std>/task.qi" {
+		stack = stack[:len(stack)-1]
+	}
+	return stack
+}
+
+const (
+	trueBits  = 0x7FF1000000000001
+	falseBits = 0x7FF1000000000000
+	intBits   = 0x7FF2000000000000
+)
+
+func boxInt(n int64) uint64 { return intBits | uint64(n)&payloadMask }
+func unboxInt(v uint64) int64 {
+	return int64(v<<16) >> 16
+}
+
+// park gives the turn: the task unwinds, and is rewound when it may go on.
+func (m *Machine) park() uint64 {
+	m.rtCall("rt_yield")
+	return 0
+}
+
+// taskNative is what a native of std.task does, or nil for one the VM
+// does as well as anyone (clock).
+func (m *Machine) taskNative(name string) func(args []uint64) uint64 {
+	switch name {
+	case "std.task.spawn":
+		return func(args []uint64) uint64 {
+			s := m.sched
+			fn := args[0]
+			if fn&kindMask != kindHeap || m.byteAt(uint32(fn&payloadMask)) != tFunc {
+				m.fail(kindLibrary, fmt.Sprintf("std.task.spawn: expected a function, got %s", m.typeName(fn)))
+				return 0
+			}
+			at := uint32(fn & payloadMask)
+			if arity := m.u32(at + 12); arity != 0 {
+				name := m.stringAt(kindHeap | uint64(m.u32(at+16)))
+				m.fail(kindLibrary, fmt.Sprintf("std.task.spawn: a task runs a function without arguments, %s takes %d", name, arity))
+				return 0
+			}
+			var slot uint32
+			if n := len(s.slots); n > 0 {
+				slot, s.slots = s.slots[n-1], s.slots[:n-1]
+			} else {
+				slot = s.nextSlot
+				s.nextSlot++
+			}
+			s.lastID++
+			t := &task{id: s.lastID, slot: slot, status: taskReady, entry: wasmgen.HelperCall0, params: []uint64{nullBits, fn}}
+			m.rtCall("rt_task_new", uint64(slot), fn)
+			s.tasks[t.id] = t
+			s.others++
+			s.ready = append(s.ready, t)
+			return boxInt(t.id)
+		}
+	case "std.task.running":
+		return func(args []uint64) uint64 { return boxInt(m.sched.running.id) }
+	case "std.task.yield":
+		return func(args []uint64) uint64 {
+			s, t := m.sched, m.sched.running
+			if t.resumed {
+				t.resumed = false
+				return nullBits
+			}
+			if len(s.ready) == 0 {
+				return nullBits
+			}
+			t.status = taskReady
+			s.ready = append(s.ready, t)
+			t.resumed, t.resumeVal = true, nullBits
+			return m.park()
+		}
+	case "std.task.suspend":
+		return func(args []uint64) uint64 {
+			t := m.sched.running
+			if t.resumed {
+				t.resumed = false
+				return t.resumeVal
+			}
+			t.status = taskWaiting
+			return m.park()
+		}
+	case "std.task.suspendFor":
+		return func(args []uint64) uint64 {
+			s, t := m.sched, m.sched.running
+			if t.resumed {
+				t.resumed = false
+				return t.resumeVal
+			}
+			ms := unboxInt(args[0])
+			if ms <= 0 {
+				if len(s.ready) == 0 {
+					return falseBits
+				}
+				t.status = taskReady
+				s.ready = append(s.ready, t)
+				t.resumed, t.resumeVal = true, falseBits
+				return m.park()
+			}
+			t.status = taskOutside
+			t.until = time.Now().Add(time.Duration(ms) * time.Millisecond)
+			s.outside = append(s.outside, t)
+			return m.park()
+		}
+	case "std.task.resume":
+		return func(args []uint64) uint64 {
+			if t := m.sched.tasks[unboxInt(args[0])]; t != nil {
+				m.wakeUp(m.sched, t)
+			}
+			return nullBits
+		}
+	case "std.task.alive":
+		return func(args []uint64) uint64 {
+			t := m.sched.tasks[unboxInt(args[0])]
+			if t != nil && t.status != taskEnded {
+				return trueBits
+			}
+			return falseBits
+		}
+	case "std.task.watchTask":
+		return func(args []uint64) uint64 {
+			s := m.sched
+			t := s.tasks[unboxInt(args[0])]
+			if t == nil || t.status == taskEnded {
+				return nullBits
+			}
+			for _, w := range t.waiters {
+				if w == s.running {
+					return nullBits
+				}
+			}
+			t.waiters = append(t.waiters, s.running)
+			return nullBits
+		}
+	case "std.task.fault":
+		return func(args []uint64) uint64 {
+			s := m.sched
+			t := s.tasks[unboxInt(args[0])]
+			if t == nil || t.status != taskEnded || t.failure == nil {
+				return m.stringArray(nil)
+			}
+			delete(s.tasks, t.id)
+			return m.stringArray(append([]string{string(t.failure.Kind), t.failure.Message}, frameParts(t.failure.Stack)...))
+		}
+	}
+	return nil
+}
+
+func (m *Machine) byteAt(at uint32) byte {
+	b, _ := m.mem.ReadByte(at)
+	return b
+}
+
+// typeName names the type of a value, for messages.
+func (m *Machine) typeName(v uint64) string {
+	switch {
+	case v&kindMask == intBits:
+		return "Int"
+	case v&kindMask == 0x7FF1000000000000:
+		return "Bool"
+	case v&kindMask == nullBits:
+		return "null"
+	case v&kindMask != kindHeap:
+		return "Float"
+	}
+	switch m.byteAt(uint32(v & payloadMask)) {
+	case tString:
+		return "String"
+	case tArray:
+		return "array"
+	case tFunc:
+		return "function"
+	}
+	return "struct"
+}

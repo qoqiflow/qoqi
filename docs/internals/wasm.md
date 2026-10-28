@@ -14,7 +14,7 @@ qoqi run --wasm program.qi        # or QOQI_BACKEND=wasm qoqi run program.qi
 
 ## Status
 
-Every case of `test/e2e/cases` passes except the three on tasks, and the example projects but `flows`: tasks, the steps and waits of flows, and freezing are what is left (see [what is left](#what-is-left)). The natives of the standard library run on a VM of their own, their arguments copied there and their results copied back; the ones that change what they are given (`std.arrays`, the index of `std.dict`) are in the runtime.
+Every case of `test/e2e/cases` passes (`TestCasesOnWasm`), and the example projects but `flows`: the steps and waits of flows, and freezing, are what is left (see [what is left](#what-is-left)). The natives of the standard library run on a VM of their own, their arguments copied there and their results copied back; the ones that change what they are given (`std.arrays`, the index of `std.dict`) are in the runtime.
 
 ## Two modules, one memory
 
@@ -56,9 +56,12 @@ A host function that makes a result (a native) holds the collector off while it 
 
 The runtime cannot call a function of the program: only generated code may, since the program may be suspended inside it. Where the VM calls the program from a native — a `show` while printing, an `==` of a type that implements `Equal`, `attempt` — the runtime stops at the value it needs a method for and says which; a helper written in the IR (`helpers.go`) calls it, hands its answer over, and asks again.
 
+### Tasks
+
+A task gives the turn by unwinding with `R_YIELD`: the host puts its frames aside in the runtime (`rt_task_save`), where the collector sees them, and rewinds the next task after taking its frames back (`rt_task_load`). The scheduler is the host's (`tasks.go`) and passes the turn in the order the VM does, so programs print the same things in the same order. A task starts at `$call0`, a helper that calls the function it runs. While a native blocks (reading a file, the network), the other tasks do not go on, unlike on the VM.
+
 ## What is left
 
-- **Tasks**: each task gets a stack of frames of its own; giving the turn is unwinding with `R_YIELD`, and the scheduler is the host's.
 - **Flows**: the steps and waits of `std.flow` as host functions that wait, and freezing a flow as the memory of its module (the frames are in it), in place of `vm.Freeze`.
 - **Speed**: field access by an inline cache, arrays read in wasm, structured control flow in place of the dispatch loop, compiled modules kept between runs.
 - **The natives in the runtime or the host directly**, without a VM to run on; then `internal/vm` goes.

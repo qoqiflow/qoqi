@@ -472,3 +472,16 @@ EXPORT(rt_scratch) u32 rt_scratch(u32 n) {
 
 // The frames of a failure that ended the program: dropped.
 EXPORT(rt_frames_reset) void rt_frames_reset(void) { frames_sp = 0; }
+
+// For tasks.c: the frames of the task that unwound, and putting another's
+// back.
+u8 *frames_data(u32 *size) {
+	*size = frames_sp;
+	return frames;
+}
+void frames_set(const u8 *data, u32 size) {
+	frames_sp = 0;
+	u32 at = rt_frame_push(size);
+	memcpy((void *)at, data, size);
+}
+void frames_clear(void) { frames_sp = 0; }

@@ -488,7 +488,11 @@ func (e *emitter) check(in *inst, c class, nest uint32) {
 		return
 	}
 	pos := e.g.place(e.f, in.pos)
+	// Unwinding, not rewinding: a call made on the way back to where the
+	// function was (the callee of a call of a value) finds MODE rewinding
 	e.cur.loadI32(addrMode)
+	e.cur.i32c(modeUnwind)
+	e.cur.byte(opI32Eq)
 	e.cur.ifVoid()
 	if c == cSuspend && e.cls == cSuspend {
 		e.cur.loadI32(addrReason)

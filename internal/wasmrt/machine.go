@@ -74,6 +74,7 @@ type Machine struct {
 	exit    error // the program asked to end
 	failed  error // a host function failed for a reason of its own
 	callers []int // the places of the calls in progress, once unwound to see them
+	sched   *scheduler
 }
 
 // New instantiates a compiled program.
@@ -170,50 +171,14 @@ func (m *Machine) u32(at uint32) uint32 {
 
 func (m *Machine) setU32(at, v uint32) { m.mem.WriteUint32Le(at, v) }
 
-// Run calls a function of the program and gives what it returned. A
-// failure of the program is a *vm.RuntimeError, as the VM's.
+// Run calls a function of the program, and runs the tasks it starts, to
+// the end; it gives what the function returned. A failure of the program
+// is a *vm.RuntimeError, as the VM's.
 func (m *Machine) Run(entry string, args ...uint64) (vm.Value, error) {
-	fn := m.program.ExportedFunction(entry)
-	if fn == nil {
+	if m.program.ExportedFunction(entry) == nil {
 		return vm.NewNull(), fmt.Errorf("the program has no function %s", entry)
 	}
-	params := append([]uint64{nullBits}, args...)
-	for {
-		results, err := fn.Call(m.ctx, params...)
-		if err != nil {
-			return vm.NewNull(), m.trap(err)
-		}
-		if m.u32(addrMode) == modeRun {
-			return vm.Value(results[0]), nil
-		}
-		switch m.u32(addrReason) {
-		case reasonGC:
-			m.rtCall("rt_collect")
-			if m.rtCall("rt_after_collect", 0) == 0 {
-				m.rtCall("rt_frames_reset")
-				return vm.NewNull(), m.failure()
-			}
-			m.setU32(addrMode, modeRewind)
-		case reasonThrow:
-			return vm.NewNull(), m.failure()
-		case reasonTrace:
-			// Every function noted where it is on the way out
-			n := uint32(m.rtCall("rt_fail_ntrace"))
-			m.callers = []int{}
-			for i := uint32(0); i < n; i++ {
-				m.callers = append(m.callers, int(m.rtCall("rt_fail_trace", uint64(i))))
-			}
-			m.setU32(addrMode, modeRewind)
-		case reasonExit:
-			m.rtCall("rt_frames_reset")
-			if m.exit != nil {
-				return vm.NewNull(), m.exit
-			}
-			return vm.NewNull(), errors.New("the program ended")
-		default:
-			return vm.NewNull(), fmt.Errorf("the program unwound for reason %d, which this host does not handle yet", m.u32(addrReason))
-		}
-	}
+	return m.schedule(entry, args)
 }
 
 const nullBits = 0x7FF4000000000000
@@ -356,6 +321,9 @@ func (m *Machine) hostModule() error {
 func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 	if i := strings.LastIndexByte(name, '/'); i > 0 {
 		name = name[:i] // print/3: print with three arguments
+	}
+	if fn := m.taskNative(name); fn != nil {
+		return fn
 	}
 	switch name {
 	case "print", "print_line":

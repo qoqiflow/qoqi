@@ -178,6 +178,7 @@ void *gc_alloc(u32 type, u32 bytes);
 int gc_room(u32 bytes);
 void gc_pin(Value v);
 void gc_unpin(u32 n);
+void rt_inhibit(u32 on);
 extern u32 heap_lo, heap_top;
 
 // values.c
