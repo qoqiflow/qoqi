@@ -5,11 +5,13 @@ import (
 	"compress/flate"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"sort"
+	"sync"
 
 	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
@@ -38,7 +40,8 @@ func (e *FrozenError) Error() string { return "the program was frozen while it w
 type frozen struct {
 	Format  string             `json:"format"`
 	Module  string             `json:"module"`
-	Memory  []byte             `json:"memory"` // deflated
+	Memory  []byte             `json:"memory"` // the blocks that are not zeros, one after the other, deflated
+	Blocks  []uint32           `json:"blocks"` // which they are, by number: blockSize bytes each
 	Size    uint32             `json:"size"`
 	Pages   uint32             `json:"pages"` // what the memory had: the heap counts on all of it
 	Tasks   []frozenTask       `json:"tasks"`
@@ -73,13 +76,20 @@ type frozenTask struct {
 	Waiting   string           `json:"waiting,omitempty"`
 }
 
+var moduleIDs sync.Map // *wasmgen.Result -> its ModuleID
+
 // ModuleID names a compiled program, runtime included: a program is taken
 // up by the module that froze it.
 func ModuleID(res *wasmgen.Result) string {
+	if id, ok := moduleIDs.Load(res); ok {
+		return id.(string)
+	}
 	h := sha256.New()
 	h.Write(runtimeWasm)
 	h.Write(res.Wasm)
-	return hex.EncodeToString(h.Sum(nil))
+	id := hex.EncodeToString(h.Sum(nil))
+	moduleIDs.Store(res, id)
+	return id
 }
 
 // Freeze writes the program as it is, from OnIdle: every task unwound.
@@ -101,13 +111,22 @@ func (m *Machine) Freeze() ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("the memory cannot be read")
 	}
+	// Most of the memory is zeros: what was never used, what the
+	// collector freed. Only the other blocks are kept
 	var packed bytes.Buffer
 	w, _ := flate.NewWriter(&packed, flate.BestSpeed)
-	w.Write(mem)
+	var blocks []uint32
+	for at := uint32(0); at < top; at += blockSize {
+		block := mem[at:min(at+blockSize, top)]
+		if !zeros(block) {
+			blocks = append(blocks, at/blockSize)
+			w.Write(block)
+		}
+	}
 	w.Close()
 
 	f := frozen{
-		Format: FreezeFormat, Module: ModuleID(m.res), Memory: packed.Bytes(), Size: top, Pages: m.mem.Size() / 65536,
+		Format: FreezeFormat, Module: ModuleID(m.res), Memory: packed.Bytes(), Blocks: blocks, Size: top, Pages: m.mem.Size() / 65536,
 		LastID: s.lastID, Next: s.nextSlot, Slots: s.slots, Done: s.mainDone, Result: s.result, Main: s.main.id,
 		Awaits: m.flow.awaits,
 	}
@@ -173,8 +192,15 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 	if f.Module != ModuleID(res) {
 		return nil, fmt.Errorf("the program was frozen by another module (%.12s, not %.12s)", f.Module, ModuleID(res))
 	}
-	mem, err := io.ReadAll(flate.NewReader(bytes.NewReader(f.Memory)))
-	if err != nil || uint32(len(mem)) != f.Size {
+	var size uint32
+	for _, b := range f.Blocks {
+		if b*blockSize >= f.Size {
+			return nil, fmt.Errorf("cannot read the memory of a frozen program")
+		}
+		size += min(blockSize, f.Size-b*blockSize)
+	}
+	data := make([]byte, size)
+	if _, err := io.ReadFull(flate.NewReader(bytes.NewReader(f.Memory)), data); err != nil {
 		return nil, fmt.Errorf("cannot read the memory of a frozen program")
 	}
 	m, err := New(ctx, res, cfg)
@@ -191,7 +217,17 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 			return nil, fmt.Errorf("the memory cannot hold the frozen program")
 		}
 	}
-	m.mem.Write(0, mem)
+	mem, _ := m.mem.Read(0, f.Size)
+	next := 0 // the next block kept
+	for at := uint32(0); at < f.Size; at += blockSize {
+		block := mem[at:min(at+blockSize, f.Size)]
+		if next < len(f.Blocks) && f.Blocks[next] == at/blockSize {
+			data = data[copy(block, data):]
+			next++
+		} else if !zeros(block) {
+			clear(block) // what the new machine made, which the frozen one had freed
+		}
+	}
 
 	s := &scheduler{tasks: map[int64]*task{}, lastID: f.LastID, nextSlot: f.Next, slots: f.Slots, mainDone: f.Done, result: f.Result}
 	for _, ft := range f.Tasks {
@@ -273,4 +309,21 @@ func Where(res *wasmgen.Result, state []byte) ([]vm.Place, error) {
 		places = append(places, place)
 	}
 	return places, nil
+}
+
+const blockSize = 4096
+
+func zeros(b []byte) bool {
+	for len(b) >= 8 {
+		if binary.LittleEndian.Uint64(b) != 0 {
+			return false
+		}
+		b = b[8:]
+	}
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
