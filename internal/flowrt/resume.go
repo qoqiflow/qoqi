@@ -276,8 +276,8 @@ func (d *dryStore) Send(string, string, string, []byte, int) (bool, error) {
 
 // dryNext says, in a dry run, what would leave: a step and what it would
 // be asked.
-func dryNext(m *vm.VM, call *vm.StepCall) string {
-	return fmt.Sprintf("%s %s", call.Name, askedOf(m, call.Args))
+func dryNext(m Machine, call Step) string {
+	return fmt.Sprintf("%s %s", call.Name(), askedOf(m, call.Args()))
 }
 
 // AnswerByHand is a person's answer to a step of a stopped instance that

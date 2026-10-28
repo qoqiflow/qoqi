@@ -97,8 +97,8 @@ func TestADaemonBackFromAPauseWritesNothing(t *testing.T) {
 	ra.Lease = 600 * time.Millisecond
 
 	release, blocked := make(chan struct{}), make(chan struct{})
-	gives := func(value string, wait bool) func(m *vm.VM, args []vm.Value) (vm.Value, []vm.Undo, error) {
-		return func(m *vm.VM, args []vm.Value) (vm.Value, []vm.Undo, error) {
+	gives := func(value string, wait bool) func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error) {
+		return func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error) {
 			if wait {
 				close(blocked)
 				<-release
@@ -107,8 +107,8 @@ func TestADaemonBackFromAPauseWritesNothing(t *testing.T) {
 			return v, nil, err
 		}
 	}
-	ra.Replace = map[string]func(m *vm.VM, args []vm.Value) (vm.Value, []vm.Undo, error){"charge": gives("from-a", true)}
-	rb.Replace = map[string]func(m *vm.VM, args []vm.Value) (vm.Value, []vm.Undo, error){"charge": gives("from-b", false)}
+	ra.Replace = map[string]func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error){"charge": gives("from-a", true)}
+	rb.Replace = map[string]func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error){"charge": gives("from-b", false)}
 	if _, err := ra.Start("p1", "Pay", []byte(`{"$type": "Pay", "id": "p1"}`)); err != nil {
 		t.Fatal(err)
 	}

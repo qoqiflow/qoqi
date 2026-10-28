@@ -102,7 +102,7 @@ func newTrial(host *vm.VM, chunk *vm.Chunk, flow string, fields []byte, replaced
 			t.onceRuns[key]++
 		}
 	}
-	t.rt.Replace = map[string]func(m *vm.VM, args []vm.Value) (vm.Value, []vm.Undo, error){}
+	t.rt.Replace = map[string]func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error){}
 	for name := range t.replaced {
 		t.replace(name)
 	}
@@ -124,7 +124,7 @@ func newTrial(host *vm.VM, chunk *vm.Chunk, flow string, fields []byte, replaced
 // in the test's machine, on the step's arguments made over as data there.
 // What it gives flow.undo is the step's.
 func (t *trial) replace(step string) {
-	t.rt.Replace[step] = func(m *vm.VM, args []vm.Value) (vm.Value, []vm.Undo, error) {
+	t.rt.Replace[step] = func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error) {
 		given := make([]vm.Value, len(args))
 		for i, arg := range args {
 			data, err := m.DataOf(arg)

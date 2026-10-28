@@ -118,7 +118,7 @@ func (l lines) Write(p []byte) (int, error) {
 
 // answerFor makes a step answer what a person said, in its place.
 func (b *sandbox) answerFor(step string) {
-	b.rt.Replace[step] = func(m *vm.VM, args []vm.Value) (vm.Value, []vm.Undo, error) {
+	b.rt.Replace[step] = func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error) {
 		v, err := m.ValueOfData(b.replaced[step])
 		return v, nil, err
 	}
@@ -224,7 +224,7 @@ func (d *Daemon) try(w http.ResponseWriter, r *http.Request) {
 	b.rt = flowrt.New(result.Chunk, b.store, lines{b})
 	b.rt.Now = func() int64 { return b.now }
 	b.rt.Ran = func(step, key string, once bool) { b.calls[step]++ }
-	b.rt.Replace = map[string]func(m *vm.VM, args []vm.Value) (vm.Value, []vm.Undo, error){}
+	b.rt.Replace = map[string]func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error){}
 	for step, value := range asked.Replace {
 		if !json.Valid(value) {
 			fail(w, http.StatusBadRequest, "replace", "what "+step+" returns in its place is JSON")
