@@ -177,7 +177,7 @@ type Runtime struct {
 	// Replace runs, for a step by name, a function in its place: a trial
 	// gives a step of the program the function its test wrote. It gives
 	// what the step would have, and what it gave flow.undo
-	Replace map[string]func(m *vm.VM, args []vm.Value) (vm.Value, []vm.Undo, error)
+	Replace map[string]func(m Machine, args []vm.Value) (vm.Value, []vm.Undo, error)
 
 	// Queues sends the steps the application carries out to their
 	// queues; without it, such a step stops its instance, naming it
@@ -482,7 +482,7 @@ func (r *Runtime) migrateFields(flow string, self []byte) ([]byte, error) {
 // runMigration runs a migration of the newest version, in a machine of
 // its own, and gives what it gave as data.
 func (r *Runtime) runMigration(function string, args [][]byte) ([]byte, error) {
-	machine := vm.NewVM()
+	machine := NewMachine()
 	machine.SetClock(r.Now)
 	if r.Out != nil {
 		machine.SetOutput(r.Out)
@@ -1085,7 +1085,7 @@ func (r *Runtime) takeHeld(id string) error {
 	// What its tasks drew since the stage, and what a replay gives back
 	drawn, giving := copyDrawn(inst.Drawn), copyDrawn(inst.Giving)
 
-	machine := vm.NewVM()
+	machine := NewMachine()
 	machine.SetClock(r.Now)
 	machine.SetStore(r.database)
 	if out := r.outOf(inst.ID); out != nil {
@@ -1104,13 +1104,13 @@ func (r *Runtime) takeHeld(id string) error {
 
 	// The undos the flow's tasks noted come before those of a step whose
 	// result they then take: in the order the flow noted them
-	noted := func(m *vm.VM, fromStep []vm.Undo) {
+	noted := func(m Machine, fromStep []vm.Undo) {
 		undos = append(undos, m.TakeUndos("")...)
 		undos = append(undos, fromStep...)
 	}
 
 	// written is the instance as it is now, frozen
-	written := func(m *vm.VM, status Status, wakeAt int64) (*Instance, error) {
+	written := func(m Machine, status Status, wakeAt int64) (*Instance, error) {
 		noted(m, nil)
 		state, err := m.Freeze()
 		if err != nil {
@@ -1145,7 +1145,7 @@ func (r *Runtime) takeHeld(id string) error {
 	// A stage: the counts start again, and the keys say which pass they
 	// are of; run alone there, with only data alive, the instance can be
 	// taken up from it, kept with the next write
-	machine.SetOnStage(func(m *vm.VM, name string) error {
+	machine.SetOnStage(func(m Machine, name string) error {
 		if err := replayed(); err != nil {
 			return err
 		}
@@ -1191,7 +1191,7 @@ func (r *Runtime) takeHeld(id string) error {
 	// first value asked otherwise, or not drawn before, ends what the
 	// task is given back, and from there it draws new ones. A step draws
 	// for the world: what it gives is kept, not what it drew
-	machine.SetOnDraw(func(m *vm.VM, fresh vm.Drawn) vm.Drawn {
+	machine.SetOnDraw(func(m Machine, fresh vm.Drawn) vm.Drawn {
 		if m.InStep() {
 			return fresh
 		}
@@ -1215,20 +1215,20 @@ func (r *Runtime) takeHeld(id string) error {
 
 	// The steps asked for since the last write: they leave together
 	type leaving struct {
-		call *vm.StepCall
+		call Step
 		key  string
 	}
 	var wave []leaving
 	underway := 0
 
-	machine.SetOnStep(func(m *vm.VM, call *vm.StepCall) (vm.Value, bool, error) {
+	machine.SetOnStep(func(m Machine, call Step) (vm.Value, bool, error) {
 		if m.InStep() {
 			// A step called from a step is a plain call
 			return vm.NewNull(), false, nil
 		}
-		asked := m.TaskName() + ":" + call.Name
+		asked := m.TaskName() + ":" + call.Name()
 		n := counts[asked] + 1
-		key := Key(inst, pass, m.TaskName(), call.Name, n)
+		key := Key(inst, pass, m.TaskName(), call.Name(), n)
 		for {
 			kept, found, err := r.Store.Result(key)
 			if err != nil {
@@ -1239,8 +1239,8 @@ func (r *Runtime) takeHeld(id string) error {
 			}
 			if found {
 				if replaying && kept.Asked != nil {
-					if now := askedOf(m, call.Args); now != nil && string(now) != string(kept.Asked) {
-						return vm.NewNull(), false, &vm.Stop{Reason: fmt.Errorf("%s: %s asks %s otherwise than it was asked under %s: %s, not %s; the world answered a question the new code does not ask", ErrAskedOtherwise, inst.ID, call.Name, key, now, kept.Asked)}
+					if now := askedOf(m, call.Args()); now != nil && string(now) != string(kept.Asked) {
+						return vm.NewNull(), false, &vm.Stop{Reason: fmt.Errorf("%s: %s asks %s otherwise than it was asked under %s: %s, not %s; the world answered a question the new code does not ask", ErrAskedOtherwise, inst.ID, call.Name(), key, now, kept.Asked)}
 					}
 				}
 				taken[key] = true
@@ -1260,7 +1260,7 @@ func (r *Runtime) takeHeld(id string) error {
 					fault = err
 					return vm.NewNull(), false, err
 				}
-				name := call.Name[strings.LastIndex(call.Name, ".")+1:]
+				name := call.Name()[strings.LastIndex(call.Name(), ".")+1:]
 				var answer vm.Answer
 				switch {
 				case a.State == Answered:
@@ -1283,25 +1283,25 @@ func (r *Runtime) takeHeld(id string) error {
 					answer = vm.Answer{Outcome: vm.Uncertain, Reason: name + " gave no answer before its time was up", After: 1000}
 				}
 				delete(working, key)
-				data, fromStep, retry, err := vm.Settle(name, call.Once, answer, a.Undo, key)
+				data, fromStep, retry, err := vm.Settle(name, call.Once(), answer, a.Undo, key)
 				switch {
 				case err != nil:
 					return vm.NewNull(), false, err
 				case retry != nil:
 					if tries[key] >= r.MaxTries {
-						return vm.NewNull(), false, fmt.Errorf("%s asked to be run again %d times, and was not: %s", call.Name, tries[key], retry.Reason)
+						return vm.NewNull(), false, fmt.Errorf("%s asked to be run again %d times, and was not: %s", call.Name(), tries[key], retry.Reason)
 					}
 					retried[key] = r.Now() + retry.After
 					continue
 				}
-				if err := r.Store.PutResult(key, Kept{Data: data, Undos: fromStep, Asked: askedOf(m, call.Args)}); err != nil {
+				if err := r.Store.PutResult(key, Kept{Data: data, Undos: fromStep, Asked: askedOf(m, call.Args())}); err != nil {
 					fault = err
 					return vm.NewNull(), false, err
 				}
 				continue
 			}
 			at, again := retried[key]
-			if call.Once && tries[key] > 0 && !again && call.ByQueue {
+			if call.Once() && tries[key] > 0 && !again && call.ByQueue() {
 				found, err := r.keptOrNeverSent(key, tries[key])
 				if err != nil {
 					fault = err
@@ -1315,11 +1315,11 @@ func (r *Runtime) takeHeld(id string) error {
 					retried[key], at, again = r.Now(), r.Now(), true
 				}
 			}
-			if call.Once && tries[key] > 0 && !again {
+			if call.Once() && tries[key] > 0 && !again {
 				// It left once, and nothing says what came of it: it is not
 				// run again, and the flow is told so
 				taken[key] = true
-				stored, err := r.keep(nil, key, Kept{Data: []byte(Unknown), Asked: askedOf(m, call.Args)})
+				stored, err := r.keep(nil, key, Kept{Data: []byte(Unknown), Asked: askedOf(m, call.Args())})
 				if err != nil {
 					fault = err
 					return vm.NewNull(), false, err
@@ -1359,7 +1359,7 @@ func (r *Runtime) takeHeld(id string) error {
 			var retry *vm.RetryError
 			if errors.As(err, &retry) {
 				if tries[key] >= r.MaxTries {
-					return vm.NewNull(), false, fmt.Errorf("%s asked to be run again %d times, and was not: %s", call.Name, tries[key], retry.Reason)
+					return vm.NewNull(), false, fmt.Errorf("%s asked to be run again %d times, and was not: %s", call.Name(), tries[key], retry.Reason)
 				}
 				retried[key] = r.Now() + retry.After
 				continue
@@ -1376,7 +1376,7 @@ func (r *Runtime) takeHeld(id string) error {
 	// given to the task that waits
 	// What it wrote with flow.store() is committed with it, or rolled
 	// back when it gave no result
-	stepped := func(m *vm.VM, s leaving, v vm.Value, fromStep []vm.Undo, err error) error {
+	stepped := func(m Machine, s leaving, v vm.Value, fromStep []vm.Undo, err error) error {
 		underway--
 		tx, ended := m.TakeStoreTx(s.key)
 		if ended {
@@ -1394,10 +1394,10 @@ func (r *Runtime) takeHeld(id string) error {
 		data, err := m.DataOf(v)
 		if err != nil {
 			rollback(tx)
-			s.call.Give(vm.NewNull(), fmt.Errorf("what %s returned: %v", s.call.Name, err))
+			s.call.Give(vm.NewNull(), fmt.Errorf("what %s returned: %v", s.call.Name(), err))
 			return nil
 		}
-		stored, err := r.keep(tx, s.key, Kept{Data: data, Undos: fromStep, Asked: askedOf(m, s.call.Args)})
+		stored, err := r.keep(tx, s.key, Kept{Data: data, Undos: fromStep, Asked: askedOf(m, s.call.Args())})
 		if err != nil {
 			if again := r.againAfter(err); again != nil {
 				// Ended by the database for another transaction: nothing
@@ -1424,7 +1424,7 @@ func (r *Runtime) takeHeld(id string) error {
 	// No task can go on: the steps asked for leave, written first, or the
 	// instance sleeps until the clock wakes one of its tasks. A
 	// cancellation asked meanwhile is found here, before anything leaves
-	machine.SetOnIdle(func(m *vm.VM) error {
+	machine.SetOnIdle(func(m Machine) error {
 		now, ok, err := r.Store.Get(id)
 		if err != nil {
 			fault = err
@@ -1521,11 +1521,11 @@ func (r *Runtime) takeHeld(id string) error {
 			}
 			for _, s := range wave {
 				if r.Ran != nil {
-					r.Ran(s.call.Name, s.key, s.call.Once)
+					r.Ran(s.call.Name(), s.key, s.call.Once())
 				}
 				underway++
-				if replaced, ok := r.Replace[s.call.Name]; ok {
-					v, fromStep, err := replaced(m, s.call.Args)
+				if replaced, ok := r.Replace[s.call.Name()]; ok {
+					v, fromStep, err := replaced(m, s.call.Args())
 					if err := stepped(m, s, v, fromStep, err); err != nil {
 						return err
 					}
@@ -1536,7 +1536,7 @@ func (r *Runtime) takeHeld(id string) error {
 					// The newest version's, if it has the step as it was
 					s.call.RunIn(r.Chunk)
 				}
-				m.RunStep(s.call, s.key, tries[s.key], func(m *vm.VM, v vm.Value, err error) error {
+				m.RunStep(s.call, s.key, tries[s.key], func(m Machine, v vm.Value, err error) error {
 					return stepped(m, s, v, m.TakeUndos(s.key), err)
 				})
 			}
@@ -1641,7 +1641,7 @@ const (
 )
 
 // askedOf is what a step is asked, as data: its arguments, an array.
-func askedOf(m *vm.VM, args []vm.Value) []byte {
+func askedOf(m Machine, args []vm.Value) []byte {
 	parts := make([]json.RawMessage, len(args))
 	for i, arg := range args {
 		data, err := m.DataOf(arg)
@@ -1831,7 +1831,7 @@ func (r *refused) Error() string { return r.err.Error() }
 
 // undo runs an undo's step on its own, or what stands for it in a trial.
 func (r *Runtime) undo(inst *Instance, u vm.Undo, key string, attempt int) ([]byte, *sql.Tx, error) {
-	machine := vm.NewVM()
+	machine := NewMachine()
 	machine.SetClock(r.Now)
 	machine.SetStore(r.database)
 	if out := r.outOf(inst.ID); out != nil {
