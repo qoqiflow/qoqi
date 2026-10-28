@@ -7,7 +7,7 @@ CFLAGS = --target=wasm32 -O2 -nostdlib -fno-builtin -ffreestanding -mbulk-memory
 LDFLAGS = -Wl,--no-entry -Wl,--export=__heap_base -Wl,--export-memory \
 	-Wl,--global-base=1024 -Wl,-z,stack-size=262144 -Wl,--allow-undefined-file=host.syms
 
-SOURCES = heap.c values.c text.c errors.c ops.c methods.c tasks.c natives.c cast.c
+SOURCES = heap.c values.c text.c errors.c ops.c methods.c tasks.c natives.c cast.c strings.c
 
 # One translation unit, so that the small functions every file calls
 # (string_of, object_of...) are inlined everywhere
