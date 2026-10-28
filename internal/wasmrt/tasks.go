@@ -297,7 +297,7 @@ func (m *Machine) NextWake() int64 {
 
 // slice runs a task until it waits, ends or fails.
 func (m *Machine) slice(s *scheduler, t *task) (sliceEnd, uint64, error) {
-	fn := m.program.ExportedFunction(t.entry)
+	fn := m.entry(t.entry)
 	if fn == nil {
 		return sliceLeft, 0, fmt.Errorf("the program has no function %s", t.entry)
 	}

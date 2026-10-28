@@ -38,23 +38,24 @@ type FrozenError struct {
 func (e *FrozenError) Error() string { return "the program was frozen while it waited" }
 
 type frozen struct {
-	Format  string             `json:"format"`
-	Module  string             `json:"module"`
-	Memory  []byte             `json:"memory"` // the blocks that are not zeros, one after the other, deflated
-	Blocks  []uint32           `json:"blocks"` // which they are, by number: blockSize bytes each
-	Size    uint32             `json:"size"`
-	Pages   uint32             `json:"pages"` // what the memory had: the heap counts on all of it
-	Tasks   []frozenTask       `json:"tasks"`
-	Ready   []int64            `json:"ready"`
-	Outside []int64            `json:"outside"`
-	LastID  int64              `json:"lastID"`
-	Next    uint32             `json:"nextSlot"`
-	Slots   []uint32           `json:"slots,omitempty"`
-	Done    bool               `json:"mainDone,omitempty"`
-	Free    []uint32           `json:"free,omitempty"` // slots of tasks left out: steps under way
-	Awaits  map[string][]int64 `json:"awaits,omitempty"`
-	Result  uint64             `json:"result,omitempty"`
-	Main    int64              `json:"main"`
+	Format   string             `json:"format"`
+	Module   string             `json:"module"`
+	Memory   []byte             `json:"memory"` // the blocks that differ from a program's start, one after the other, deflated
+	Blocks   []uint32           `json:"blocks"` // which they are, by number: blockSize bytes each
+	Deflated bool               `json:"deflated,omitempty"`
+	Size     uint32             `json:"size"`
+	Pages    uint32             `json:"pages"` // what the memory had: the heap counts on all of it
+	Tasks    []frozenTask       `json:"tasks"`
+	Ready    []int64            `json:"ready"`
+	Outside  []int64            `json:"outside"`
+	LastID   int64              `json:"lastID"`
+	Next     uint32             `json:"nextSlot"`
+	Slots    []uint32           `json:"slots,omitempty"`
+	Done     bool               `json:"mainDone,omitempty"`
+	Free     []uint32           `json:"free,omitempty"` // slots of tasks left out: steps under way
+	Awaits   map[string][]int64 `json:"awaits,omitempty"`
+	Result   uint64             `json:"result,omitempty"`
+	Main     int64              `json:"main"`
 }
 
 type frozenTask struct {
@@ -106,27 +107,41 @@ func (m *Machine) Freeze() ([]byte, error) {
 			return nil, fmt.Errorf("a program is frozen while no task waits for the world: a request, a file")
 		}
 	}
+	// What is dead is not kept: collected, it is zeros again
+	m.rtCall("rt_collect")
 	top := uint32(m.rtCall("rt_heap_top"))
 	mem, ok := m.mem.Read(0, top)
 	if !ok {
 		return nil, fmt.Errorf("the memory cannot be read")
 	}
-	// Most of the memory is zeros: what was never used, what the
-	// collector freed. Only the other blocks are kept
-	var packed bytes.Buffer
-	w, _ := flate.NewWriter(&packed, flate.BestSpeed)
+	// Most of the memory is as the program starts: zeros, what was
+	// never used or the collector freed, and what the runtime and the
+	// program's statics are. Only the other blocks are kept
+	var changed []byte
 	var blocks []uint32
+	p := m.inst.pool
 	for at := uint32(0); at < top; at += blockSize {
 		block := mem[at:min(at+blockSize, top)]
-		if !zeros(block) {
+		if !p.same(at, block) {
 			blocks = append(blocks, at/blockSize)
-			w.Write(block)
+			changed = append(changed, block...)
 		}
 	}
-	w.Close()
+	// Deflated only when there is much: for a little, making the tables
+	// costs more than it saves
+	deflated := len(changed) > 32<<10
+	if deflated {
+		var packed bytes.Buffer
+		w := writers.Get().(*flate.Writer)
+		w.Reset(&packed)
+		w.Write(changed)
+		w.Close()
+		writers.Put(w)
+		changed = packed.Bytes()
+	}
 
 	f := frozen{
-		Format: FreezeFormat, Module: ModuleID(m.res), Memory: packed.Bytes(), Blocks: blocks, Size: top, Pages: m.mem.Size() / 65536,
+		Format: FreezeFormat, Module: ModuleID(m.res), Memory: changed, Deflated: deflated, Blocks: blocks, Size: top, Pages: m.mem.Size() / 65536,
 		LastID: s.lastID, Next: s.nextSlot, Slots: s.slots, Done: s.mainDone, Result: s.result, Main: s.main.id,
 		Awaits: m.flow.awaits,
 	}
@@ -200,7 +215,11 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 		size += min(blockSize, f.Size-b*blockSize)
 	}
 	data := make([]byte, size)
-	if _, err := io.ReadFull(flate.NewReader(bytes.NewReader(f.Memory)), data); err != nil {
+	if f.Deflated {
+		if _, err := io.ReadFull(flate.NewReader(bytes.NewReader(f.Memory)), data); err != nil {
+			return nil, fmt.Errorf("cannot read the memory of a frozen program")
+		}
+	} else if copy(data, f.Memory) != len(data) {
 		return nil, fmt.Errorf("cannot read the memory of a frozen program")
 	}
 	m, err := New(ctx, res, cfg)
@@ -217,17 +236,17 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 			return nil, fmt.Errorf("the memory cannot hold the frozen program")
 		}
 	}
-	mem, _ := m.mem.Read(0, f.Size)
-	next := 0 // the next block kept
-	for at := uint32(0); at < f.Size; at += blockSize {
-		block := mem[at:min(at+blockSize, f.Size)]
-		if next < len(f.Blocks) && f.Blocks[next] == at/blockSize {
-			data = data[copy(block, data):]
-			next++
-		} else if !zeros(block) {
-			clear(block) // what the new machine made, which the frozen one had freed
-		}
+	// The new machine's memory is as the program starts: the blocks
+	// that differ are written over it, and what is past the end cleared
+	made := m.inst.pool.top
+	mem, _ := m.mem.Read(0, max(f.Size, made))
+	clear(mem[min(f.Size, made):made])
+	for _, b := range f.Blocks {
+		at := b * blockSize
+		data = data[copy(mem[at:min(at+blockSize, f.Size)], data):]
 	}
+	m.rtCall("rt_memory_grown")
+	m.rtCall("rt_set_limit", cfg.HeapLimit)
 
 	s := &scheduler{tasks: map[int64]*task{}, lastID: f.LastID, nextSlot: f.Next, slots: f.Slots, mainDone: f.Done, result: f.Result}
 	for _, ft := range f.Tasks {
@@ -311,7 +330,7 @@ func Where(res *wasmgen.Result, state []byte) ([]vm.Place, error) {
 	return places, nil
 }
 
-const blockSize = 4096
+const blockSize = 1024
 
 func zeros(b []byte) bool {
 	for len(b) >= 8 {
@@ -327,3 +346,8 @@ func zeros(b []byte) bool {
 	}
 	return true
 }
+
+var writers = sync.Pool{New: func() any {
+	w, _ := flate.NewWriter(nil, flate.BestSpeed)
+	return w
+}}
