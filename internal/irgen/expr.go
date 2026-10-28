@@ -802,7 +802,12 @@ func (fc *FunctionCompiler) compileVariantTest(expr *ast.VariantTestExpr) *ir.Re
 // seen with two types, or with any other, is left unknown: a variable
 // that is an Int? holds an Int where it was narrowed, and null elsewhere.
 func (fc *FunctionCompiler) noteType(reg *ir.Register, t types.Type) {
-	if reg == nil {
+	if reg == nil || t == nil {
+		return
+	}
+	if p, ok := t.(*types.PrimitiveType); ok && p.Name == types.PrimitiveVoid {
+		// An assignment, which gives the register it assigned: what that
+		// holds is said by its own expressions
 		return
 	}
 	fn := fc.builder.Func

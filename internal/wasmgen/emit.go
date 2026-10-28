@@ -263,6 +263,34 @@ func (e *emitter) goTo(block int, extra uint32) {
 	e.cur.br(e.depth(extra))
 }
 
+// isNext says whether a block is the case written right after the current
+// one: a jump there at the end of the case is falling through.
+func (e *emitter) isNext(block int) bool {
+	return e.caseOf[block] == len(e.segs)+1
+}
+
+// branch goes to yes when the i32 on the stack is not zero, to no
+// otherwise, falling through to whichever comes next.
+func (e *emitter) branch(yes, no int) {
+	switch {
+	case e.isNext(no):
+		e.cur.ifVoid()
+		e.goTo(yes, 1)
+		e.cur.end()
+	case e.isNext(yes):
+		e.cur.byte(opI32Eqz)
+		e.cur.ifVoid()
+		e.goTo(no, 1)
+		e.cur.end()
+	default:
+		e.cur.ifVoid()
+		e.goTo(yes, 1)
+		e.cur.byte(opElse)
+		e.goTo(no, 1)
+		e.cur.end()
+	}
+}
+
 func (e *emitter) fail(format string, args ...interface{}) {
 	if e.err == nil {
 		e.err = fmt.Errorf(format, args...)
@@ -328,7 +356,9 @@ func (e *emitter) instr(in *inst) {
 		e.unary(in)
 
 	case kJmp:
-		e.goTo(in.t1, 0)
+		if !e.isNext(in.t1) {
+			e.goTo(in.t1, 0)
+		}
 
 	case kTry:
 		e.goTo(in.t2, 0)
@@ -339,20 +369,12 @@ func (e *emitter) instr(in *inst) {
 		e.get(in.args[0])
 		e.cur.i64c(valueFalse)
 		e.cur.byte(opI64Ne)
-		e.cur.ifVoid()
-		e.goTo(in.t1, 1)
-		e.cur.byte(opElse)
-		e.goTo(in.t2, 1)
-		e.cur.end()
+		e.branch(in.t1, in.t2)
 
 	case kBrZero:
 		e.get(in.args[0])
 		e.cur.byte(opI64Eqz)
-		e.cur.ifVoid()
-		e.goTo(in.t1, 1)
-		e.cur.byte(opElse)
-		e.goTo(in.t2, 1)
-		e.cur.end()
+		e.branch(in.t1, in.t2)
 
 	case kRet:
 		if len(in.args) > 0 {
@@ -364,6 +386,9 @@ func (e *emitter) instr(in *inst) {
 
 	case kCall, kRT, kHost, kDyn, kCellNew:
 		e.call(in)
+
+	case kFast:
+		e.fast(in)
 
 	case kCellRaw:
 		e.get(in.args[0])
@@ -754,12 +779,14 @@ func (e *emitter) binary(in *inst) {
 		e.boxInt()
 		e.put(in.dest)
 	case ir.OpDiv, ir.OpMod:
-		e.get(b)
-		e.unboxInt()
-		e.cur.byte(opI64Eqz)
-		e.cur.ifVoid()
-		e.raise(in, "rt_div_zero", 1)
-		e.cur.end()
+		if !(b.isConst() && b.val != kindInt) { // a divisor that is a constant other than 0 needs no test
+			e.get(b)
+			e.unboxInt()
+			e.cur.byte(opI64Eqz)
+			e.cur.ifVoid()
+			e.raise(in, "rt_div_zero", 1)
+			e.cur.end()
+		}
 		e.get(a)
 		e.unboxInt()
 		e.get(b)
@@ -823,4 +850,197 @@ func (e *emitter) unary(in *inst) {
 		e.boxInt()
 	}
 	e.put(in.dest)
+}
+
+// ---- Arrays and objects, in the code when it can be ----
+
+// Layouts of runtime/rt.h
+const (
+	typeArray  = 2
+	typeObject = 3
+	flagFrozen = 2
+	tagMask    = 0xFFFF000000000000
+)
+
+// isHeapOf jumps out of the fast path (to the label nest levels out)
+// unless v is an object of that type, leaving its address in tmp.
+func (e *emitter) isHeapOf(v arg, typ int32, nest uint32) {
+	e.get(v)
+	e.cur.i64c(tagMask)
+	e.cur.byte(opI64And)
+	e.cur.i64c(kindHeap)
+	e.cur.byte(opI64Ne)
+	e.cur.byte(opBrIf)
+	e.cur.u32(nest)
+	e.get(v)
+	e.cur.byte(opI32WrapI64)
+	e.cur.tee(e.tmp)
+	e.cur.byte(opI32Load8U)
+	e.cur.memarg(0, 0)
+	e.cur.i32c(typ)
+	e.cur.byte(opI32Ne)
+	e.cur.byte(opBrIf)
+	e.cur.u32(nest)
+}
+
+// notFrozen jumps out unless the object at tmp may be changed.
+func (e *emitter) notFrozen(nest uint32) {
+	e.cur.get(e.tmp)
+	e.cur.byte(opI32Load8U)
+	e.cur.memarg(0, 1)
+	e.cur.i32c(flagFrozen)
+	e.cur.byte(opI32And)
+	e.cur.byte(opBrIf)
+	e.cur.u32(nest)
+}
+
+func (e *emitter) loadAt(off uint32) {
+	e.cur.byte(opI32Load)
+	e.cur.memarg(2, off)
+}
+
+// slotAddress pushes the address of item i of the buffer whose pointer is
+// at tmp+bufOff: the item is then at that address + 8.
+func (e *emitter) slotAddress(bufOff uint32, index func()) {
+	e.cur.get(e.tmp)
+	e.loadAt(bufOff)
+	index()
+	e.cur.i32c(3)
+	e.cur.byte(opI32Shl)
+	e.cur.byte(opI32Add)
+}
+
+// inBounds jumps out unless the index (in s2) is under the length at
+// tmp+8. Compared unsigned, a negative index is past any length.
+func (e *emitter) inBounds(nest uint32) {
+	e.cur.get(e.s2)
+	e.cur.get(e.tmp)
+	e.loadAt(8)
+	e.cur.byte(opI64ExtendU)
+	e.cur.byte(opI64GeU)
+	e.cur.byte(opBrIf)
+	e.cur.u32(nest)
+}
+
+func (e *emitter) indexInS2(index arg, nest uint32) {
+	if e.g.typeOf(e.f, index) != "Int" {
+		e.get(index)
+		e.cur.i64c(tagMask)
+		e.cur.byte(opI64And)
+		e.cur.i64c(kindInt)
+		e.cur.byte(opI64Ne)
+		e.cur.byte(opBrIf)
+		e.cur.u32(nest)
+	}
+	e.get(index)
+	e.unboxInt()
+	e.cur.set(e.s2)
+}
+
+func (e *emitter) fast(in *inst) {
+	slow := fastOps[in.name]
+	spec := intrinsics[slow]
+	if e.startsCase(in) {
+		// Rewinding comes back to the start: the fast path finds what it
+		// found the first time, and the call is made again
+		e.cur.i32c(int32(len(e.segs) + 1))
+		e.cur.set(e.state)
+		e.endCase()
+	}
+	e.cur.byte(opBlock)
+	e.cur.byte(blockVoid) // done
+	e.cur.byte(opBlock)
+	e.cur.byte(blockVoid) // slow
+	args := in.args
+	switch in.name {
+	case "get_index":
+		e.isHeapOf(args[0], typeArray, 0)
+		e.indexInS2(args[1], 0)
+		e.inBounds(0)
+		e.slotAddress(16, func() { e.cur.get(e.s2); e.cur.byte(opI32WrapI64) })
+		e.cur.loadI64(8)
+		e.put(in.dest)
+	case "set_index":
+		e.isHeapOf(args[0], typeArray, 0)
+		e.notFrozen(0)
+		e.indexInS2(args[1], 0)
+		e.inBounds(0)
+		e.slotAddress(16, func() { e.cur.get(e.s2); e.cur.byte(opI32WrapI64) })
+		e.get(args[2])
+		e.cur.storeI64(8)
+		if in.dest != 0 {
+			e.cur.i64c(valueNull)
+			e.put(in.dest)
+		}
+	case "len":
+		e.isHeapOf(args[0], typeArray, 0)
+		e.cur.get(e.tmp)
+		e.loadAt(8)
+		e.cur.byte(opI64ExtendU)
+		e.boxInt()
+		e.put(in.dest)
+	case "push":
+		// Room for it: len < cap
+		e.isHeapOf(args[0], typeArray, 0)
+		e.notFrozen(0)
+		e.cur.get(e.tmp)
+		e.loadAt(8)
+		e.cur.get(e.tmp)
+		e.loadAt(12)
+		e.cur.byte(opI32GeU)
+		e.cur.byte(opBrIf)
+		e.cur.u32(0)
+		e.slotAddress(16, func() { e.cur.get(e.tmp); e.loadAt(8) })
+		e.get(args[1])
+		e.cur.storeI64(8)
+		e.cur.get(e.tmp)
+		e.cur.get(e.tmp)
+		e.loadAt(8)
+		e.cur.i32c(1)
+		e.cur.byte(opI32Add)
+		e.cur.byte(opI32Store)
+		e.cur.memarg(2, 8)
+		if in.dest != 0 {
+			e.cur.i64c(valueNull)
+			e.put(in.dest)
+		}
+	case "get_field", "set_field":
+		// The object has the shape the cache saw: the field is in the slot
+		e.isHeapOf(args[0], typeObject, 0)
+		if in.name == "set_field" {
+			e.notFrozen(0)
+		}
+		e.cur.get(e.tmp)
+		e.loadAt(8)
+		e.cur.i32c(int32(in.n))
+		e.loadAt(0)
+		e.cur.byte(opI32Ne)
+		e.cur.byte(opBrIf)
+		e.cur.u32(0)
+		e.slotAddress(20, func() { e.cur.i32c(int32(in.n)); e.loadAt(4) })
+		if in.name == "get_field" {
+			e.cur.loadI64(8)
+			e.put(in.dest)
+		} else {
+			e.get(args[2])
+			e.cur.storeI64(8)
+		}
+	default:
+		e.fail("fast operation %s not written", in.name)
+	}
+	e.cur.br(1) // done
+	e.cur.end() // slow
+	for i, a := range args {
+		e.get(a)
+		if spec.params[i] == 'i' && !a.raw {
+			e.cur.byte(opI32WrapI64)
+		}
+	}
+	if len(spec.params) > len(args) {
+		e.cur.i32c(int32(in.n)) // the cache
+	}
+	e.cur.call(e.g.index[slow])
+	e.put(in.dest)
+	e.check(in, spec.class, 1)
+	e.cur.end() // done
 }

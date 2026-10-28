@@ -341,6 +341,8 @@ func (g *gen) callClass(f *lfn, in *inst) class {
 		return hostClass(in.name)
 	case kDyn, kCellNew:
 		return cSuspend
+	case kFast:
+		return intrinsics[fastOps[in.name]].class
 	case kBin, kUn:
 		return g.plan(f, in).class
 	}
@@ -380,6 +382,8 @@ func (g *gen) noteImports(f *lfn, in *inst) {
 		g.hosts[hostKey(in)] = len(in.args)
 	case kCellNew:
 		g.rtUsed["rt_new_cell"] = true
+	case kFast:
+		g.rtUsed[fastOps[in.name]] = true
 	case kBin, kUn:
 		if p := g.plan(f, in); p.rt != "" {
 			g.rtUsed[p.rt] = true

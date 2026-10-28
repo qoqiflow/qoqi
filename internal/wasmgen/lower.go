@@ -40,6 +40,7 @@ const (
 	kLoadUp              // dest = the value of upvalue n
 	kStoreUp             // the value of upvalue n = a0
 	kSetUp               // upvalue n of the function a0 = the cell a1
+	kFast                // an operation on an array or an object, done here when it can be (name: which)
 )
 
 // An arg is a register, a value, or an i32.
@@ -160,6 +161,14 @@ func (s *statics) str(text string) uint64 {
 }
 
 func (s *statics) end() uint32 { return s.base + uint32(len(s.data)) }
+
+// cache is the place of an inline cache: 8 bytes, a shape and a slot,
+// zero until the first time the instruction finds its field.
+func (s *statics) cache() uint32 {
+	at := s.base + uint32(len(s.data))
+	s.data = append(s.data, make([]byte, 8)...)
+	return at
+}
 
 // ---- Lowering ----
 
@@ -516,7 +525,7 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 		if l.made[target.reg] && !l.out.captured[target.reg] {
 			l.rt(0, "rt_init_field", target, v(l.g.statics.str(name)), value)
 		} else {
-			l.rt(0, "rt_set_field", target, v(l.g.statics.str(name)), value)
+			l.emit(&inst{k: kFast, name: "set_field", args: []arg{target, v(l.g.statics.str(name)), value}, n: int(l.g.statics.cache())})
 		}
 
 	case ir.OpGetField, ir.OpGetMethod:
@@ -525,11 +534,11 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 			return err
 		}
 		name, _ := in.Operands[1].(ir.Constant).Val.(string)
-		fn := "rt_get_field"
 		if in.Op == ir.OpGetMethod {
-			fn = "rt_get_method"
+			l.rt(d, "rt_get_method", target, v(l.g.statics.str(name)))
+			break
 		}
-		l.rt(d, fn, target, v(l.g.statics.str(name)))
+		l.emit(&inst{k: kFast, dest: d, name: "get_field", args: []arg{target, v(l.g.statics.str(name))}, n: int(l.g.statics.cache())})
 
 	case ir.OpNewArray:
 		capacity := 0
@@ -546,8 +555,8 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 		if err != nil {
 			return err
 		}
-		fn := map[ir.OpType]string{ir.OpGetIndex: "rt_get_index", ir.OpSetIndex: "rt_set_index", ir.OpLen: "rt_len", ir.OpPush: "rt_push"}[in.Op]
-		l.rt(d, fn, a...)
+		fn := map[ir.OpType]string{ir.OpGetIndex: "get_index", ir.OpSetIndex: "set_index", ir.OpLen: "len", ir.OpPush: "push"}[in.Op]
+		l.emit(&inst{k: kFast, dest: d, name: fn, args: a})
 
 	case ir.OpOnce:
 		return l.once(in, d)
@@ -624,6 +633,11 @@ func (l *lowerer) call(in *ir.Instruction, d int) error {
 		l.rt(d, "rt_push_fn", args...)
 	case "std.result.protect":
 		l.emit(&inst{k: kCall, dest: d, name: helperProtect, args: args})
+	case "__is", "__cast":
+		if len(args) != 2 {
+			return fmt.Errorf("%s expects 2 arguments", name)
+		}
+		l.typeTest(name, d, args[0], args[1])
 	default:
 		if rt, ok := nativeIntrinsics[name]; ok {
 			l.rt(d, rt, args...)
@@ -707,4 +721,40 @@ func sortedKeys(m map[int]bool) []int {
 		}
 	}
 	return keys
+}
+
+// typeTest is `value is Type` and `value as Type`: the runtime says yes or
+// no, and the host is asked only for what it cannot say (the type of a
+// function), and for why a cast fails.
+//
+//	cur:  t = rt_is(v, d); brzero t, host, known
+//	known: [is] dest = t; jmp done
+//	       [as] br t, ok, host
+//	ok:   dest = v; jmp done
+//	host: dest = host.__is/__cast(v, d); jmp done
+func (l *lowerer) typeTest(name string, d int, value, descriptor arg) {
+	t := l.out.reg()
+	if d == 0 {
+		d = l.out.reg()
+	}
+	known, host, done := l.out.newBlock(), l.out.newBlock(), l.out.newBlock()
+	l.rt(t, "rt_is", value, descriptor)
+	l.emit(&inst{k: kBrZero, args: []arg{r(t)}, t1: host.id, t2: known.id})
+
+	l.cur = known
+	if name == "__is" {
+		l.emit(&inst{k: kMov, dest: d, args: []arg{r(t)}})
+		l.emit(&inst{k: kJmp, t1: done.id})
+	} else {
+		ok := l.out.newBlock()
+		l.emit(&inst{k: kBr, args: []arg{r(t)}, t1: ok.id, t2: host.id})
+		l.cur = ok
+		l.emit(&inst{k: kMov, dest: d, args: []arg{value}})
+		l.emit(&inst{k: kJmp, t1: done.id})
+	}
+
+	l.cur = host
+	l.emit(&inst{k: kHost, dest: d, name: name, args: []arg{value, descriptor}})
+	l.emit(&inst{k: kJmp, t1: done.id})
+	l.cur = done
 }
