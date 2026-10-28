@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/sqldb"
 	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
@@ -39,7 +40,7 @@ type flowState struct {
 	held    *vm.VM
 	open    func() (*sql.DB, sqldb.Kind, error)
 	host    vm.FlowHost
-	remote  map[string]*vm.VM // the natives of steps run in another version, by key
+	remote  map[string]*natives.Context // the natives of steps run in another version, by key
 
 	stage  *stageNow
 	undos  []vm.Undo
@@ -156,26 +157,25 @@ func (m *Machine) SetOnStep(hook func(call *StepCall) (vm.Value, bool, error)) {
 }
 func (m *Machine) SetOnStage(hook func(name string) error) { m.flow.onStage = hook }
 func (m *Machine) SetOnDraw(hook func(fresh vm.Drawn) vm.Drawn) {
-	m.natives.SetOnDraw(func(_ *vm.VM, fresh vm.Drawn) vm.Drawn { return hook(fresh) })
+	m.natives.Draw = hook
 }
 func (m *Machine) SetOnIdle(hook func() error) {
 	m.cfg.OnIdle = func(*Machine) error { return hook() }
 }
 func (m *Machine) SetFlowHost(host vm.FlowHost) {
 	m.flow.host = host
-	m.natives.SetFlowHost(host)
+	m.natives.FlowHost = host
 }
 func (m *Machine) SetQueues(queues vm.Queues) {
 	m.flow.queues = queues
-	m.natives.SetQueues(queues)
 }
 func (m *Machine) SetStore(open func() (*sql.DB, sqldb.Kind, error)) {
 	m.flow.open = open
-	m.natives.SetStore(open)
+	m.natives.Store = open
 }
 func (m *Machine) SetOutput(w io.Writer) {
 	m.cfg.Out = w
-	m.natives.SetOutput(w)
+	m.natives.Out = w
 }
 
 // ---- Values ----
@@ -371,10 +371,10 @@ func (m *Machine) stepEnded(s *scheduler, t *task, result uint64, err error) err
 // stepContext is the step the natives run for: that of the task.
 func (m *Machine) stepContext(t *task) {
 	if t != nil && t.ctx != nil {
-		m.natives.SetStepContext(t.ctx.key, t.ctx.try, t.ctx.given)
+		m.natives.Step = natives.Step{Key: t.ctx.key, Try: t.ctx.try, Given: t.ctx.given}
 		return
 	}
-	m.natives.SetStepContext("", 0, nil)
+	m.natives.Step = natives.Step{}
 }
 
 // ---- Starting ----
@@ -730,8 +730,9 @@ func (m *Machine) runElsewhere(t *task) (vm.Value, error) {
 		}
 		args[i] = data
 	}
-	natives := vm.NewVM()
-	w, err := New(m.ctx, call.elsewhere, Config{Out: m.cfg.Out, Natives: natives, SourceLine: m.cfg.SourceLine, HeapLimit: m.cfg.HeapLimit})
+	nat := natives.NewContext()
+	nat.Args, nat.Program, nat.In = m.natives.Args, m.natives.Program, m.natives.In
+	w, err := New(m.ctx, call.elsewhere, Config{Out: m.cfg.Out, Natives: nat, SourceLine: m.cfg.SourceLine, HeapLimit: m.cfg.HeapLimit})
 	if err != nil {
 		return vm.NewNull(), err
 	}
@@ -755,8 +756,8 @@ func (m *Machine) runElsewhere(t *task) (vm.Value, error) {
 	}
 	m.flow.undos = append(m.flow.undos, w.TakeUndos(ctx.key)...)
 	if m.flow.remote == nil {
-		m.flow.remote = map[string]*vm.VM{}
+		m.flow.remote = map[string]*natives.Context{}
 	}
-	m.flow.remote[ctx.key] = natives
+	m.flow.remote[ctx.key] = nat
 	return result, err
 }

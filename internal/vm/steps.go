@@ -1,6 +1,8 @@
 package vm
 
 import (
+	nat "github.com/qoqiflow/qoqi/internal/natives"
+
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
@@ -95,21 +97,7 @@ func (vm *VM) TakeUndos(from string) []Undo {
 
 // FlowHost is the runtime of flows, as the program of an instance asks
 // it about other instances: flow.start, and wait on what it gave.
-type FlowHost interface {
-	// StartInstance starts an instance under a name, its fields data
-	// with their "$type": detached, it is no one's child. A name taken
-	// gives the instance that has it.
-	StartInstance(name string, fields []byte, detached bool) error
-	// Ended gives what waits for an instance gets once it has ended, as
-	// data: Ok with what its run returned, or Err with a Cancelled.
-	Ended(name string) (result []byte, ended bool, err error)
-	// Message gives the next message of an inbox of the instance, as
-	// data, taking it or not: there is none while ok is false.
-	Message(inbox string, take bool) (data []byte, ok bool, err error)
-	// Cancelled gives why the instance is cancelled, taking it or not:
-	// it is not, or was taken already, while ok is false.
-	Cancelled(take bool) (reason string, ok bool)
-}
+type FlowHost = nat.FlowHost
 
 // SetFlowHost gives the program of an instance the runtime it runs in.
 func (vm *VM) SetFlowHost(host FlowHost) {
@@ -535,12 +523,7 @@ func init() {
 // RetryError is a step that said flow.retry: it ends the step, unwound
 // as the program ending would be, for the runtime of flows to run it
 // again after a while.
-type RetryError struct {
-	Reason string
-	After  int64 // milliseconds
-}
-
-func (e *RetryError) Error() string { return "the step asked to be run again: " + e.Reason }
+type RetryError = nat.RetryError
 
 // SetOnStep sets what is asked before a step is called. When it answers
 // (answered true), the call gives what it says and the step is not
@@ -961,14 +944,7 @@ func (vm *VM) now() int64 {
 // std.time.now, or a random number, from std.random. A runtime of flows
 // keeps what an instance drew since its stage, to give it back when the
 // code after the stage runs again (see SetOnDraw).
-type Drawn struct {
-	// Of is what drew it, with what it was asked: "now", "below 10",
-	// "token 3". A value is given back only to the same question
-	Of    string  `json:"of"`
-	Int   int64   `json:"int,omitempty"`
-	Float float64 `json:"float,omitempty"`
-	Text  string  `json:"text,omitempty"`
-}
+type Drawn = nat.Drawn
 
 // SetOnDraw sets what is asked each time the program draws a value
 // without a step: hook is given the value just drawn, and what it

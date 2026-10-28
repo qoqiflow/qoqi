@@ -19,6 +19,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
 
+	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
 )
@@ -53,9 +54,9 @@ type Config struct {
 	// Out is where print writes. Default: os.Stdout.
 	Out io.Writer
 
-	// Natives is the VM the natives of the standard library run on: its
-	// arguments, output and limits are the program's. Default: a new one.
-	Natives *vm.VM
+	// Natives is what the natives of the standard library keep, and are
+	// given: the program's arguments, its input. Default: a new one.
+	Natives *natives.Context
 
 	// SourceLine gives the text of a line, for the place of a failure.
 	SourceLine func(file string, line int) (string, bool)
@@ -124,7 +125,7 @@ type Machine struct {
 	mem     api.Memory
 	res     *wasmgen.Result
 	cfg     Config
-	natives *vm.VM
+	natives *natives.Context
 	exports map[string]api.Function
 
 	hostFns []func(args []uint64) uint64 // what each host import does, for this machine
@@ -135,11 +136,10 @@ type Machine struct {
 	callers []int // the places of the calls in progress, once unwound to see them
 	sched   *scheduler
 
-	clock   func() int64
-	wakes   chan *task    // tasks the world is done with (hooks.go)
-	done    chan struct{} // closed with the machine
-	pending int           // natives under way on goroutines of their own
-	flow    flowState     // what the runtime of flows gave (flow.go)
+	clock func() int64
+	wakes chan *task    // tasks the world is done with (hooks.go)
+	done  chan struct{} // closed with the machine
+	flow  flowState     // what the runtime of flows gave (flow.go)
 }
 
 // New instantiates a compiled program.
@@ -150,10 +150,12 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	m := &Machine{res: res, cfg: cfg, natives: cfg.Natives,
 		wakes: make(chan *task, 256), done: make(chan struct{})}
 	if m.natives == nil {
-		m.natives = vm.NewVM()
+		m.natives = natives.NewContext()
 	}
-	m.natives.SetOutput(cfg.Out)
-	m.natives.SetBlocking(m.blocking)
+	m.natives.Out = cfg.Out
+	m.natives.Blocking = m.blocking
+	m.natives.Background = m.background
+	m.natives.Done = m.done
 
 	m.ctx = context.WithValue(ctx, machineKey{}, m)
 	m.hostFns = make([]func(args []uint64) uint64, len(res.Hosts))
@@ -350,9 +352,8 @@ func (m *Machine) Close() {
 	m.stopHooks()
 	printCounts()
 	if m.natives != nil {
-		// What the natives' VM holds of the machine: the VM may outlive it
-		m.natives.SetBlocking(nil)
-		m.natives.SetOnDraw(nil)
+		// What the natives hold of the machine: they may outlive it
+		m.natives.Blocking, m.natives.Background, m.natives.Draw = nil, nil, nil
 	}
 	if inst := m.inst; inst != nil {
 		m.inst = nil
@@ -617,9 +618,27 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 			m.rtCall("rt_prot_clear")
 			return m.stringArray(append([]string{string(e.Kind), e.Message}, frameParts(e.Stack)...))
 		}
-	case "__cast":
+	case "__cast", "__is":
+		// What the runtime leaves: a function's type, and the messages
 		return func(args []uint64) uint64 {
-			if _, ok := m.native("__cast", args); !ok {
+			v, err := m.toGo(args[0], 0)
+			if err != nil {
+				m.fail(kindOther, fmt.Sprintf("%s: %v", name, err))
+				return 0
+			}
+			if name == "__is" {
+				is, err := natives.Is(v, m.stringAt(args[1]))
+				if err != nil {
+					m.raiseNative(name, err)
+					return 0
+				}
+				if is {
+					return trueBits
+				}
+				return falseBits
+			}
+			if _, err := natives.Cast(v, m.stringAt(args[1])); err != nil {
+				m.raiseNative(name, err)
 				return 0
 			}
 			return args[0] // the value itself
@@ -641,76 +660,98 @@ func (m *Machine) fail(kind uint32, msg string) {
 	m.rtCall("rt_fail", uint64(kind), uint64(at), uint64(len(msg)))
 }
 
-// native calls a native of the standard library on the VM, its arguments
-// copied there and its result copied back.
+// native calls a native of the standard library, its arguments copied
+// out of the program's memory and its result copied back.
 func (m *Machine) native(name string, args []uint64) (uint64, bool) {
-	defer m.release()
 	vals, ok := m.nativeArgs(name, args)
 	if !ok {
 		return 0, false
 	}
 	m.stepContext(m.sched.running)
-	result, err := m.natives.CallNative(name, vals)
+	result, err := natives.Call(m.natives, name, vals)
 	if err != nil {
-		m.raise(err)
+		m.raiseNative(name, err)
 		return 0, false
 	}
-	return m.nativeResult(result, nil), true
+	return m.nativeResult(name, result, nil), true
 }
 
-// nativeArgs are the arguments of a native, copied to the VM it runs on.
-func (m *Machine) nativeArgs(name string, args []uint64) ([]vm.Value, bool) {
-	vals := make([]vm.Value, len(args))
+// nativeArgs are the arguments of a native, as Go has them.
+func (m *Machine) nativeArgs(name string, args []uint64) ([]natives.Value, bool) {
+	vals := make([]natives.Value, len(args))
 	for i, a := range args {
-		v, err := m.toVM(a, 0)
+		v, err := m.toGo(a, 0)
 		if err != nil {
 			m.fail(kindOther, fmt.Sprintf("%s: %v", name, err))
 			return nil, false
 		}
-		vals[i] = m.natives.Pin(v)
+		vals[i] = v
 	}
 	return vals, true
 }
 
 // nativeResult is what a native gave, copied into the program's memory,
 // or 0 once its error is raised.
-func (m *Machine) nativeResult(result vm.Value, err error) uint64 {
+func (m *Machine) nativeResult(name string, result natives.Value, err error) uint64 {
 	if err != nil {
-		m.raise(err)
+		m.raiseNative(name, err)
 		return 0
 	}
 	m.rtCall("rt_inhibit", 1)
 	defer m.rtCall("rt_inhibit", 0)
-	return m.fromVM(result, 0)
+	return m.fromGo(result)
 }
 
-// release lets go of what the natives made, unless one is under way on a
-// goroutine of its own, which still holds its arguments.
-func (m *Machine) release() {
-	if m.pending == 0 {
-		m.natives.Release()
+// raiseNative makes the error of a native the program's, as the VM says
+// it: named as the program calls the native, std.math.sqrt: ..., but for
+// running out of memory, and for what the compiler calls (__cast), which
+// the program wrote as an operator.
+func (m *Machine) raiseNative(name string, err error) {
+	if natives.Leaving(err) || vm.Leaving(err) {
+		m.raise(err)
+		return
 	}
+	if p, ok := err.(*natives.PanicError); ok {
+		m.fail(kindPanic, p.Message)
+		return
+	}
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "out of memory") && !strings.HasPrefix(name, "__") {
+		msg = name + ": " + msg
+	}
+	m.fail(kindCode(vm.KindOf(msg)), msg)
+}
+
+func kindCode(kind vm.ErrorKind) uint32 {
+	switch kind {
+	case vm.KindPanic:
+		return kindPanic
+	case vm.KindBounds:
+		return 2
+	case vm.KindCast:
+		return 3
+	case vm.KindArithmetic:
+		return 4
+	case vm.KindDepth:
+		return 5
+	case vm.KindMemory:
+		return kindMemory
+	case vm.KindLibrary:
+		return kindLibrary
+	}
+	return kindOther
 }
 
 // raise makes an error of Go the program's: a failure, or the program
 // ending (std.os.exit, a step that asks to be run again).
 func (m *Machine) raise(err error) {
-	if vm.Leaving(err) {
+	if vm.Leaving(err) || natives.Leaving(err) {
 		m.exit = err
 		m.rtCall("rt_exit")
 		return
 	}
 	kind, msg := vm.FailureKind(err)
-	code := uint32(kindOther)
-	switch kind {
-	case vm.KindPanic:
-		code = kindPanic
-	case vm.KindMemory:
-		code = kindMemory
-	case vm.KindLibrary:
-		code = kindLibrary
-	}
-	m.fail(code, msg)
+	m.fail(kindCode(kind), msg)
 }
 
 // stringAt is the text of a text value of the program.

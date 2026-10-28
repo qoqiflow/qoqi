@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
@@ -36,10 +37,11 @@ type hookRun struct {
 type hookEvent struct {
 	park   bool
 	status taskStatus // what it waits for: another task, the clock or the world
+	behind bool       // the world, in the background
 	until  int64
 
 	result   vm.Value
-	raw      uint64 // a value of the program, for a native that gives one
+	native   natives.Value // what a native gave
 	answered bool
 	err      error
 }
@@ -85,6 +87,10 @@ func (m *Machine) parked(t *task, ev hookEvent, waiting string) uint64 {
 		s.outside = append(s.outside, t)
 	case taskWorld:
 		s.world++
+		if ev.behind {
+			t.behind = true
+			s.waiting++
+		}
 	}
 	return m.park(waiting)
 }
@@ -104,11 +110,18 @@ func (m *Machine) hookPark(status taskStatus, until int64) error {
 	return <-h.resume
 }
 
-// blocking is what a native waits for the world with (vm.SetBlocking):
+// blocking is what a native waits for the world with (Context.Blocking):
 // its task waits meanwhile, the others go on, and it goes on once it has
 // the turn again. A native that runs on the program's goroutine, one that
 // does not wait as a rule, just waits.
-func (m *Machine) blocking(wait func()) error {
+func (m *Machine) blocking(wait func()) error { return m.waitWorld(wait, false) }
+
+// background is blocking for what does not keep the program alive, a
+// signal: once main has returned and the other tasks have ended, the
+// program ends.
+func (m *Machine) background(wait func()) error { return m.waitWorld(wait, true) }
+
+func (m *Machine) waitWorld(wait func(), behind bool) error {
 	t := m.sched.running
 	if t == nil || t.hook == nil {
 		wait()
@@ -118,7 +131,7 @@ func (m *Machine) blocking(wait func()) error {
 	if h.closed {
 		return errClosed
 	}
-	h.events <- hookEvent{park: true, status: taskWorld}
+	h.events <- hookEvent{park: true, status: taskWorld, behind: behind}
 	wait()
 	select {
 	case m.wakes <- t:
@@ -149,6 +162,10 @@ func (m *Machine) woken(s *scheduler, t *task) {
 		return
 	}
 	s.world--
+	if t.behind {
+		t.behind = false
+		s.waiting--
+	}
 	t.status = taskReady
 	s.ready = append(s.ready, t)
 }
@@ -165,7 +182,7 @@ func (m *Machine) now() int64 {
 // clock, what clock says: milliseconds since 1970.
 func (m *Machine) SetClock(clock func() int64) {
 	m.clock = clock
-	m.natives.SetClock(clock)
+	m.natives.Clock = clock
 }
 
 // stopHooks lets every goroutine that waits know that it waits in vain.
@@ -203,24 +220,21 @@ func Waits(name string) bool { return waitingNatives[name] }
 func (m *Machine) waitingNative(name string) func(args []uint64) uint64 {
 	return func(args []uint64) uint64 {
 		t := m.sched.running
-		var vals []vm.Value
+		var vals []natives.Value
 		if t.hook == nil {
 			var ok bool
 			if vals, ok = m.nativeArgs(name, args); !ok {
 				return 0
 			}
-			m.pending++
 			m.stepContext(t)
 		}
 		ev := m.runHook(t, func() hookEvent {
-			result, err := m.natives.CallNative(name, vals)
-			return hookEvent{result: result, err: err}
+			result, err := natives.Call(m.natives, name, vals)
+			return hookEvent{native: result, err: err}
 		})
 		if ev.park {
 			return m.parked(t, ev, name)
 		}
-		m.pending--
-		defer m.release()
-		return m.nativeResult(ev.result, ev.err)
+		return m.nativeResult(name, ev.native, ev.err)
 	}
 }

@@ -5,6 +5,8 @@
 package runner
 
 import (
+	"github.com/qoqiflow/qoqi/internal/natives"
+
 	"fmt"
 	"os"
 	"os/signal"
@@ -110,6 +112,22 @@ func tuneCollector(machine *vm.VM) {
 // come, is ended the plain way a moment later; so is one interrupted twice.
 // A program that listens for signals gets the first Ctrl-C as a signal
 // instead, and the second stops it.
+// InterruptNatives is stopOnInterrupt for a program whose natives run
+// without a VM (internal/wasmrt): told to a program that listens, then
+// the end of the process.
+func InterruptNatives(nat *natives.Context, exit func(int)) {
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, os.Interrupt)
+	go func() {
+		<-signals
+		if nat.Deliver("interrupt") {
+			<-signals
+		}
+		fmt.Fprintln(os.Stderr, "[ERROR] the program was interrupted")
+		exit(InterruptedStatus)
+	}()
+}
+
 func stopOnInterrupt(machine *vm.VM, exit func(int)) {
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt)
