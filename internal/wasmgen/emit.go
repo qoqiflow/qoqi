@@ -1025,6 +1025,59 @@ func (e *emitter) fast(in *inst) {
 			e.get(args[2])
 			e.cur.storeI64(8)
 		}
+	case "get_method":
+		// The table of methods of the type, in its shape, at the number of
+		// the name
+		e.isHeapOf(args[0], typeObject, 0)
+		e.cur.get(e.tmp)
+		e.loadAt(8)  // shape
+		e.loadAt(36) // its methods
+		e.cur.tee(e.tmp)
+		e.cur.byte(opI32Eqz)
+		e.cur.byte(opBrIf)
+		e.cur.u32(0)
+		e.cur.get(e.tmp)
+		e.cur.loadI64(uint32(8 * in.n))
+		e.cur.set(e.s2)
+		e.cur.get(e.s2)
+		e.cur.byte(opI64Eqz)
+		e.cur.byte(opBrIf)
+		e.cur.u32(0) // none: the runtime says so
+		e.cur.get(e.s2)
+		e.put(in.dest)
+	case "is_name":
+		// The name of the type of its shape is a text the compiler made,
+		// and the compiler makes each text once: the same text is the
+		// same object. Another one made by the compiler is another type;
+		// one made by the host is compared by the runtime
+		e.isHeapOf(args[0], typeObject, 0)
+		e.cur.get(e.tmp)
+		e.loadAt(8)  // shape
+		e.loadAt(16) // root
+		e.loadAt(8)  // its type's name
+		e.cur.tee(e.tmp)
+		e.cur.i64c(args[1].val & payload)
+		e.cur.byte(opI32WrapI64)
+		e.cur.byte(opI32Eq)
+		e.cur.ifVoid()
+		e.cur.i64c(valueTrue)
+		e.put(in.dest)
+		e.cur.br(2) // done
+		e.cur.end()
+		e.cur.get(e.tmp)
+		e.cur.byte(opI32Eqz)
+		e.cur.byte(opBrIf)
+		e.cur.u32(0) // a plain object: the runtime says
+		e.cur.get(e.tmp)
+		e.cur.byte(opI32Load8U)
+		e.cur.memarg(0, 1)
+		e.cur.i32c(flagStatic)
+		e.cur.byte(opI32And)
+		e.cur.byte(opI32Eqz)
+		e.cur.byte(opBrIf)
+		e.cur.u32(0) // a name the host made: the runtime compares
+		e.cur.i64c(valueFalse)
+		e.put(in.dest)
 	default:
 		e.fail("fast operation %s not written", in.name)
 	}
