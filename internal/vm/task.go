@@ -478,6 +478,9 @@ func (vm *VM) idling(s *scheduler) {
 // tasks go on meanwhile. The function runs without the turn: it must not
 // touch the VM or the heap, only Go values taken before and used after.
 func (vm *VM) blocking(wait func()) error {
+	if vm.blockingHook != nil {
+		return vm.blockingHook(wait)
+	}
 	s := vm.sched
 	me := s.running
 

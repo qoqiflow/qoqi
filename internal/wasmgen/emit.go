@@ -2,6 +2,7 @@ package wasmgen
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/qoqiflow/qoqi/internal/ir"
 )
@@ -1107,12 +1108,18 @@ func (e *emitter) noteStage(st *stageMeta) {
 	if e.g.stages[e.f.name] == nil {
 		e.g.stages[e.f.name] = map[string]StageInfo{}
 	}
-	info := StageInfo{Case: len(e.segs), FrameSize: int(e.frameSize()), Locals: map[string]int{}, Cells: map[string]bool{}}
+	info := StageInfo{Case: len(e.segs), FrameSize: int(e.frameSize()), Vars: st.vars, Locals: map[string]int{}, Cells: map[string]bool{}}
 	for i, name := range st.vars {
 		info.Locals[name] = int(e.locals[st.regs[i]])
 		if e.f.captured[st.regs[i]] {
 			info.Cells[name] = true
 		}
 	}
+	for reg := range e.f.captured {
+		if l, ok := e.locals[reg]; ok {
+			info.CellLocals = append(info.CellLocals, int(l))
+		}
+	}
+	sort.Ints(info.CellLocals)
 	e.g.stages[e.f.name][st.name] = info
 }

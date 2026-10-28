@@ -62,6 +62,9 @@ type FuncInfo struct {
 	NameValue uint64 // the static text of its name
 	Helper    bool
 	Step      bool // a step of a flow
+	Once      bool // a step that returns a std.flow.Settled
+	ByQueue   bool // a step the application carries out
+	Signature string
 }
 
 // StageInfo is where a stage of a flow is in the function that passes it:
@@ -69,10 +72,12 @@ type FuncInfo struct {
 // there is in a frame of the function. An instance is taken up from the
 // stage by a frame made so, rewound (wasmrt's StartAtStage).
 type StageInfo struct {
-	Case      int
-	FrameSize int             // bytes: the i64 locals, then the state
-	Locals    map[string]int  // a variable: its local, a word of the frame
-	Cells     map[string]bool // a variable closures capture: its local holds a cell
+	Case       int
+	FrameSize  int             // bytes: the i64 locals, then the state
+	Vars       []string        // in the order the host is given them
+	Locals     map[string]int  // a variable: its local, a word of the frame
+	Cells      map[string]bool // a variable closures capture: its local holds a cell
+	CellLocals []int           // every local that holds a cell, a variable of the stage or not
 }
 
 // MethodInfo is a method of a type, for rt_def_method.
@@ -316,7 +321,8 @@ func (g *gen) run() (*Result, error) {
 	for i, f := range g.fns {
 		info := FuncInfo{Name: f.name, Arity: len(f.params), NameValue: g.statics.str(f.name), Helper: i >= len(g.prog.Functions)}
 		if !info.Helper {
-			info.Step = g.prog.Functions[i].Step
+			fn := g.prog.Functions[i]
+			info.Step, info.Once, info.ByQueue, info.Signature = fn.Step, fn.Once, fn.ByQueue, fn.Signature
 		}
 		res.Funcs = append(res.Funcs, info)
 	}

@@ -109,6 +109,12 @@ type Machine struct {
 	failed  error // a host function failed for a reason of its own
 	callers []int // the places of the calls in progress, once unwound to see them
 	sched   *scheduler
+
+	clock   func() int64
+	wakes   chan *task    // tasks the world is done with (hooks.go)
+	done    chan struct{} // closed with the machine
+	pending int           // natives under way on goroutines of their own
+	flow    flowState     // what the runtime of flows gave (flow.go)
 }
 
 // New instantiates a compiled program.
@@ -116,11 +122,13 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	if cfg.Out == nil {
 		cfg.Out = os.Stdout
 	}
-	m := &Machine{ctx: ctx, res: res, cfg: cfg, natives: cfg.Natives, exports: map[string]api.Function{}}
+	m := &Machine{ctx: ctx, res: res, cfg: cfg, natives: cfg.Natives, exports: map[string]api.Function{},
+		wakes: make(chan *task, 256), done: make(chan struct{})}
 	if m.natives == nil {
 		m.natives = vm.NewVM()
 	}
 	m.natives.SetOutput(cfg.Out)
+	m.natives.SetBlocking(m.blocking)
 
 	keep(ctx, runtimeWasm)
 	keep(ctx, res.Wasm)
@@ -175,6 +183,14 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 // The modules are closed one by one, not the wazero runtime: closing it
 // would take the compiled code out of the cache every machine shares.
 func (m *Machine) Close() {
+	if m.done != nil {
+		select {
+		case <-m.done:
+		default:
+			close(m.done)
+		}
+	}
+	m.stopHooks()
 	for _, mod := range []api.Module{m.program, m.runtime, m.host} {
 		if mod != nil {
 			mod.Close(m.ctx)
@@ -369,6 +385,12 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 	if fn := m.taskNative(name); fn != nil {
 		return fn
 	}
+	if fn := m.flowFunction(name); fn != nil {
+		return fn
+	}
+	if waitingNatives[name] {
+		return m.waitingNative(name)
+	}
 	switch name {
 	case "print", "print_line":
 		end := ""
@@ -444,39 +466,73 @@ func (m *Machine) fail(kind uint32, msg string) {
 // native calls a native of the standard library on the VM, its arguments
 // copied there and its result copied back.
 func (m *Machine) native(name string, args []uint64) (uint64, bool) {
-	defer m.natives.Release()
+	defer m.release()
+	vals, ok := m.nativeArgs(name, args)
+	if !ok {
+		return 0, false
+	}
+	m.stepContext(m.sched.running)
+	result, err := m.natives.CallNative(name, vals)
+	if err != nil {
+		m.raise(err)
+		return 0, false
+	}
+	return m.nativeResult(result, nil), true
+}
+
+// nativeArgs are the arguments of a native, copied to the VM it runs on.
+func (m *Machine) nativeArgs(name string, args []uint64) ([]vm.Value, bool) {
 	vals := make([]vm.Value, len(args))
 	for i, a := range args {
 		v, err := m.toVM(a, 0)
 		if err != nil {
 			m.fail(kindOther, fmt.Sprintf("%s: %v", name, err))
-			return 0, false
+			return nil, false
 		}
 		vals[i] = m.natives.Pin(v)
 	}
-	result, err := m.natives.CallNative(name, vals)
+	return vals, true
+}
+
+// nativeResult is what a native gave, copied into the program's memory,
+// or 0 once its error is raised.
+func (m *Machine) nativeResult(result vm.Value, err error) uint64 {
 	if err != nil {
-		if vm.Leaving(err) {
-			m.exit = err
-			m.rtCall("rt_exit")
-			return 0, false
-		}
-		kind, msg := vm.FailureKind(err)
-		code := uint32(kindOther)
-		switch kind {
-		case vm.KindPanic:
-			code = kindPanic
-		case vm.KindMemory:
-			code = kindMemory
-		case vm.KindLibrary:
-			code = kindLibrary
-		}
-		m.fail(code, msg)
-		return 0, false
+		m.raise(err)
+		return 0
 	}
 	m.rtCall("rt_inhibit", 1)
 	defer m.rtCall("rt_inhibit", 0)
-	return m.fromVM(result, 0), true
+	return m.fromVM(result, 0)
+}
+
+// release lets go of what the natives made, unless one is under way on a
+// goroutine of its own, which still holds its arguments.
+func (m *Machine) release() {
+	if m.pending == 0 {
+		m.natives.Release()
+	}
+}
+
+// raise makes an error of Go the program's: a failure, or the program
+// ending (std.os.exit, a step that asks to be run again).
+func (m *Machine) raise(err error) {
+	if vm.Leaving(err) {
+		m.exit = err
+		m.rtCall("rt_exit")
+		return
+	}
+	kind, msg := vm.FailureKind(err)
+	code := uint32(kindOther)
+	switch kind {
+	case vm.KindPanic:
+		code = kindPanic
+	case vm.KindMemory:
+		code = kindMemory
+	case vm.KindLibrary:
+		code = kindLibrary
+	}
+	m.fail(code, msg)
 }
 
 // stringAt is the text of a text value of the program.

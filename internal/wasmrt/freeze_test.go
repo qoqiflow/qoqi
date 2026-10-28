@@ -80,7 +80,7 @@ func TestFrozenAtEveryIdleAndThawedInANewMachine(t *testing.T) {
 	// Frozen every time no task can go on; taken up, in a new machine,
 	// once the clock has come to the first task that waits for it
 	var out bytes.Buffer
-	var wake time.Time
+	var wake int64
 	freezeAtIdle := func(m *Machine) error {
 		wake = m.NextWake()
 		state, err := m.Freeze()
@@ -107,7 +107,9 @@ func TestFrozenAtEveryIdleAndThawedInANewMachine(t *testing.T) {
 			t.Fatal("frozen too many times")
 		}
 		state := append([]byte(nil), frozen.State...)
-		sleepUntil(wake)
+		if d := wake - time.Now().UnixMilli(); wake >= 0 && d > 0 {
+			time.Sleep(time.Duration(d) * time.Millisecond)
+		}
 		if m, err = Thaw(ctx, mod, cfg, state); err != nil {
 			t.Fatal(err)
 		}

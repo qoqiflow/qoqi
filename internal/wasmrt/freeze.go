@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"time"
+	"sort"
 
 	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
@@ -36,20 +36,22 @@ type FrozenError struct {
 func (e *FrozenError) Error() string { return "the program was frozen while it waited" }
 
 type frozen struct {
-	Format  string       `json:"format"`
-	Module  string       `json:"module"`
-	Memory  []byte       `json:"memory"` // deflated
-	Size    uint32       `json:"size"`
-	Pages   uint32       `json:"pages"` // what the memory had: the heap counts on all of it
-	Tasks   []frozenTask `json:"tasks"`
-	Ready   []int64      `json:"ready"`
-	Outside []int64      `json:"outside"`
-	LastID  int64        `json:"lastID"`
-	Next    uint32       `json:"nextSlot"`
-	Slots   []uint32     `json:"slots,omitempty"`
-	Done    bool         `json:"mainDone,omitempty"`
-	Result  uint64       `json:"result,omitempty"`
-	Main    int64        `json:"main"`
+	Format  string             `json:"format"`
+	Module  string             `json:"module"`
+	Memory  []byte             `json:"memory"` // deflated
+	Size    uint32             `json:"size"`
+	Pages   uint32             `json:"pages"` // what the memory had: the heap counts on all of it
+	Tasks   []frozenTask       `json:"tasks"`
+	Ready   []int64            `json:"ready"`
+	Outside []int64            `json:"outside"`
+	LastID  int64              `json:"lastID"`
+	Next    uint32             `json:"nextSlot"`
+	Slots   []uint32           `json:"slots,omitempty"`
+	Done    bool               `json:"mainDone,omitempty"`
+	Free    []uint32           `json:"free,omitempty"` // slots of tasks left out: steps under way
+	Awaits  map[string][]int64 `json:"awaits,omitempty"`
+	Result  uint64             `json:"result,omitempty"`
+	Main    int64              `json:"main"`
 }
 
 type frozenTask struct {
@@ -65,6 +67,9 @@ type frozenTask struct {
 	Waiters   []int64          `json:"waiters,omitempty"`
 	Failure   *vm.RuntimeError `json:"failure,omitempty"`
 	Stack     []int            `json:"stack,omitempty"`
+	Name      string           `json:"name,omitempty"`
+	Children  int              `json:"children,omitempty"`
+	Skip      bool             `json:"skip,omitempty"`
 }
 
 // ModuleID names a compiled program, runtime included: a program is taken
@@ -86,6 +91,9 @@ func (m *Machine) Freeze() ([]byte, error) {
 		if t.status == taskRunning {
 			return nil, fmt.Errorf("a program is frozen while no task runs, from its OnIdle hook")
 		}
+		if t.status == taskWorld && t.ctx == nil {
+			return nil, fmt.Errorf("a program is frozen while no task waits for the world: a request, a file")
+		}
 	}
 	top := uint32(m.rtCall("rt_heap_top"))
 	mem, ok := m.mem.Read(0, top)
@@ -100,26 +108,46 @@ func (m *Machine) Freeze() ([]byte, error) {
 	f := frozen{
 		Format: FreezeFormat, Module: ModuleID(m.res), Memory: packed.Bytes(), Size: top, Pages: m.mem.Size() / 65536,
 		LastID: s.lastID, Next: s.nextSlot, Slots: s.slots, Done: s.mainDone, Result: s.result, Main: s.main.id,
+		Awaits: m.flow.awaits,
 	}
+	// The steps under way are not kept: their tasks are at the call. A
+	// task that waits in a hook is at the call too: it calls again
+	var again []int64
 	for _, t := range s.tasks {
+		if t.ctx != nil {
+			if t.status != taskEnded {
+				f.Free = append(f.Free, t.slot)
+			}
+			continue
+		}
 		ft := frozenTask{
 			ID: t.id, Slot: t.slot, Status: t.status, Entry: t.entry, Params: t.params,
 			Started: t.started, Resumed: t.resumed, ResumeVal: t.resumeVal, Failure: t.failure, Stack: t.stack,
+			Until: t.until, Name: t.name, Children: t.children, Skip: t.skip,
 		}
-		if !t.until.IsZero() {
-			ft.Until = t.until.UnixMilli()
+		if t.hook != nil {
+			ft.Status, ft.Resumed, ft.ResumeVal, ft.Until = taskReady, false, 0, 0
+			again = append(again, t.id)
 		}
 		for _, w := range t.waiters {
-			ft.Waiters = append(ft.Waiters, w.id)
+			if w.ctx == nil {
+				ft.Waiters = append(ft.Waiters, w.id)
+			}
 		}
 		f.Tasks = append(f.Tasks, ft)
 	}
 	sortTasks(f.Tasks)
 	for _, t := range s.ready {
-		f.Ready = append(f.Ready, t.id)
+		if t.ctx == nil {
+			f.Ready = append(f.Ready, t.id)
+		}
 	}
+	sort.Slice(again, func(i, j int) bool { return again[i] < again[j] })
+	f.Ready = append(f.Ready, again...)
 	for _, t := range s.outside {
-		f.Outside = append(f.Outside, t.id)
+		if t.ctx == nil && t.hook == nil {
+			f.Outside = append(f.Outside, t.id)
+		}
 	}
 	return json.Marshal(f)
 }
@@ -169,10 +197,9 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 		t := &task{
 			id: ft.ID, slot: ft.Slot, status: ft.Status, entry: ft.Entry, params: ft.Params,
 			started: ft.Started, resumed: ft.Resumed, resumeVal: ft.ResumeVal, failure: ft.Failure, stack: ft.Stack,
+			name: ft.Name, children: ft.Children, skip: ft.Skip,
 		}
-		if ft.Until != 0 {
-			t.until = time.UnixMilli(ft.Until)
-		}
+		t.until = ft.Until
 		s.tasks[t.id] = t
 		if t.id != f.Main && t.status != taskEnded {
 			s.others++
@@ -189,6 +216,11 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 	for _, id := range f.Outside {
 		s.outside = append(s.outside, s.tasks[id])
 	}
+	for _, slot := range f.Free {
+		m.rtCall("rt_task_free", uint64(slot))
+		s.slots = append(s.slots, slot)
+	}
+	m.flow.awaits = f.Awaits
 	s.main = s.tasks[f.Main]
 	if s.main == nil {
 		s.main = &task{id: f.Main, status: taskEnded}

@@ -22,7 +22,10 @@ const (
 
 const maxDepth = 64
 
-func (m *Machine) toVM(v uint64, depth int) (vm.Value, error) {
+func (m *Machine) toVM(v uint64, depth int) (vm.Value, error) { return m.toVMOn(m.natives, v, depth) }
+
+// toVMOn copies a value of the program to the heap of a VM.
+func (m *Machine) toVMOn(target *vm.VM, v uint64, depth int) (vm.Value, error) {
 	if v&kindMask != kindHeap {
 		return vm.Value(v), nil // a number, a boolean or null: the same bits
 	}
@@ -33,19 +36,19 @@ func (m *Machine) toVM(v uint64, depth int) (vm.Value, error) {
 	typ, _ := m.mem.ReadByte(at)
 	switch typ {
 	case tString:
-		return m.natives.MakeString(m.stringAt(v))
+		return target.MakeString(m.stringAt(v))
 	case tArray:
 		n, buf := m.u32(at+8), m.u32(at+16)
 		items := make([]vm.Value, n)
 		for i := uint32(0); i < n; i++ {
 			item, _ := m.mem.ReadUint64Le(buf + 8 + 8*i)
-			x, err := m.toVM(item, depth+1)
+			x, err := m.toVMOn(target, item, depth+1)
 			if err != nil {
 				return vm.NewNull(), err
 			}
-			items[i] = m.natives.Pin(x)
+			items[i] = target.Pin(x)
 		}
-		return m.natives.MakeArray(items)
+		return target.MakeArray(items)
 	case tObject:
 		shape, n, slots := m.u32(at+8), m.u32(at+12), m.u32(at+20)
 		typeName := ""
@@ -59,13 +62,13 @@ func (m *Machine) toVM(v uint64, depth int) (vm.Value, error) {
 		for i := uint32(0); i < n; i++ {
 			keys[i] = m.stringAt(kindHeap | uint64(m.u32(keysAt+4*i)))
 			item, _ := m.mem.ReadUint64Le(slots + 8 + 8*i)
-			x, err := m.toVM(item, depth+1)
+			x, err := m.toVMOn(target, item, depth+1)
 			if err != nil {
 				return vm.NewNull(), err
 			}
-			values[i] = m.natives.Pin(x)
+			values[i] = target.Pin(x)
 		}
-		return m.natives.MakeObject(typeName, variant, keys, values)
+		return target.MakeObject(typeName, variant, keys, values)
 	case tFunc:
 		return vm.NewNull(), fmt.Errorf("a function cannot be handed to the standard library yet")
 	}

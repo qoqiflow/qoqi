@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"encoding/json"
 	"fmt"
 	"unsafe"
 )
@@ -129,3 +130,37 @@ func (vm *VM) Release() {
 		vm.CollectGarbage()
 	}
 }
+
+// SetStepContext says which step the natives run for, as a task of the
+// VM that runs one has it: std.flow.key and attempt, and what a step of a
+// queue is given (given, nil but for one). A key "" is none.
+func (vm *VM) SetStepContext(key string, attempt int, given [][]byte) {
+	vm.stepKey, vm.stepTry, vm.stepGiven = key, attempt, given
+}
+
+// GivenOf is what a step is given, as data, for SetStepContext: nil for
+// an argument that is not.
+func GivenOf(args []Value) [][]byte {
+	given := make([][]byte, len(args))
+	for i, a := range args {
+		if data, err := dataOfValue(a); err == nil {
+			given[i] = data
+		}
+	}
+	return given
+}
+
+func dataOfValue(v Value) ([]byte, error) {
+	out, err := dataOf(v, map[*ObjHeader]bool{})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+// SetBlocking has what a native waits for (a request, a row, a line) be
+// waited for by hook rather than by the VM's scheduler: the WebAssembly
+// backend lets its own tasks go on meanwhile. wait must run without the
+// natives touching the VM, as blocking says; hook returns once they may
+// again, or with why they may not.
+func (vm *VM) SetBlocking(hook func(wait func()) error) { vm.blockingHook = hook }
