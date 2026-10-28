@@ -150,6 +150,9 @@ var nativeIntrinsics = map[string]string{
 
 // Host functions whose class is not a native's: what they can do.
 var hostClasses = map[string]class{
+	"$step_ask":           cSuspend, // the runtime of flows may have the task wait
+	"$step_answer":        cPure,
+	"$stage":              cSuspend, // where an instance can be taken up from
 	"std.result.callers":  cSuspend, // the program unwinds to see its calls
 	"std.task.yield":      cSuspend, // a task gives the turn by unwinding
 	"std.task.suspend":    cSuspend,

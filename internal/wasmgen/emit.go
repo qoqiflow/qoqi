@@ -475,6 +475,9 @@ func (e *emitter) call(in *inst) {
 		}
 
 	case kHost:
+		if in.stage != nil {
+			e.noteStage(in.stage)
+		}
 		for _, a := range in.args {
 			e.get(a)
 		}
@@ -1096,4 +1099,20 @@ func (e *emitter) fast(in *inst) {
 	e.put(in.dest)
 	e.check(in, spec.class, 1)
 	e.cur.end() // done
+}
+
+// noteStage notes where a stage is: the case its call starts, and where
+// each variable is in a frame.
+func (e *emitter) noteStage(st *stageMeta) {
+	if e.g.stages[e.f.name] == nil {
+		e.g.stages[e.f.name] = map[string]StageInfo{}
+	}
+	info := StageInfo{Case: len(e.segs), FrameSize: int(e.frameSize()), Locals: map[string]int{}, Cells: map[string]bool{}}
+	for i, name := range st.vars {
+		info.Locals[name] = int(e.locals[st.regs[i]])
+		if e.f.captured[st.regs[i]] {
+			info.Cells[name] = true
+		}
+	}
+	e.g.stages[e.f.name][st.name] = info
 }
