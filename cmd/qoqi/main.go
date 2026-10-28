@@ -360,7 +360,7 @@ var programFile string
 // cmdRun runs a program. An Int returned by main becomes the process exit
 // code; the run writes nothing of its own.
 func cmdRun(inputFile string) {
-	if useWasm || os.Getenv("QOQI_BACKEND") == "wasm" {
+	if onWasm() {
 		cmdRunWasm(inputFile)
 		return
 	}

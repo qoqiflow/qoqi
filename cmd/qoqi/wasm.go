@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/flowd"
+	"github.com/qoqiflow/qoqi/internal/flowwasm"
 	"github.com/qoqiflow/qoqi/internal/runner"
 	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmrt"
@@ -13,6 +16,30 @@ import (
 // useWasm runs programs on the WebAssembly backend (--wasm, or
 // QOQI_BACKEND=wasm): see docs/internals/wasm.md.
 var useWasm bool
+
+// onWasm says whether programs run on the WebAssembly backend; flows
+// then do too, those served and those deployed (internal/flowwasm).
+func onWasm() bool {
+	if useWasm || os.Getenv("QOQI_BACKEND") == "wasm" {
+		flowwasm.Use()
+		return true
+	}
+	return false
+}
+
+// withWasm has a package deployed carry its program compiled for the
+// WebAssembly backend too, when it is the one asked for.
+func withWasm(pkg *flowd.Package, result *compiler.Result) error {
+	if !onWasm() || result.IR == nil {
+		return nil
+	}
+	mod, err := wasmrt.Generate(result, nil)
+	if err != nil {
+		return fmt.Errorf("the wasm backend: %v", err)
+	}
+	pkg.Wasm, err = wasmrt.Pack(mod)
+	return err
+}
 
 func cmdRunWasm(inputFile string) {
 	result, errs := compileSourceWith(inputFile)

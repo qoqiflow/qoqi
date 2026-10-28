@@ -38,10 +38,11 @@ var (
 
 	programs sync.Map // *vm.Chunk -> *ir.Program
 	modules  sync.Map // *ir.Program -> *wasmgen.Result
+	byChunk  sync.Map // *vm.Chunk -> *wasmgen.Result, nil for none
 
 	printsMu sync.Mutex
-	prints   map[string]*ir.Program // by the fingerprint of their chunk
-	counted  int                    // the programs fingerprinted
+	prints   map[string]*ir.Program     // by the fingerprint of their chunk
+	shipped  map[string]*wasmgen.Result // modules deploys came with, by the same
 )
 
 // Use has the runtime of flows run instances on the WebAssembly backend.
@@ -58,6 +59,18 @@ func Use() {
 			}
 		}
 		flowrt.NewMachine = func() flowrt.Machine { return &machine{} }
+		flowrt.Shipped = func(chunk *vm.Chunk, module []byte) {
+			mod, err := wasmrt.Unpack(module)
+			if err != nil {
+				return // made for another runtime: the version runs on the VM
+			}
+			printsMu.Lock()
+			defer printsMu.Unlock()
+			if shipped == nil {
+				shipped = map[string]*wasmgen.Result{}
+			}
+			shipped[vm.Fingerprint(chunk)] = mod
+		}
 		wasmrt.ModuleOf = func(chunk *vm.Chunk) *wasmgen.Result {
 			mod, _ := moduleOf(chunk)
 			return mod
@@ -75,20 +88,29 @@ func Use() {
 	})
 }
 
-// moduleOf is the module of a chunk, if this process compiled it.
+// moduleOf is the module of a chunk, if this process compiled it or a
+// deploy came with it; nil otherwise.
 func moduleOf(chunk *vm.Chunk) (*wasmgen.Result, error) {
-	prog := programOf(chunk)
-	if prog == nil {
-		return nil, nil
-	}
-	if mod, ok := modules.Load(prog); ok {
+	if mod, ok := byChunk.Load(chunk); ok {
 		return mod.(*wasmgen.Result), nil
 	}
-	mod, err := wasmrt.Generate(&compiler.Result{IR: prog}, nil)
-	if err != nil {
-		return nil, err
+	var mod *wasmgen.Result
+	if prog := programOf(chunk); prog != nil {
+		if m, ok := modules.Load(prog); ok {
+			mod = m.(*wasmgen.Result)
+		} else {
+			var err error
+			if mod, err = wasmrt.Generate(&compiler.Result{IR: prog}, nil); err != nil {
+				return nil, err
+			}
+			modules.Store(prog, mod)
+		}
+	} else {
+		printsMu.Lock()
+		mod = shipped[vm.Fingerprint(chunk)]
+		printsMu.Unlock()
 	}
-	modules.Store(prog, mod)
+	byChunk.Store(chunk, mod)
 	return mod, nil
 }
 

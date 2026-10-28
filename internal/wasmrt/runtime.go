@@ -4,10 +4,16 @@
 package wasmrt
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
+
+	"github.com/qoqiflow/qoqi/internal/wasmgen"
 )
 
 //go:embed runtime/runtime.wasm
@@ -133,4 +139,35 @@ func sleb(b []byte) (int64, int) {
 		}
 	}
 	return 0, len(b)
+}
+
+// RuntimeID names the runtime: a module is made for one, its statics laid
+// out after its data.
+func RuntimeID() string {
+	h := sha256.Sum256(runtimeWasm)
+	return hex.EncodeToString(h[:])
+}
+
+type packed struct {
+	Runtime string          `json:"runtime"`
+	Module  *wasmgen.Result `json:"module"`
+}
+
+// Pack writes a module, to be run elsewhere: a version deployed to a
+// daemon, compiled where it is written.
+func Pack(res *wasmgen.Result) ([]byte, error) {
+	return json.Marshal(packed{Runtime: RuntimeID(), Module: res})
+}
+
+// Unpack reads what Pack wrote; a module made for another runtime is
+// refused.
+func Unpack(data []byte) (*wasmgen.Result, error) {
+	var p packed
+	if err := json.Unmarshal(data, &p); err != nil {
+		return nil, fmt.Errorf("cannot read a module: %v", err)
+	}
+	if p.Runtime != RuntimeID() || p.Module == nil {
+		return nil, fmt.Errorf("the module was made for another runtime (%.12s, not %.12s)", p.Runtime, RuntimeID())
+	}
+	return p.Module, nil
 }

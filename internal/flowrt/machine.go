@@ -103,3 +103,8 @@ func (m *vmMachine) SetOnIdle(hook func(m Machine) error) {
 func (m *vmMachine) RunStep(call Step, key string, attempt int, done func(m Machine, result vm.Value, err error) error) {
 	m.VM.RunStep(call.(vmStep).StepCall, key, attempt, func(_ *vm.VM, v vm.Value, err error) error { return done(m, v, err) })
 }
+
+// Shipped, when set, is given the module a version deployed came with, its
+// program compiled where it was written for a machine other than the VM
+// (internal/flowwasm).
+var Shipped func(chunk *vm.Chunk, module []byte)

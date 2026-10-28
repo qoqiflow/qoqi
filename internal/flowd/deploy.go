@@ -34,6 +34,10 @@ type Package struct {
 	// Sources are the files it was compiled from, for the pages
 	Sources map[string]string `json:"sources,omitempty"`
 
+	// Wasm is the program compiled for the WebAssembly backend as well,
+	// when it was asked for (internal/wasmrt.Pack)
+	Wasm json.RawMessage `json:"wasm,omitempty"`
+
 	// Queues are the queues its project declares, as qoqi.json writes
 	// them: "env:BILLING_URL" is read from the daemon's environment
 	Queues map[string]project.QueueConfig `json:"queues,omitempty"`
@@ -81,6 +85,9 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	chunk, err := vm.DeserializeChunk(pkg.Bytecode)
 	if err != nil {
 		return nil, &Refused{Program: pkg.Name, Why: []string{"the bytecode cannot be read: " + err.Error()}}
+	}
+	if len(pkg.Wasm) > 0 && flowrt.Shipped != nil {
+		flowrt.Shipped(chunk, pkg.Wasm)
 	}
 	if pkg.Name == "" || len(pkg.Flows) == 0 {
 		return nil, &Refused{Program: pkg.Name, Why: []string{"a program deployed has a name and a flow"}}
