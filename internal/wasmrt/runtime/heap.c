@@ -34,9 +34,16 @@ typedef struct {
 
 static u32 align8(u32 n) { return (n + 7) & ~7u; }
 
+// grow_to makes the memory reach end. It grows by half of what it has at
+// least: the host copies the memory when it grows, so growing a little at
+// a time would copy it again and again.
 static void grow_to(u32 end) {
 	while (heap_end < end) {
 		u32 pages = (end - heap_end + 65535) / 65536;
+		u32 half = heap_end / 65536 / 2;
+		if (pages < half) {
+			pages = half;
+		}
 		if (pages < 16) {
 			pages = 16;
 		}

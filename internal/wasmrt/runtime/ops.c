@@ -728,3 +728,42 @@ EXPORT(rt_equal) Value rt_equal(Value a, Value b) {
 	}
 	return V_TRUE;
 }
+
+// ---- Fields, with the cache of the instruction (wasmgen: inline caches)
+//
+// A cache is two words in the statics: a shape, and the slot of the field
+// in objects of that shape. The generated code reads the slot itself when
+// the object has that shape; otherwise it calls here, which finds the
+// field and notes where it was.
+
+typedef struct {
+	Shape *shape;
+	u32 slot;
+} Cache;
+
+EXPORT(rt_get_field_ic) Value rt_get_field_ic(Value target, Value name, Cache *cache) {
+	Object *o = object_of(target);
+	if (!o) {
+		return object_error("GETFIELD", target);
+	}
+	i32 slot = shape_slot(o->shape, string_of(name));
+	if (slot < 0) {
+		return V_NULL;
+	}
+	cache->shape = o->shape;
+	cache->slot = (u32)slot;
+	return o->slots->items[slot];
+}
+
+EXPORT(rt_set_field_ic) Value rt_set_field_ic(Value target, Value name, Value v, Cache *cache) {
+	Value r = rt_set_field(target, name, v);
+	if (MODE == M_RUN) {
+		Object *o = object_of(target);
+		i32 slot = shape_slot(o->shape, string_of(name));
+		if (slot >= 0) {
+			cache->shape = o->shape;
+			cache->slot = (u32)slot;
+		}
+	}
+	return r;
+}

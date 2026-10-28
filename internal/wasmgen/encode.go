@@ -337,3 +337,10 @@ func (m *module) encode() []byte {
 
 	return out
 }
+
+// More opcodes, for the fast paths (emit.go).
+const (
+	opI32Load8U = 0x2D
+	opI64GeU    = 0x5A
+	opI32Shl    = 0x74
+)

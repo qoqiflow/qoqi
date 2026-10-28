@@ -2,6 +2,7 @@ package wasmrt
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -67,8 +69,28 @@ type Config struct {
 
 // compiled keeps what wazero compiled, for every machine of the process:
 // the runtime is compiled once, and a program thawed again and again is
-// not compiled each time.
-var compiled = wazero.NewCompilationCache()
+// not compiled each time. wazero drops compiled code once no module uses
+// it, so keeper, a runtime that is never closed, holds every module
+// compiled once (keep).
+var (
+	compiled   = wazero.NewCompilationCache()
+	keeper     wazero.Runtime
+	keeperOnce sync.Once
+	kept       sync.Map // sha256 of a module -> wazero.CompiledModule
+)
+
+func keep(ctx context.Context, wasm []byte) {
+	keeperOnce.Do(func() {
+		keeper = wazero.NewRuntimeWithConfig(context.Background(), wazero.NewRuntimeConfig().WithCompilationCache(compiled))
+	})
+	key := sha256.Sum256(wasm)
+	if _, ok := kept.Load(key); ok {
+		return
+	}
+	if mod, err := keeper.CompileModule(ctx, wasm); err == nil {
+		kept.Store(key, mod)
+	}
+}
 
 // Machine is a program instantiated, ready to run.
 type Machine struct {
@@ -76,6 +98,7 @@ type Machine struct {
 	rt      wazero.Runtime
 	runtime api.Module
 	program api.Module
+	host    api.Module
 	mem     api.Memory
 	res     *wasmgen.Result
 	cfg     Config
@@ -99,6 +122,8 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	}
 	m.natives.SetOutput(cfg.Out)
 
+	keep(ctx, runtimeWasm)
+	keep(ctx, res.Wasm)
 	m.rt = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCompilationCache(compiled))
 	if err := m.hostModule(); err != nil {
 		m.Close()
@@ -145,10 +170,16 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 }
 
 // Close lets go of everything the machine holds.
+//
+// The modules are closed one by one, not the wazero runtime: closing it
+// would take the compiled code out of the cache every machine shares.
 func (m *Machine) Close() {
-	if m.rt != nil {
-		m.rt.Close(m.ctx)
+	for _, mod := range []api.Module{m.program, m.runtime, m.host} {
+		if mod != nil {
+			mod.Close(m.ctx)
+		}
 	}
+	m.program, m.runtime, m.host = nil, nil, nil
 }
 
 func (m *Machine) rtFunc(name string) api.Function {
@@ -324,7 +355,8 @@ func (m *Machine) hostModule() error {
 			}
 		}), params, []api.ValueType{api.ValueTypeI64}).Export(h.Name)
 	}
-	_, err := b.Instantiate(m.ctx)
+	host, err := b.Instantiate(m.ctx)
+	m.host = host
 	return err
 }
 

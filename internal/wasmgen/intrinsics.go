@@ -45,17 +45,20 @@ var intrinsics = map[string]intrinsic{
 	"rt_format_need_fn":  {"", "l", cPure},
 	"rt_format_provide":  {"ll", "", cPure},
 
-	"rt_get_index":  {"ll", "l", cSuspend}, // a character is a new text
-	"rt_set_index":  {"lll", "l", cThrow},
-	"rt_len":        {"l", "l", cThrow},
-	"rt_push":       {"ll", "l", cSuspend},
-	"rt_push_fn":    {"ll", "l", cSuspend},
-	"rt_get_field":  {"ll", "l", cThrow},
-	"rt_set_field":  {"lll", "l", cSuspend},
-	"rt_init_field": {"lll", "", cPure},
-	"rt_get_method": {"ll", "l", cThrow},
-	"rt_is_type":    {"ll", "l", cPure},
-	"rt_slice":      {"lllll", "l", cSuspend},
+	"rt_get_index":    {"ll", "l", cSuspend}, // a character is a new text
+	"rt_set_index":    {"lll", "l", cThrow},
+	"rt_len":          {"l", "l", cThrow},
+	"rt_push":         {"ll", "l", cSuspend},
+	"rt_push_fn":      {"ll", "l", cSuspend},
+	"rt_get_field":    {"ll", "l", cThrow},
+	"rt_set_field":    {"lll", "l", cSuspend},
+	"rt_get_field_ic": {"lli", "l", cThrow},
+	"rt_set_field_ic": {"llli", "l", cSuspend},
+	"rt_init_field":   {"lll", "", cPure},
+	"rt_get_method":   {"ll", "l", cThrow},
+	"rt_is_type":      {"ll", "l", cPure},
+	"rt_is":           {"ll", "l", cPure},
+	"rt_slice":        {"lllll", "l", cSuspend},
 
 	"rt_new_object": {"ili", "l", cSuspend},
 	"rt_new_array":  {"i", "l", cSuspend},
@@ -123,4 +126,15 @@ func hostClass(name string) class {
 		return c
 	}
 	return cThrow
+}
+
+// The operations done in the generated code when they can be, and the
+// function of the runtime that does them otherwise.
+var fastOps = map[string]string{
+	"get_index": "rt_get_index",
+	"set_index": "rt_set_index",
+	"len":       "rt_len",
+	"push":      "rt_push",
+	"get_field": "rt_get_field_ic",
+	"set_field": "rt_set_field_ic",
 }
