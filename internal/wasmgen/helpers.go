@@ -13,6 +13,7 @@ const (
 	helperText    = "$text"    // v as toString and "${v}" write it
 	helperEq      = "$equal"   // a == b
 	helperProtect = "$protect" // std.result.protect: run f, keeping a failure
+	HelperCall0   = "$call0"   // f(): what a task runs, called by the host
 )
 
 func (g *gen) helpers() []*lfn {
@@ -21,6 +22,7 @@ func (g *gen) helpers() []*lfn {
 		g.formatHelper(helperText, 1),
 		g.equalHelper(),
 		g.protectHelper(),
+		g.call0Helper(),
 	}
 }
 
@@ -133,6 +135,18 @@ func (g *gen) protectHelper() *lfn {
 	b2.insts = []*inst{
 		{k: kRT, name: "rt_protect_failed"},
 		{k: kRet, args: []arg{v(valueFalse)}},
+	}
+	return f
+}
+
+// call0 calls a function value without arguments: where a task starts.
+func (g *gen) call0Helper() *lfn {
+	f := newHelper(HelperCall0, 1)
+	b := f.newBlock()
+	x := f.reg()
+	b.insts = []*inst{
+		{k: kDyn, dest: x, args: []arg{r(f.params[0])}},
+		{k: kRet, args: []arg{r(x)}},
 	}
 	return f
 }

@@ -105,12 +105,15 @@ var nativeIntrinsics = map[string]string{
 
 // Host functions whose class is not a native's: what they can do.
 var hostClasses = map[string]class{
-	"std.result.callers": cSuspend, // the program unwinds to see its calls
-	"print":              cThrow,
-	"print_line":         cThrow,
-	"panic":              cThrow,
-	"__cast":             cThrow,
-	"__is":               cThrow,
+	"std.result.callers":  cSuspend, // the program unwinds to see its calls
+	"std.task.yield":      cSuspend, // a task gives the turn by unwinding
+	"std.task.suspend":    cSuspend,
+	"std.task.suspendFor": cSuspend,
+	"print":               cThrow,
+	"print_line":          cThrow,
+	"panic":               cThrow,
+	"__cast":              cThrow,
+	"__is":                cThrow,
 }
 
 // A native copies its result into the heap with the collector held off,

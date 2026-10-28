@@ -91,7 +91,7 @@ Value signal_gc(void) {
 
 // A function the failure passes through: where it was.
 EXPORT(rt_trace) void rt_trace(u32 pos) {
-	if (REASON != R_THROW && REASON != R_TRACE) {
+	if (REASON != R_THROW && REASON != R_TRACE && REASON != R_YIELD) {
 		return;
 	}
 	if (current.ntrace < 64) {
@@ -206,5 +206,15 @@ EXPORT(rt_start_trace) Value rt_start_trace(void) {
 	current.frames = 0;
 	MODE = M_UNWIND;
 	REASON = R_TRACE;
+	return 0;
+}
+
+// A task gives the turn: the program unwinds, every function noting where
+// it is (for a deadlock, which says where the tasks wait).
+EXPORT(rt_yield) Value rt_yield(void) {
+	current.ntrace = 0;
+	current.frames = 0;
+	MODE = M_UNWIND;
+	REASON = R_YIELD;
 	return 0;
 }

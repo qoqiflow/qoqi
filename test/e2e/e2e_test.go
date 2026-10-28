@@ -174,11 +174,7 @@ func TestCases(t *testing.T) {
 
 // notOnWasmYet are the cases the WebAssembly backend cannot run yet (see
 // docs/internals/wasm.md).
-var notOnWasmYet = map[string]bool{
-	"tasks":          true,
-	"tasks_deadlock": true,
-	"tasks_failure":  true,
-}
+var notOnWasmYet = map[string]bool{}
 
 // TestCasesOnWasm runs the same cases on the WebAssembly backend: they
 // must say and do exactly what they do on the VM.

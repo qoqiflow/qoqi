@@ -39,6 +39,7 @@ const (
 	addrMode   = 16
 	addrReason = 20
 
+	modeUnwind    = 1
 	modeRewind    = 2
 	reasonThrow   = 1
 	reasonSuspend = 8
