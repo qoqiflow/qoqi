@@ -130,6 +130,10 @@ EXPORT(rt_inhibit) void rt_inhibit(u32 on) {
 
 EXPORT(rt_set_limit) void rt_set_limit(u64 bytes) { limit = bytes; }
 
+// The memory has the size it has: a machine took it up as another left it,
+// or as a frozen one had it.
+EXPORT(rt_memory_grown) void rt_memory_grown(void) { heap_end = __builtin_wasm_memory_size(0) * 65536; }
+
 // ---- Roots ----
 
 #define MAX_PINS 4096
@@ -361,6 +365,13 @@ static void drain(void) {
 
 // ---- Collect ----
 
+// free_run frees what the sweep found dead, zeros: a frozen program keeps
+// the memory that is not as it started, and freed memory is as it was.
+static void free_run(u32 at, u32 size) {
+	memset((void *)(at + sizeof(Free)), 0, size - sizeof(Free));
+	put_free(at, size);
+}
+
 EXPORT(rt_collect) void rt_collect(void) {
 	collections++;
 	msp = 0;
@@ -400,7 +411,7 @@ EXPORT(rt_collect) void rt_collect(void) {
 			h->flags &= ~F_MARK;
 			used += size;
 			if (runsize) {
-				put_free(run, runsize);
+				free_run(run, runsize);
 				runsize = 0;
 			}
 		} else {
@@ -413,9 +424,10 @@ EXPORT(rt_collect) void rt_collect(void) {
 	}
 	if (runsize) {
 		if (run + runsize == heap_top) {
+			memset((void *)run, 0, runsize);
 			heap_top = run; // the end is given back to the bump
 		} else {
-			put_free(run, runsize);
+			free_run(run, runsize);
 		}
 	}
 	next_gc = used * 2 > MIN_GC ? used * 2 : MIN_GC;

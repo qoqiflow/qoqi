@@ -1,6 +1,7 @@
 package wasmrt
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -126,9 +127,11 @@ type Machine struct {
 	exports map[string]api.Function
 
 	hostFns []func(args []uint64) uint64 // what each host import does, for this machine
-	exit    error                        // the program asked to end
-	failed  error                        // a host function failed for a reason of its own
-	callers []int                        // the places of the calls in progress, once unwound to see them
+	inst    *instance
+	broken  bool  // it trapped: its instance is not taken again
+	exit    error // the program asked to end
+	failed  error // a host function failed for a reason of its own
+	callers []int // the places of the calls in progress, once unwound to see them
 	sched   *scheduler
 
 	clock   func() int64
@@ -143,7 +146,7 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	if cfg.Out == nil {
 		cfg.Out = os.Stdout
 	}
-	m := &Machine{res: res, cfg: cfg, natives: cfg.Natives, exports: map[string]api.Function{},
+	m := &Machine{res: res, cfg: cfg, natives: cfg.Natives,
 		wakes: make(chan *task, 256), done: make(chan struct{})}
 	if m.natives == nil {
 		m.natives = vm.NewVM()
@@ -151,50 +154,110 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	m.natives.SetOutput(cfg.Out)
 	m.natives.SetBlocking(m.blocking)
 
-	c, err := compiledOf(ctx, res)
-	if err != nil {
-		return nil, err
-	}
-	n := instances.Add(1)
-	var rtMod, hostMod api.Module
-	m.ctx = experimental.WithImportResolver(context.WithValue(ctx, machineKey{}, m), func(name string) api.Module {
-		switch name {
-		case "rt":
-			return rtMod
-		case "host":
-			return hostMod
-		}
-		return nil
-	})
+	m.ctx = context.WithValue(ctx, machineKey{}, m)
 	m.hostFns = make([]func(args []uint64) uint64, len(res.Hosts))
 	for i, h := range res.Hosts {
 		m.hostFns[i] = m.hostFunction(h.Name)
 	}
-	if hostMod, err = shared.InstantiateModule(m.ctx, c.host, wazero.NewModuleConfig().WithName(fmt.Sprintf("host#%d", n))); err != nil {
-		return nil, fmt.Errorf("the host module: %w", err)
+	inst, fresh, err := takeInstance(ctx, m, res)
+	if err != nil {
+		return nil, err
 	}
-	m.host = hostMod
-	if rtMod, err = shared.InstantiateModule(m.ctx, rtCompiled, wazero.NewModuleConfig().WithName(fmt.Sprintf("rt#%d", n))); err != nil {
-		m.Close()
-		return nil, fmt.Errorf("the runtime: %w", err)
+	m.use(inst)
+	if !fresh {
+		// What the machine before left: the memory is as the program's
+		// starts, and the runtime is told how much there is
+		mem, _ := m.mem.Read(0, inst.dirty)
+		clear(mem)
+		inst.pool.restore(m.mem)
+		m.rtCall("rt_memory_grown")
 	}
-	m.runtime = rtMod
-	m.mem = rtMod.Memory()
+	m.rtCall("rt_set_limit", cfg.HeapLimit)
+	return m, nil
+}
 
+// instance is the three modules of a machine: kept once it is closed, for
+// the next machine of the same program (pool).
+type instance struct {
+	pool                   *pool
+	host, runtime, program api.Module
+	exports                map[string]api.Function // of the runtime
+	entries                map[string]api.Function // of the program
+	dirty                  uint32                  // the memory used, which the next machine clears
+}
+
+// pool keeps the instances of a program that no machine uses, and the
+// memory a new one starts with.
+type pool struct {
+	mu       sync.Mutex
+	idle     []*instance
+	pristine []byte   // the blocks of the memory that are not zeros, once initialized
+	blocks   []uint32 // which they are
+	top      uint32
+	offsets  []int32 // of each block in pristine, -1 for zeros
+}
+
+const poolSize = 8
+
+var pools sync.Map // *wasmgen.Result -> *pool
+
+func poolOf(res *wasmgen.Result) *pool {
+	if p, ok := pools.Load(res); ok {
+		return p.(*pool)
+	}
+	p, _ := pools.LoadOrStore(res, &pool{})
+	return p.(*pool)
+}
+
+// takeInstance is an instance the program had left, or a new one, made and
+// initialized; fresh says which.
+func takeInstance(ctx context.Context, m *Machine, res *wasmgen.Result) (*instance, bool, error) {
+	p := poolOf(res)
+	p.mu.Lock()
+	if n := len(p.idle); n > 0 {
+		inst := p.idle[n-1]
+		p.idle = p.idle[:n-1]
+		p.mu.Unlock()
+		return inst, false, nil
+	}
+	p.mu.Unlock()
+
+	c, err := compiledOf(ctx, res)
+	if err != nil {
+		return nil, false, err
+	}
+	n := instances.Add(1)
+	inst := &instance{pool: p, exports: map[string]api.Function{}, entries: map[string]api.Function{}}
+	link := experimental.WithImportResolver(m.ctx, func(name string) api.Module {
+		switch name {
+		case "rt":
+			return inst.runtime
+		case "host":
+			return inst.host
+		}
+		return nil
+	})
+	fail := func(what string, err error) (*instance, bool, error) {
+		inst.close(m.ctx)
+		return nil, false, fmt.Errorf("%s: %w", what, err)
+	}
+	if inst.host, err = shared.InstantiateModule(link, c.host, wazero.NewModuleConfig().WithName(fmt.Sprintf("host#%d", n))); err != nil {
+		return fail("the host module", err)
+	}
+	if inst.runtime, err = shared.InstantiateModule(link, rtCompiled, wazero.NewModuleConfig().WithName(fmt.Sprintf("rt#%d", n))); err != nil {
+		return fail("the runtime", err)
+	}
+	mem := inst.runtime.Memory()
 	// Room for the statics, which the program's data puts there
-	if need := (res.StaticsEnd + 65535) / 65536; m.mem.Size()/65536 < need {
-		if _, ok := m.mem.Grow(need - m.mem.Size()/65536); !ok {
-			m.Close()
-			return nil, errors.New("the memory cannot hold the program")
+	if need := (res.StaticsEnd + 65535) / 65536; mem.Size()/65536 < need {
+		if _, ok := mem.Grow(need - mem.Size()/65536); !ok {
+			return fail("the memory", errors.New("it cannot hold the program"))
 		}
 	}
-	prog, err := shared.InstantiateModule(m.ctx, c.program, wazero.NewModuleConfig().WithName(fmt.Sprintf("program#%d", n)))
-	if err != nil {
-		m.Close()
-		return nil, fmt.Errorf("the program: %w", err)
+	if inst.program, err = shared.InstantiateModule(link, c.program, wazero.NewModuleConfig().WithName(fmt.Sprintf("program#%d", n))); err != nil {
+		return fail("the program", err)
 	}
-	m.program = prog
-
+	m.use(inst)
 	m.rtCall("rt_inhibit", 1)
 	m.rtCall("rt_init", uint64(res.StaticsEnd))
 	m.rtCall("rt_init_funcs", uint64(len(res.Funcs)))
@@ -207,11 +270,68 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	}
 	m.rtCall("rt_init_once", uint64(res.Onces))
 	m.rtCall("rt_init_chars")
-	if cfg.HeapLimit > 0 {
-		m.rtCall("rt_set_limit", cfg.HeapLimit)
-	}
 	m.rtCall("rt_inhibit", 0)
-	return m, nil
+	inst.dirty = uint32(m.rtCall("rt_heap_top"))
+	p.keepPristine(m.mem, inst.dirty)
+	return inst, true, nil
+}
+
+// keepPristine keeps the memory of a program just initialized, once.
+func (p *pool) keepPristine(mem api.Memory, top uint32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.top != 0 {
+		return
+	}
+	data, _ := mem.Read(0, top)
+	for at := uint32(0); at < top; at += blockSize {
+		block := data[at:min(at+blockSize, top)]
+		if zeros(block) {
+			p.offsets = append(p.offsets, -1)
+		} else {
+			p.offsets = append(p.offsets, int32(len(p.pristine)))
+			p.blocks = append(p.blocks, at/blockSize)
+			p.pristine = append(p.pristine, block...)
+		}
+	}
+	p.top = top
+}
+
+// same says whether a block of memory is what it is as the program
+// starts.
+func (p *pool) same(at uint32, block []byte) bool {
+	i := int(at / blockSize)
+	if at >= p.top || i >= len(p.offsets) || p.offsets[i] < 0 {
+		return zeros(block)
+	}
+	start := int(p.offsets[i])
+	return bytes.Equal(block, p.pristine[start:start+len(block)])
+}
+
+// restore writes the memory a program starts with over zeros.
+func (p *pool) restore(mem api.Memory) {
+	data, _ := mem.Read(0, p.top)
+	from := p.pristine
+	for _, b := range p.blocks {
+		at := b * blockSize
+		from = from[copy(data[at:min(at+blockSize, p.top)], from):]
+	}
+}
+
+// use has the machine run on an instance.
+func (m *Machine) use(inst *instance) {
+	m.inst = inst
+	m.host, m.runtime, m.program = inst.host, inst.runtime, inst.program
+	m.mem = inst.runtime.Memory()
+	m.exports = inst.exports
+}
+
+func (inst *instance) close(ctx context.Context) {
+	for _, mod := range []api.Module{inst.program, inst.runtime, inst.host} {
+		if mod != nil {
+			mod.Close(ctx)
+		}
+	}
 }
 
 // Close lets go of everything the machine holds.
@@ -232,9 +352,22 @@ func (m *Machine) Close() {
 		m.natives.SetBlocking(nil)
 		m.natives.SetOnDraw(nil)
 	}
-	for _, mod := range []api.Module{m.program, m.runtime, m.host} {
-		if mod != nil {
-			mod.Close(m.ctx)
+	if inst := m.inst; inst != nil {
+		m.inst = nil
+		p := inst.pool
+		kept := false
+		if !m.broken {
+			// Taken by the next machine of the program
+			inst.dirty = max(inst.dirty, uint32(m.rtCall("rt_heap_top")))
+			p.mu.Lock()
+			if len(p.idle) < poolSize {
+				p.idle = append(p.idle, inst)
+				kept = true
+			}
+			p.mu.Unlock()
+		}
+		if !kept {
+			inst.close(m.ctx)
 		}
 	}
 	m.program, m.runtime, m.host = nil, nil, nil
@@ -275,7 +408,7 @@ func (m *Machine) setU32(at, v uint32) { m.mem.WriteUint32Le(at, v) }
 // the end; it gives what the function returned. A failure of the program
 // is a *vm.RuntimeError, as the VM's.
 func (m *Machine) Run(entry string, args ...uint64) (vm.Value, error) {
-	if m.program.ExportedFunction(entry) == nil {
+	if m.entry(entry) == nil {
 		return vm.NewNull(), fmt.Errorf("the program has no function %s", entry)
 	}
 	return m.schedule(entry, args)
@@ -284,6 +417,7 @@ func (m *Machine) Run(entry string, args ...uint64) (vm.Value, error) {
 const nullBits = 0x7FF4000000000000
 
 func (m *Machine) trap(err error) error {
+	m.broken = true
 	msg := err.Error()
 	if strings.Contains(msg, "stack overflow") || strings.Contains(msg, "call stack exhausted") {
 		return &vm.RuntimeError{Kind: vm.KindDepth, Message: "stack overflow: calls nested too deep"}
@@ -594,3 +728,13 @@ func (m *Machine) stringAt(v uint64) string {
 var errNoBridge = errors.New("this value cannot be handed to the standard library yet")
 
 func le32(b []byte) uint32 { return binary.LittleEndian.Uint32(b) }
+
+// entry is a function of the program, to start a task at.
+func (m *Machine) entry(name string) api.Function {
+	if f, ok := m.inst.entries[name]; ok {
+		return f
+	}
+	f := m.program.ExportedFunction(name)
+	m.inst.entries[name] = f
+	return f
+}
