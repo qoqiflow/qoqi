@@ -52,6 +52,8 @@ type task struct {
 	ctx      *stepCtx // the step it runs, or one of its tasks
 	answer   vm.Value // what $step_answer gives
 	skip     bool     // taken up at a stage: the call that passes it is not the hook's
+	waiting  string   // the native it waits in, while it does: "suspendFor", "step"
+	real     bool     // it waits for the time of the world, not the program's clock
 }
 
 type scheduler struct {
@@ -111,6 +113,19 @@ func (m *Machine) loop() (vm.Value, error) {
 			}
 			return vm.NewNull(), m.deadlock(s)
 		}
+		if t.step != nil && t.step.call.elsewhere != nil {
+			s.running = t
+			v, err := m.runElsewhere(t)
+			fatal := t.step.done(v, err)
+			m.ended(s, t, nil)
+			if fatal != nil {
+				return vm.NewNull(), fatal
+			}
+			if s.mainDone && s.others == 0 {
+				return m.finish(s, s.result)
+			}
+			continue
+		}
 		end, value, err := m.slice(s, t)
 		if t.step != nil && end != sliceParked {
 			// A step run for the runtime of flows: what came of it is the
@@ -167,19 +182,17 @@ func (m *Machine) loop() (vm.Value, error) {
 func (m *Machine) next(s *scheduler) (*task, error) {
 	for {
 		m.drainWakes(s, false)
+		m.wakeDue(s)
 		if len(s.ready) > 0 {
 			t := s.ready[0]
 			s.ready = s.ready[1:]
 			return t, nil
 		}
-		if s.world > 0 && (m.cfg.OnIdle != nil || len(s.outside) == 0) {
-			// A native waits for the world: nothing else to do meanwhile
-			m.drainWakes(s, true)
-			continue
-		}
 		if m.cfg.OnIdle != nil {
-			m.wakeDue(s)
-			if len(s.ready) > 0 {
+			// The program is not idle while a native waits for the world,
+			// or a step for the time to pass: the VM's steps sleep for real
+			if real := m.earliest(s, true); s.world > 0 || real >= 0 {
+				m.waitFor(s, real)
 				continue
 			}
 			if s.mainDone && s.others == 0 {
@@ -189,47 +202,84 @@ func (m *Machine) next(s *scheduler) (*task, error) {
 				return nil, err
 			}
 			m.wakeDue(s) // the hook may have waited for the clock
-			if len(s.ready) > 0 {
+			if len(s.ready) > 0 || s.world > 0 || m.earliest(s, true) >= 0 {
 				continue
 			}
 			return nil, nil
 		}
-		if len(s.outside) == 0 {
+		next := m.earliest(s, false)
+		if s.world == 0 && next < 0 {
 			return nil, nil
 		}
-		sort.SliceStable(s.outside, func(i, j int) bool { return s.outside[i].until < s.outside[j].until })
-		t := s.outside[0]
-		if wait := t.until - m.now(); wait > 0 {
-			if s.world > 0 {
-				// The world may come first
-				select {
-				case w := <-m.wakes:
-					m.woken(s, w)
-					continue
-				case <-time.After(time.Duration(wait) * time.Millisecond):
-				}
-			} else {
-				time.Sleep(time.Duration(wait) * time.Millisecond)
-			}
-		}
-		s.outside = s.outside[1:]
-		t.status = taskReady
-		t.resumed, t.resumeVal = true, falseBits
-		s.ready = append(s.ready, t)
+		m.waitFor(s, next)
 	}
+}
+
+// earliest is the moment, in milliseconds since 1970, the first task that
+// waits for the clock waits until: of those of steps, which wait for real,
+// or of any. -1 when none waits.
+func (m *Machine) earliest(s *scheduler, real bool) int64 {
+	next := int64(-1)
+	for _, t := range s.outside {
+		if (!real || t.real) && t.hook == nil && (next < 0 || t.until < next) {
+			next = t.until
+		}
+	}
+	return next
+}
+
+// waitFor waits until a moment, or for the world, whichever comes first.
+func (m *Machine) waitFor(s *scheduler, until int64) {
+	if until < 0 {
+		m.drainWakes(s, true)
+		return
+	}
+	wait := until - time.Now().UnixMilli()
+	if m.clock != nil && !m.anyReal(s) {
+		wait = until - m.now()
+	}
+	if wait <= 0 {
+		return
+	}
+	if s.world == 0 {
+		time.Sleep(time.Duration(wait) * time.Millisecond)
+		return
+	}
+	select {
+	case w := <-m.wakes:
+		m.woken(s, w)
+	case <-time.After(time.Duration(wait) * time.Millisecond):
+	}
+}
+
+func (m *Machine) anyReal(s *scheduler) bool {
+	for _, t := range s.outside {
+		if t.real {
+			return true
+		}
+	}
+	return false
 }
 
 // wakeDue makes ready the tasks the clock has come for, earliest first.
 func (m *Machine) wakeDue(s *scheduler) {
-	now := m.now()
+	now, real := m.now(), time.Now().UnixMilli()
 	sort.SliceStable(s.outside, func(i, j int) bool { return s.outside[i].until < s.outside[j].until })
-	for len(s.outside) > 0 && s.outside[0].until <= now {
-		t := s.outside[0]
-		s.outside = s.outside[1:]
+	left := s.outside[:0]
+	for _, t := range s.outside {
+		due := t.until <= now
+		if t.real {
+			due = t.until <= real
+		}
+		if !due {
+			left = append(left, t)
+			continue
+		}
 		t.status = taskReady
 		t.resumed, t.resumeVal = true, falseBits
 		s.ready = append(s.ready, t)
 	}
+	s.outside = left
 }
 
 // NextWake is, from the OnIdle hook, the earliest moment a task waits for
@@ -259,6 +309,7 @@ func (m *Machine) slice(s *scheduler, t *task) (sliceEnd, uint64, error) {
 	}
 	s.running = t
 	t.status = taskRunning
+	t.waiting = ""
 	for {
 		results, err := fn.Call(m.ctx, params...)
 		if err != nil {
@@ -288,7 +339,11 @@ func (m *Machine) slice(s *scheduler, t *task) (sliceEnd, uint64, error) {
 		case reasonThrow:
 			return sliceFailed, 0, m.failure()
 		case reasonExit:
+			// Unwound to its end: a step's task, whose end is the
+			// runtime's, leaves the others to go on
 			m.rtCall("rt_frames_reset")
+			m.setU32(addrMode, modeRun)
+			m.setU32(addrReason, 0)
 			if m.exit != nil {
 				return sliceLeft, 0, m.exit
 			}
@@ -406,7 +461,8 @@ func unboxInt(v uint64) int64 {
 }
 
 // park gives the turn: the task unwinds, and is rewound when it may go on.
-func (m *Machine) park() uint64 {
+func (m *Machine) park(waiting string) uint64 {
+	m.sched.running.waiting = waiting
 	m.rtCall("rt_yield")
 	return 0
 }
@@ -456,7 +512,7 @@ func (m *Machine) taskNative(name string) func(args []uint64) uint64 {
 			t.status = taskReady
 			s.ready = append(s.ready, t)
 			t.resumed, t.resumeVal = true, nullBits
-			return m.park()
+			return m.park("")
 		}
 	case "std.task.suspend":
 		return func(args []uint64) uint64 {
@@ -466,7 +522,7 @@ func (m *Machine) taskNative(name string) func(args []uint64) uint64 {
 				return t.resumeVal
 			}
 			t.status = taskWaiting
-			return m.park()
+			return m.park("suspend")
 		}
 	case "std.task.suspendFor":
 		return func(args []uint64) uint64 {
@@ -483,12 +539,16 @@ func (m *Machine) taskNative(name string) func(args []uint64) uint64 {
 				t.status = taskReady
 				s.ready = append(s.ready, t)
 				t.resumed, t.resumeVal = true, falseBits
-				return m.park()
+				return m.park("suspendFor")
 			}
 			t.status = taskOutside
-			t.until = m.now() + ms
+			t.until, t.real = m.now()+ms, t.ctx != nil
+			if t.real {
+				// A step's time is the world's (vm.blocking)
+				t.until = time.Now().UnixMilli() + ms
+			}
 			s.outside = append(s.outside, t)
-			return m.park()
+			return m.park("suspendFor")
 		}
 	case "std.task.resume":
 		return func(args []uint64) uint64 {

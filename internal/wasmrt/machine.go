@@ -191,6 +191,11 @@ func (m *Machine) Close() {
 		}
 	}
 	m.stopHooks()
+	if m.natives != nil {
+		// What the natives' VM holds of the machine: the VM may outlive it
+		m.natives.SetBlocking(nil)
+		m.natives.SetOnDraw(nil)
+	}
 	for _, mod := range []api.Module{m.program, m.runtime, m.host} {
 		if mod != nil {
 			mod.Close(m.ctx)
