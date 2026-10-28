@@ -10,16 +10,17 @@ qoqi deploy --wasm examples/flows # each program's module sent with its bytecode
 
 | Package | |
 |--|--|
-| `internal/wasmgen` | IR → wasm: the lowering, the classes of functions, the state machines |
+| `internal/wasmgen` | IR → wasm: the lowering, the classes of functions, the control flow |
 | `internal/wasmrt/runtime` | The runtime in the module: heap, collector, texts, arrays, objects, failures. C, built to `runtime.wasm`, which is committed |
 | `internal/wasmrt` | The host: instantiates both modules, runs the collector, the natives, the tasks, makes failures what the VM's are |
+| `internal/natives` | The natives of the standard library, on values of Go, without a VM |
 | `internal/flowwasm` | The runtime of flows (`flowrt.Machine`) on wasm machines |
 
 ## Status
 
 Every case of `test/e2e/cases` passes (`TestCasesOnWasm`), as do every example project, and the tests of `flowrt`, `flowd` and `flowtest` with `QOQI_BACKEND=wasm`, with the same results as on the VM. A program can be frozen while it waits and thawed in a new machine; a daemon on wasm, killed, takes its instances up where they were.
 
-Most natives of the standard library run on a VM of their own, their arguments copied there and their results copied back. Those that change what they are given (`std.arrays`, the index of `std.dict`) and the common ones of `std.strings` are in the runtime, the latter leaving to the host what Go's unicode package decides; `is` and `as` too. Those that wait for the world (`std.http`, `std.sql`, `std.io`, `std.os.execute`) let the other tasks go on, as on the VM.
+The natives of the standard library are `internal/natives`: Go functions of values of Go, the program's copied out of its memory and their results copied back, with what they keep (the servers they opened, the databases, the signals listened for, the last refusal) in a `natives.Context` of the program, which the machine makes. They need no VM: `TestTheNativesAsTheVM` calls every one that is a function of its arguments with values of every kind in every place, and finds the VM's results and failures. Those that change what they are given (`std.arrays`, the index of `std.dict`) and the common ones of `std.strings` are in the runtime, the latter leaving to Go what its unicode package decides; `is` and `as` too. Those that wait for the world (`std.http`, `std.sql`, `std.io`, `std.os.execute`) let the other tasks go on, as on the VM, and a signal waited for does not keep a program alive.
 
 ### Speed
 
@@ -27,18 +28,24 @@ Most natives of the standard library run on a VM of their own, their arguments c
 
 | Program | VM | wasm | |
 |--|--|--|--|
-| calls | 36 ms | 10 ms | 3.7× faster |
-| numbers | 93 ms | 72 ms | 1.3× faster |
-| shapes | 17 ms | 16 ms | the same |
-| calculator | 45 ms | 47 ms | about the same |
-| pipeline | 39 ms | 42 ms | about the same |
-| bodies | 51 ms | 54 ms | 1.05× slower |
-| words | 35 ms | 39 ms | 1.1× slower |
-| sieve | 24 ms | 29 ms | 1.2× slower |
+| calls | 36 ms | 7 ms | 5× faster |
+| shapes | 16 ms | 8.6 ms | 1.9× faster |
+| numbers | 91 ms | 49 ms | 1.8× faster |
+| calculator | 38 ms | 21 ms | 1.8× faster |
+| pipeline | 35 ms | 21 ms | 1.7× faster |
+| bodies | 50 ms | 31 ms | 1.6× faster |
+| sieve | 22 ms | 15 ms | 1.5× faster |
+| words | 30 ms | 25 ms | 1.2× faster |
 
-An instance of a flow is a machine thawed, run to its next wait and frozen: 2.8 ms on wasm, 0.7 ms on the VM (`TestAnAdvanceThatNeverSettles` of flowtest, 2000 times).
+A text built a part at a time is joined as a rope, as on the VM: 200000 appends take 40 ms. An instance of a flow is a machine thawed, run to its next wait and frozen: 2000 of them take 1.5 s on wasm as on the VM (`TestAnAdvanceThatNeverSettles` of flowtest). `qoqi run --wasm` of a program compiled before starts in 7 ms (5 on the VM).
 
-What makes it so: arithmetic on what the checker knows are numbers is written in wasm; arrays and fields are read and written in the code, a field through an inline cache (a shape and a slot, in the statics); a method of a trait is found in a table of its type's methods, by a number its name gets; `is Name` compares the name of the shape's type with the text the compiler made, which it makes once; the runtime is compiled as one unit, so its small functions are inlined; every machine of the process shares one wazero runtime, where each module is compiled once (the host functions find their machine in the context of the call), and instantiates its modules under names of its own. What would make it faster: structured control flow in place of the dispatch loop (sieve is that), objects made with their final shape, texts joined without copying.
+What makes it so:
+
+- **The code**: a function is wasm's own loops, blocks and ifs (see [control flow](#control-flow)); arithmetic on what the checker knows are numbers is written in wasm, so is a comparison of two texts that are the same object, of other lengths or of one byte; arrays and fields are read and written in the code, a field through an inline cache (a shape and a slot, in the statics); a struct made where one was made before is made with the shape the first had once its fields were set, which the site keeps, each field written in its slot; a chain of `+` of texts is one join; a method of a trait is found in a table of its type's methods, by a number its name gets; `is Name` compares the name of the shape's type with the text the compiler made.
+- **The runtime** is compiled as one unit, so its small functions are inlined; a text of 1 KB or more joined of two is the two (a rope) until its bytes are asked for.
+- **The machines**: every machine of the process shares one wazero runtime, where each module is compiled once, and kept in the user's cache for the next process; the host functions find their machine in the context of the call. A machine closed leaves its instance to the next of the same program, which clears what the last one used and writes over it the memory the program starts with.
+
+`QOQI_WASM_CALLS=1` counts the calls of every function inside the modules, which a profile of Go does not see, and prints the commonest when a machine closes.
 
 ## Two modules, one memory
 
@@ -60,7 +67,7 @@ A failure, a collection, a wait, a task giving the turn: each is the runtime or 
 - **a failure** (`R_THROW`): a function with a handler there (a `defer`, or `attempt`) goes on at it; the others tell the runtime where they were (`rt_trace`, which makes the stack of the failure) and return;
 - **anything else** (`R_GC`, `R_WAIT`, ...): the function writes its registers and where it was into a frame, on a stack in memory, and returns. The host does what was asked, then calls the entry again with `MODE` set to rewinding: every function takes its frame back and makes the call it was in again; the last frame taken back sets `MODE` to running, and that call happens for real.
 
-So a function is a state machine: its blocks, and one more case after every call that can suspend it, are the cases of a loop a `br_table` dispatches. What it pays depends on what it can do, worked out over the call graph:
+So a function can be taken up in its middle. What it pays depends on what it can do, worked out over the call graph:
 
 | Class | Can | Pays |
 |--|--|--|
@@ -69,6 +76,10 @@ So a function is a state machine: its blocks, and one more case after every call
 | suspend | also be collected around, wait, give the turn | that, and frames, written only while unwinding |
 
 The IR knows what type the checker gave some registers (`ir.Function.Types`), so `a + b` on two Ints is written in wasm, the overflow included, with no call; a function of numbers is pure or throw.
+
+### Control flow
+
+A function is cut into cases: its blocks, and in a function that can be suspended, one more at every call that can suspend it, which rewinding makes again. Some cases are entries: the first, those a rewind comes back to, the handlers a failure goes to. The function is a loop around one block per entry, a `br_table` on the state (the entry's number) going to it; each entry starts a region, the cases it reaches without another entry, whose control flow is wasm's own, as Ramsey's "Beyond Relooper" (ICFP 2022) writes it from the dominator tree: a case a branch goes back to is a `loop`, one more than one branch comes to is written after a `block` that the case dominating it opens, one reached from one place is written there (`structure.go`). Only a branch to another entry goes back to the dispatch; one to the entry written next falls into it.
 
 ### The collector
 
@@ -88,7 +99,7 @@ A task gives the turn by unwinding with `R_YIELD`: the host puts its frames asid
 
 A host function runs on the goroutine of the program: while it does, no task goes on. One that has to wait — a native for the world (a request, a row), a hook of the runtime of flows for a step to come back — runs on a goroutine of its own instead (`hooks.go`), and talks with the host function that started it. When it parks, the host function unwinds its task as `std.task` does, and the others go on; once the task may go on, it is rewound, the host function is called again and lets the goroutine go on. When it ends, the host function returns what it gave. The goroutine touches the machine only while the host function waits for it.
 
-The natives that wait are compiled as functions that can suspend (`wasmrt.Waits`); the VM they run on hands what it waits for to the host (`vm.SetBlocking`).
+The natives that wait are compiled as functions that can suspend (`wasmrt.Waits`); they hand what they wait for to the machine (`natives.Context.Blocking`, `Background` for a signal, which does not keep the program alive).
 
 ### Flows
 
@@ -98,11 +109,11 @@ A call of a step asks the host first (`$step_ask`): the `OnStep` hook may answer
 
 ### Freezing
 
-When no task can go on, every task is unwound: its registers and where it is are frames in memory, and the runtime keeps everything else in memory too. So a frozen program (`Machine.Freeze`, from the `OnIdle` hook) is the memory of the module up to the end of the heap — the blocks of it that are not zeros, deflated — and what the scheduler knows of the tasks (`qoqi.wasm/1`). A task that waits in a hook is kept at the call, which it makes again once taken up; the tasks of steps under way are not kept. `vm.Where` reads where its tasks are, as it does for the VM's. `Thaw` makes a new machine of it on the same module (`ModuleID`: the runtime and the program), and `Resume` goes on: each task, rewound when its turn comes, finds the function it waited in returning. A program frozen by the VM (`qoqi.vm/2`) cannot be taken up here.
+When no task can go on, every task is unwound: its registers and where it is are frames in memory, and the runtime keeps everything else in memory too. So a frozen program (`Machine.Freeze`, from the `OnIdle` hook) is the memory of the module up to the end of the heap — collected first, the collector zeroing what it frees, then the blocks of 1 KB that differ from the memory the program starts with, deflated when they are many — and what the scheduler knows of the tasks (`qoqi.wasm/1`). A task that waits in a hook is kept at the call, which it makes again once taken up; the tasks of steps under way are not kept. `vm.Where` reads where its tasks are, as it does for the VM's. `Thaw` makes a new machine of it on the same module (`ModuleID`: the runtime and the program), and `Resume` goes on: each task, rewound when its turn comes, finds the function it waited in returning. A program frozen by the VM (`qoqi.vm/2`) cannot be taken up here.
 
 ## What is left
 
-- **The natives in the runtime or the host directly**, without a VM to run on; then `internal/vm` goes. The runtime of flows is handed values of a VM too (`flowrt.Machine`), which would become data.
-- **Speed**: structured control flow in place of the dispatch loop (sieve is that), objects made with their final shape, texts joined without copying; a thaw without growing the memory twice.
+- **The VM's natives** are its own still (`internal/vm/native_*.go`): it is the reference the natives of `internal/natives` are compared with until it goes.
+- **The runtime of flows is handed values of a VM** (`flowrt.Machine`, `vm.Value`): the machine keeps copies on a VM that runs nothing. They would become values of `internal/natives`, or data, and then `internal/vm` goes.
 - **A version deployed without its module**, read back from a store by an older daemon, runs on the VM: an instance wasm froze in it cannot be taken up there.
 - **A step run in the newest version** runs while the other tasks wait.
