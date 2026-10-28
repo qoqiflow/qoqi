@@ -70,6 +70,8 @@ func (g *gen) plan(f *lfn, in *inst) plan {
 			return plan{how: "bool", invert: invert, class: cPure} // the same bits
 		case same && a == "Float":
 			return plan{how: "float", invert: invert, class: cPure}
+		case same && a == "String":
+			return plan{how: "eqstr", invert: invert, class: cPure}
 		case a != "" || b != "":
 			// A scalar on one side: no method to call
 			return plan{rt: "rt_equal", op: -1, invert: invert, class: cPure}
@@ -602,6 +604,10 @@ func (e *emitter) binary(in *inst) {
 	}
 
 	switch p.how {
+	case "eqstr":
+		e.equalTexts(a, b, p.invert)
+		e.put(in.dest)
+		return
 	case "bool": // the same bits
 		e.get(a)
 		e.get(b)
@@ -1046,4 +1052,58 @@ func (e *emitter) noteStage(st *stageMeta) {
 	}
 	sort.Ints(info.CellLocals)
 	e.g.stages[e.f.name][st.name] = info
+}
+
+// equalTexts compares two texts: the same object, or of other lengths,
+// or of one byte, is known here; the rest is the runtime's.
+func (e *emitter) equalTexts(a, b arg, invert bool) {
+	const i32Result = 0x7F
+	e.get(a)
+	e.cur.set(e.s1)
+	e.get(b)
+	e.cur.set(e.s2)
+	e.cur.get(e.s1)
+	e.cur.get(e.s2)
+	e.cur.byte(opI64Eq)
+	e.cur.byte(opIf)
+	e.cur.byte(i32Result)
+	e.cur.i32c(1)
+	e.cur.byte(opElse)
+	length := func(l uint32) {
+		e.cur.get(l)
+		e.cur.byte(opI32WrapI64)
+		e.loadAt(8)
+	}
+	length(e.s1)
+	length(e.s2)
+	e.cur.byte(opI32Ne)
+	e.cur.byte(opIf)
+	e.cur.byte(i32Result)
+	e.cur.i32c(0)
+	e.cur.byte(opElse)
+	length(e.s1)
+	e.cur.i32c(1)
+	e.cur.byte(opI32Eq)
+	e.cur.byte(opIf)
+	e.cur.byte(i32Result)
+	for _, l := range []uint32{e.s1, e.s2} {
+		e.cur.get(l)
+		e.cur.byte(opI32WrapI64)
+		e.cur.byte(opI32Load8U)
+		e.cur.memarg(0, 16)
+	}
+	e.cur.byte(opI32Eq)
+	e.cur.byte(opElse)
+	e.cur.get(e.s1)
+	e.cur.get(e.s2)
+	e.cur.call(e.g.index["rt_equal"])
+	e.cur.i64c(valueTrue)
+	e.cur.byte(opI64Eq)
+	e.cur.end()
+	e.cur.end()
+	e.cur.end()
+	if invert {
+		e.cur.byte(opI32Eqz)
+	}
+	e.boolOf()
 }

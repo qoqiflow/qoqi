@@ -212,8 +212,9 @@ static void format_value(Formatter *f, Value v, u32 depth) {
 	}
 	Hdr *h = ptr_of(v);
 	switch (h->type) {
-	case T_STRING: {
-		String *s = (String *)h;
+	case T_STRING:
+	case T_ROPE: {
+		String *s = string_of(v);
 		text_put(&f->t, s->data, s->len);
 		return;
 	}
@@ -362,6 +363,51 @@ EXPORT(rt_format) Value rt_format(Value v, u32 as_text) {
 }
 
 // Joining two texts: ADD when it is not on numbers.
+// rt_cat joins n texts at once, n of the six: a chain of +, which the
+// checker knows are texts.
+EXPORT(rt_cat) Value rt_cat(u32 n, Value a, Value b, Value c, Value d, Value e, Value f) {
+	Value vs[6] = {a, b, c, d, e, f};
+	u32 sum = 0;
+	for (u32 i = 0; i < n; i++) {
+		sum += ((String *)ptr_of(vs[i]))->len;
+	}
+	if (sum >= ROPE_MIN) {
+		// Long: what is joined to a long text is joined first, and the
+		// two make a rope; the long text is not copied
+		Value rest = vs[1];
+		for (u32 i = 2; i < n; i++) {
+			rest = join_texts(rest, vs[i]);
+			if (rest == 0) {
+				return 0;
+			}
+		}
+		return join_texts(vs[0], rest);
+	}
+	String *ss[6];
+	u32 total = 0;
+	i32 runes = 0;
+	for (u32 i = 0; i < n; i++) {
+		ss[i] = string_of(vs[i]);
+		total += ss[i]->len;
+		if (runes >= 0 && ss[i]->runes >= 0) {
+			runes += ss[i]->runes;
+		} else {
+			runes = -1;
+		}
+	}
+	if (!gc_room(sizeof(String) + total)) {
+		return signal_gc();
+	}
+	String *s = new_string(NULLPTR, total);
+	u32 at = 0;
+	for (u32 i = 0; i < n; i++) {
+		memcpy(s->data + at, ss[i]->data, ss[i]->len);
+		at += ss[i]->len;
+	}
+	s->runes = runes;
+	return mk_ptr(s);
+}
+
 Value concat(String *a, String *b) {
 	if (!gc_room(sizeof(String) + a->len + b->len)) {
 		return signal_gc();

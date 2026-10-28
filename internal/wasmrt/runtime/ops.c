@@ -88,14 +88,13 @@ EXPORT(rt_add) Value rt_add(Value a, Value b) {
 	if (numbers(a, b, &x, &y)) {
 		return mk_float(x + y);
 	}
-	String *sa = string_of(a), *sb = string_of(b);
-	if (!sa) {
+	if (!is_text(a)) {
 		return arith_error("ADD", "+", a, b);
 	}
-	if (!sb) {
+	if (!is_text(b)) {
 		return failf(K_OTHER, "ADD cannot concatenate String and %T", b);
 	}
-	return concat(sa, sb);
+	return join_texts(a, b);
 }
 
 EXPORT(rt_sub) Value rt_sub(Value a, Value b) {
@@ -353,8 +352,8 @@ EXPORT(rt_len) Value rt_len(Value target) {
 		if (h->type == T_ARRAY) {
 			return mk_int(((Array *)h)->len);
 		}
-		if (h->type == T_STRING) {
-			return mk_int(string_runes((String *)h));
+		if (h->type == T_STRING || h->type == T_ROPE) {
+			return mk_int(string_runes(string_of(target)));
 		}
 	}
 	return array_error("ARRLEN", target);

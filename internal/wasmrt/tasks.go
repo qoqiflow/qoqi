@@ -612,7 +612,7 @@ func (m *Machine) typeName(v uint64) string {
 		return "Float"
 	}
 	switch m.byteAt(uint32(v & payloadMask)) {
-	case tString:
+	case tString, tRope:
 		return "String"
 	case tArray:
 		return "array"

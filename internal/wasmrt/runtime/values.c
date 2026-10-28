@@ -47,10 +47,95 @@ void *memset(void *dst, int c, unsigned long n) {
 
 static Hdr *hdr_of(Value v) { return is_heap(v) ? (Hdr *)ptr_of(v) : NULLPTR; }
 
+static String *flatten(Rope *r);
+
 String *string_of(Value v) {
 	Hdr *h = hdr_of(v);
-	return h && h->type == T_STRING ? (String *)h : NULLPTR;
+	if (!h) {
+		return NULLPTR;
+	}
+	if (h->type == T_STRING) {
+		return (String *)h;
+	}
+	return h->type == T_ROPE ? flatten((Rope *)h) : NULLPTR;
 }
+
+int is_text(Value v) {
+	Hdr *h = hdr_of(v);
+	return h && (h->type == T_STRING || h->type == T_ROPE);
+}
+
+// ---- Ropes ----
+
+// The stack flatten walks a rope with: what is left to write, last first.
+static u32 rope_stack_small[1024];
+static u32 *rope_stack = rope_stack_small;
+static u32 rope_cap = 1024;
+
+static void rope_push(u32 *sp, u32 h) {
+	if (*sp == rope_cap) {
+		// Deeper than ever: a buffer of the heap, freed by the next sweep
+		Buf *b = gc_alloc(T_BUF, 8 + 8 * rope_cap);
+		memcpy(b->items, rope_stack, 4 * rope_cap);
+		rope_stack = (u32 *)b->items;
+		rope_cap *= 2;
+	}
+	rope_stack[(*sp)++] = h;
+}
+
+// flatten writes a rope out, from its end: a text built a part at a time
+// is a rope whose left is a rope, which the walk goes down without the
+// stack growing. It allocates without asking for room: the collector does
+// not run here, the next allocation that asks has it run.
+static String *flatten(Rope *r) {
+	if (r->flat) {
+		return r->flat;
+	}
+	String *s = new_string(NULLPTR, r->len);
+	s->runes = r->runes;
+	u32 end = r->len, sp = 0;
+	rope_push(&sp, (u32)r);
+	while (sp) {
+		Hdr *h = (Hdr *)rope_stack[--sp];
+		if (h->type == T_ROPE && !((Rope *)h)->flat) {
+			rope_push(&sp, (u32)((Rope *)h)->left);
+			rope_push(&sp, (u32)((Rope *)h)->right);
+			continue;
+		}
+		String *part = h->type == T_ROPE ? ((Rope *)h)->flat : (String *)h;
+		end -= part->len;
+		memcpy(s->data + end, part->data, part->len);
+	}
+	if (rope_stack != rope_stack_small) {
+		rope_stack = rope_stack_small;
+		rope_cap = 1024;
+	}
+	r->flat = s;
+	r->left = r->right = NULLPTR;
+	return s;
+}
+
+static i32 runes_of_text(Hdr *h) { return ((String *)h)->runes; }
+
+Value join_texts(Value a, Value b) {
+	Hdr *ha = ptr_of(a), *hb = ptr_of(b);
+	u32 total = ((String *)ha)->len + ((String *)hb)->len;
+	if (total < ROPE_MIN) {
+		return concat(string_of(a), string_of(b));
+	}
+	if (!gc_room(sizeof(Rope))) {
+		return signal_gc();
+	}
+	Rope *r = gc_alloc(T_ROPE, sizeof(Rope));
+	r->len = total;
+	i32 ra = runes_of_text(ha), rb = runes_of_text(hb);
+	r->runes = ra >= 0 && rb >= 0 ? ra + rb : -1;
+	r->left = ha;
+	r->right = hb;
+	return mk_ptr(r);
+}
+
+EXPORT(rt_flat) u32 rt_flat(Value v) { return (u32)string_of(v); }
 Array *array_of(Value v) {
 	Hdr *h = hdr_of(v);
 	return h && h->type == T_ARRAY ? (Array *)h : NULLPTR;
@@ -426,6 +511,7 @@ const char *type_name(Value v, u32 *len) {
 		Hdr *h = ptr_of(v);
 		switch (h->type) {
 		case T_STRING:
+		case T_ROPE:
 			s = "String";
 			break;
 		case T_ARRAY:

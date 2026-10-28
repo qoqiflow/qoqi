@@ -20,7 +20,8 @@ type intrinsic struct {
 }
 
 var intrinsics = map[string]intrinsic{
-	"rt_add":     {"ll", "l", cSuspend}, // joins texts
+	"rt_add":     {"ll", "l", cSuspend},      // joins texts
+	"rt_cat":     {"illllll", "l", cSuspend}, // joins the first n texts
 	"rt_sub":     {"ll", "l", cThrow},
 	"rt_mul":     {"ll", "l", cThrow},
 	"rt_div":     {"ll", "l", cThrow},
