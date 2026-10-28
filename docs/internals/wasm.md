@@ -60,6 +60,10 @@ The runtime cannot call a function of the program: only generated code may, sinc
 
 A task gives the turn by unwinding with `R_YIELD`: the host puts its frames aside in the runtime (`rt_task_save`), where the collector sees them, and rewinds the next task after taking its frames back (`rt_task_load`). The scheduler is the host's (`tasks.go`) and passes the turn in the order the VM does, so programs print the same things in the same order. A task starts at `$call0`, a helper that calls the function it runs. While a native blocks (reading a file, the network), the other tasks do not go on, unlike on the VM.
 
+### Freezing
+
+When no task can go on, every task is unwound: its registers and where it is are frames in memory, and the runtime keeps everything else in memory too. So a frozen program (`Machine.Freeze`, from the `OnIdle` hook) is the memory of the module up to the end of the heap, deflated, and what the scheduler knows of the tasks (`qoqi.wasm/1`). `Thaw` makes a new machine of it on the same module (`ModuleID`: the runtime and the program), and `Resume` goes on: each task, rewound when its turn comes, finds the function it waited in returning. A program frozen by the VM (`qoqi.vm/2`) cannot be taken up here.
+
 ## What is left
 
 - **Flows**: the steps and waits of `std.flow` as host functions that wait, and freezing a flow as the memory of its module (the frames are in it), in place of `vm.Freeze`.
