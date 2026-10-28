@@ -54,6 +54,7 @@ type task struct {
 	skip     bool     // taken up at a stage: the call that passes it is not the hook's
 	waiting  string   // the native it waits in, while it does: "suspendFor", "step"
 	real     bool     // it waits for the time of the world, not the program's clock
+	behind   bool     // it waits for the world in the background
 }
 
 type scheduler struct {
@@ -70,7 +71,12 @@ type scheduler struct {
 	mainDone bool
 	result   uint64 // what main returned
 	world    int    // tasks waiting for the world
+	waiting  int    // of them, those waiting in the background (a signal)
 }
+
+// over says whether the program is over: main has returned, and every
+// other task has ended, or waits in the background.
+func (s *scheduler) over() bool { return s.mainDone && s.others == s.waiting }
 
 type sliceEnd int
 
@@ -108,7 +114,7 @@ func (m *Machine) loop() (vm.Value, error) {
 			return vm.NewNull(), err
 		}
 		if t == nil {
-			if s.mainDone && s.others == 0 {
+			if s.over() {
 				return m.finish(s, s.result)
 			}
 			return vm.NewNull(), m.deadlock(s)
@@ -121,7 +127,7 @@ func (m *Machine) loop() (vm.Value, error) {
 			if fatal != nil {
 				return vm.NewNull(), fatal
 			}
-			if s.mainDone && s.others == 0 {
+			if s.over() {
 				return m.finish(s, s.result)
 			}
 			continue
@@ -142,7 +148,7 @@ func (m *Machine) loop() (vm.Value, error) {
 			if err := m.stepEnded(s, t, value, err); err != nil {
 				return vm.NewNull(), err
 			}
-			if s.mainDone && s.others == 0 {
+			if s.over() {
 				return m.finish(s, s.result)
 			}
 			continue
@@ -170,7 +176,7 @@ func (m *Machine) loop() (vm.Value, error) {
 		case sliceLeft:
 			return vm.NewNull(), err
 		}
-		if s.mainDone && s.others == 0 {
+		if s.over() {
 			return m.finish(s, s.result)
 		}
 	}
@@ -188,6 +194,10 @@ func (m *Machine) next(s *scheduler) (*task, error) {
 			s.ready = s.ready[1:]
 			return t, nil
 		}
+		if s.over() {
+			return nil, nil
+		}
+
 		if m.cfg.OnIdle != nil {
 			// The program is not idle while a native waits for the world,
 			// or a step for the time to pass: the VM's steps sleep for real
@@ -195,7 +205,7 @@ func (m *Machine) next(s *scheduler) (*task, error) {
 				m.waitFor(s, real)
 				continue
 			}
-			if s.mainDone && s.others == 0 {
+			if s.over() {
 				return nil, nil
 			}
 			if err := m.cfg.OnIdle(m); err != nil {

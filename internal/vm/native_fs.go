@@ -1,6 +1,8 @@
 package vm
 
 import (
+	nat "github.com/qoqiflow/qoqi/internal/natives"
+
 	"errors"
 	"fmt"
 	"io"
@@ -15,16 +17,14 @@ import (
 
 // exitError is what std.os.exit returns to the VM: not a failure, but the
 // program asking to end with a status. Nothing catches it on the way out.
-type exitError struct{ code int }
-
-func (e *exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
+type exitError = nat.ExitError
 
 // ExitCode returns the status a program asked to end with through
 // std.os.exit, and whether err is such a request.
 func ExitCode(err error) (int, bool) {
 	var exit *exitError
 	if errors.As(err, &exit) {
-		return exit.code, true
+		return exit.Code, true
 	}
 	return 0, false
 }
@@ -297,7 +297,7 @@ func init() {
 			if err != nil {
 				return NewNull(), err
 			}
-			return NewNull(), &exitError{code: int(code)}
+			return NewNull(), &exitError{Code: int(code)}
 		}},
 		// "linux", "darwin", "windows", ...
 		native{"platform", 0, func(vm *VM, args []Value) (Value, error) {

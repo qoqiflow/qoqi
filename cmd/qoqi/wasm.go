@@ -8,6 +8,7 @@ import (
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/flowd"
 	"github.com/qoqiflow/qoqi/internal/flowwasm"
+	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/runner"
 	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmrt"
@@ -49,16 +50,21 @@ func cmdRunWasm(inputFile string) {
 		exit(1)
 		return
 	}
-	natives := newVM()
+	nat := natives.NewContext()
+	if len(os.Args) > 3 {
+		nat.Args = os.Args[3:]
+	}
+	nat.Program = programFile
+	runner.InterruptNatives(nat, exit)
 	var limit uint64
 	if heapMB > 0 {
 		limit = uint64(heapMB) << 20
 	}
 	value, err := wasmrt.RunMain(context.Background(), mod, wasmrt.Config{
-		Out: os.Stdout, Natives: natives, SourceLine: errs.SourceLine, HeapLimit: limit,
+		Out: os.Stdout, Natives: nat, SourceLine: errs.SourceLine, HeapLimit: limit,
 	})
 	if err != nil {
-		if _, ok := err.(*vm.RuntimeError); !ok && !vm.Leaving(err) {
+		if _, ok := err.(*vm.RuntimeError); !ok && !vm.Leaving(err) && !natives.Leaving(err) {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			exit(1)
 			return

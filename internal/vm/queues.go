@@ -9,6 +9,8 @@ package vm
 // as Qoqi reads what a step in Qoqi does (Settle).
 
 import (
+	nat "github.com/qoqiflow/qoqi/internal/natives"
+
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -89,21 +91,12 @@ type Queues interface {
 
 // WorkingError is a step the application answers later: it ends the
 // step, for the runtime of flows to wait for the answer, until Until.
-type WorkingError struct {
-	Until int64
-}
-
-func (e *WorkingError) Error() string { return "the application answers the step later" }
+type WorkingError = nat.WorkingError
 
 // HeldError is a step that did not leave for its queue, or did not
 // arrive: the runtime of flows sends it again after After milliseconds,
 // as the same attempt.
-type HeldError struct {
-	Reason string
-	After  int64
-}
-
-func (e *HeldError) Error() string { return "the step waits for its queue: " + e.Reason }
+type HeldError = nat.HeldError
 
 // SetQueues says how the steps of queues reach them, for a program run
 // for a flow. Without it, such a step stops the program, naming it.
