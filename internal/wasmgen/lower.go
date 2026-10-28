@@ -887,7 +887,7 @@ func (l *lowerer) stepCall(fn *ir.Function, d int, args []arg) {
 func (l *lowerer) stage(d int, at *ir.Instruction) error {
 	name, _ := at.Operands[0].(ir.Constant).Val.(string)
 	meta := &stageMeta{name: name}
-	args := []arg{v(l.g.statics.str(name))}
+	args := []arg{v(l.g.statics.str(name)), v(l.g.statics.str(l.fn.Name))}
 	for i := 2; i+1 < len(at.Operands); i += 2 {
 		variable, _ := at.Operands[i].(ir.Constant).Val.(string)
 		rr, ok := regOf(at.Operands[i+1])

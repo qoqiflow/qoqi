@@ -26,6 +26,9 @@ func Generate(res *compiler.Result, waits func(string) bool) (*wasmgen.Result, e
 	if err != nil {
 		return nil, err
 	}
+	if waits == nil {
+		waits = Waits
+	}
 	return wasmgen.Generate(res.IR, wasmgen.Options{HeapBase: base, Waits: waits})
 }
 

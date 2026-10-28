@@ -1,0 +1,670 @@
+package wasmrt
+
+import (
+	"database/sql"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+
+	"github.com/qoqiflow/qoqi/internal/sqldb"
+	"github.com/qoqiflow/qoqi/internal/vm"
+)
+
+// The program of an instance of a flow, run for the runtime of flows
+// (internal/flowrt, through internal/flowwasm): what the VM does for it in
+// internal/vm/steps.go and queues.go, done here.
+//
+// The runtime is given values of a VM, never of the program's memory:
+// what a step is given, what it returns, what a run ended with. They are
+// copies, made on a VM of their own (held), which runs nothing and keeps
+// them for as long as the machine.
+//
+// A call of a step asks the host first ($step_ask): the OnStep hook may
+// answer it, or say that the program calls the step itself. The hook may
+// wait, for the step to come back (StepCall.Wait) or for the clock: it
+// runs on a goroutine of its own meanwhile (hooks.go), and its task is
+// unwound. Frozen, the task is at the call, and asks again once taken up.
+// A stage tells the OnStage hook ($stage); the instance can be taken up
+// from it (StartAtStage), from a frame made as the function's would be
+// there.
+
+type flowState struct {
+	onStep  func(call *StepCall) (vm.Value, bool, error)
+	onStage func(name string) error
+	queues  vm.Queues
+	held    *vm.VM
+
+	stage  *stageNow
+	undos  []vm.Undo
+	awaits map[string][]int64
+}
+
+// stageNow is the stage being passed, while the OnStage hook runs.
+type stageNow struct {
+	fn, name string
+	vals     []uint64
+}
+
+// stepCtx is the step a task runs, or one of the tasks it started does.
+type stepCtx struct {
+	key   string
+	try   int
+	given [][]byte
+	fn    string
+}
+
+// stepRun is a task that runs a step for the runtime of flows.
+type stepRun struct {
+	call *StepCall
+	done func(result vm.Value, err error) error
+}
+
+// StepCall is a call of a step, as the OnStep hook is asked about it.
+type StepCall struct {
+	name    string
+	args    []vm.Value
+	once    bool
+	byQueue bool
+
+	m      *Machine
+	task   *task
+	given  bool
+	result vm.Value
+	err    error
+}
+
+func (c *StepCall) Name() string     { return c.name }
+func (c *StepCall) Args() []vm.Value { return c.args }
+func (c *StepCall) Once() bool       { return c.once }
+func (c *StepCall) ByQueue() bool    { return c.byQueue }
+
+// Wait, from the OnStep hook, lets the task that calls the step wait until
+// Give says what the step gave.
+func (c *StepCall) Wait() (vm.Value, error) {
+	c.task = c.m.sched.running
+	for !c.given {
+		if err := c.m.hookPark(taskWaiting, 0); err != nil {
+			return vm.NewNull(), err
+		}
+	}
+	return c.result, c.err
+}
+
+// Give says what the step gave, and lets the task that waits for it go on.
+func (c *StepCall) Give(result vm.Value, err error) {
+	c.result, c.err, c.given = c.m.held().Pin(result), err, true
+	if c.task != nil {
+		c.m.wakeUp(c.m.sched, c.task)
+	}
+}
+
+// RunIn would have the step run in another version of the program: a
+// machine runs one module, so the step runs where it was called.
+func (c *StepCall) RunIn(chunk *vm.Chunk) bool { return false }
+
+// held is the VM the values handed to the runtime of flows are kept on.
+func (m *Machine) held() *vm.VM {
+	if m.flow.held == nil {
+		m.flow.held = vm.NewVM()
+	}
+	return m.flow.held
+}
+
+// ---- What the runtime of flows gives ----
+
+func (m *Machine) SetOnStep(hook func(call *StepCall) (vm.Value, bool, error)) {
+	m.flow.onStep = hook
+}
+func (m *Machine) SetOnStage(hook func(name string) error) { m.flow.onStage = hook }
+func (m *Machine) SetOnDraw(hook func(fresh vm.Drawn) vm.Drawn) {
+	m.natives.SetOnDraw(func(_ *vm.VM, fresh vm.Drawn) vm.Drawn { return hook(fresh) })
+}
+func (m *Machine) SetOnIdle(hook func() error) {
+	m.cfg.OnIdle = func(*Machine) error { return hook() }
+}
+func (m *Machine) SetFlowHost(host vm.FlowHost) { m.natives.SetFlowHost(host) }
+func (m *Machine) SetQueues(queues vm.Queues) {
+	m.flow.queues = queues
+	m.natives.SetQueues(queues)
+}
+func (m *Machine) SetStore(open func() (*sql.DB, sqldb.Kind, error)) { m.natives.SetStore(open) }
+func (m *Machine) SetOutput(w io.Writer) {
+	m.cfg.Out = w
+	m.natives.SetOutput(w)
+}
+
+// ---- Values ----
+
+// Out is a value of the program, as the runtime of flows is given it.
+func (m *Machine) Out(v vm.Value) (vm.Value, error) {
+	held := m.held()
+	x, err := m.toVMOn(held, uint64(v), 0)
+	if err != nil {
+		return vm.NewNull(), err
+	}
+	return held.Pin(x), nil
+}
+
+func (m *Machine) DataOf(v vm.Value) ([]byte, error)         { return m.held().DataOf(v) }
+func (m *Machine) ValueOfData(data []byte) (vm.Value, error) { return m.held().ValueOfData(data) }
+func (m *Machine) Pin(v vm.Value) vm.Value                   { return m.held().Pin(v) }
+
+// in is a value the runtime gave, in the program's memory.
+func (m *Machine) in(v vm.Value) uint64 {
+	m.rtCall("rt_inhibit", 1)
+	defer m.rtCall("rt_inhibit", 0)
+	return m.fromVM(v, 0)
+}
+
+// ---- From the hooks ----
+
+// TakeUndos gives the undos noted by the step of a key, or, for "", by the
+// flow's own tasks, and forgets them.
+func (m *Machine) TakeUndos(from string) []vm.Undo {
+	var taken, left []vm.Undo
+	for _, u := range m.flow.undos {
+		if u.From == from {
+			taken = append(taken, u)
+		} else {
+			left = append(left, u)
+		}
+	}
+	m.flow.undos = left
+	return taken
+}
+
+// Awaited are the instances tasks wait for.
+func (m *Machine) Awaited() []string {
+	names := make([]string, 0, len(m.flow.awaits))
+	for name := range m.flow.awaits {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Arrived wakes the tasks that wait for an instance that has ended.
+func (m *Machine) Arrived(name string) {
+	for _, id := range m.flow.awaits[name] {
+		if t := m.sched.tasks[id]; t != nil {
+			m.wakeUp(m.sched, t)
+		}
+	}
+	delete(m.flow.awaits, name)
+}
+
+func (m *Machine) await(name string, id int64) {
+	if m.flow.awaits == nil {
+		m.flow.awaits = map[string][]int64{}
+	}
+	for _, have := range m.flow.awaits[name] {
+		if have == id {
+			return
+		}
+	}
+	m.flow.awaits[name] = append(m.flow.awaits[name], id)
+}
+
+// Alone reports whether the task that has the turn is the program's only
+// one.
+func (m *Machine) Alone() bool {
+	return m.sched.others == 0 && m.sched.running == m.sched.main
+}
+
+// TaskName is the name of the task that has the turn.
+func (m *Machine) TaskName() string { return m.sched.running.name }
+
+// InStep reports whether the task that has the turn runs a step.
+func (m *Machine) InStep() bool { return m.sched.running.ctx != nil }
+
+// StageData gives, from the OnStage hook, the variables alive at the
+// stage, as data.
+func (m *Machine) StageData() (map[string]json.RawMessage, error) {
+	st := m.flow.stage
+	if st == nil {
+		return nil, fmt.Errorf("the variables of a stage are known as it is passed")
+	}
+	info, ok := m.res.Stages[st.fn][st.name]
+	if !ok {
+		return nil, fmt.Errorf("a stage passed in %s, which has none there", st.fn)
+	}
+	held := m.held()
+	vars := make(map[string]json.RawMessage, len(info.Vars))
+	for i, name := range info.Vars {
+		v, err := m.toVMOn(held, st.vals[i], 0)
+		if err != nil {
+			return nil, fmt.Errorf("%s is not data: %v", name, err)
+		}
+		data, err := held.DataOf(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s is not data: %v", name, err)
+		}
+		vars[name] = data
+	}
+	return vars, nil
+}
+
+// SleepUntil lets the task that asks wait, from the OnStep hook, until the
+// clock reaches a moment.
+func (m *Machine) SleepUntil(moment int64) error {
+	for m.now() < moment {
+		if err := m.hookPark(taskOutside, moment); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AwaitUntil lets the task that asks wait, from the OnStep hook, until
+// Arrived is told the name or the clock reaches until.
+func (m *Machine) AwaitUntil(name string, until int64) error {
+	me := m.sched.running.id
+	m.await(name, me)
+	err := m.hookPark(taskOutside, until)
+	left := m.flow.awaits[name][:0]
+	for _, id := range m.flow.awaits[name] {
+		if id != me {
+			left = append(left, id)
+		}
+	}
+	if len(left) == 0 {
+		delete(m.flow.awaits, name)
+	} else {
+		m.flow.awaits[name] = left
+	}
+	return err
+}
+
+// TakeStoreTx is the transaction of flow.store() of a step.
+func (m *Machine) TakeStoreTx(key string) (*sql.Tx, bool) { return m.natives.TakeStoreTx(key) }
+
+// RunStep runs, from the OnIdle hook, a step a task waits for, in a task
+// of its own. done is told what came of it; an error it returns ends the
+// program.
+func (m *Machine) RunStep(call *StepCall, key string, attempt int, done func(result vm.Value, err error) error) {
+	s := m.sched
+	slot := s.slot()
+	s.lastID++
+	params := []uint64{nullBits}
+	m.rtCall("rt_inhibit", 1)
+	roots := m.rtCall("rt_new_array", uint64(len(call.args)))
+	for _, a := range call.args {
+		v := m.fromVM(a, 0)
+		m.rtCall("rt_push", roots, v)
+		params = append(params, v)
+	}
+	m.rtCall("rt_inhibit", 0)
+	// Its arguments are in no frame until it starts: the task holds them
+	m.rtCall("rt_task_new", uint64(slot), roots)
+	t := &task{
+		id: s.lastID, slot: slot, status: taskReady, entry: call.name, params: params, name: "step " + key,
+		step: &stepRun{call: call, done: done}, ctx: &stepCtx{key: key, try: attempt, given: vm.GivenOf(call.args), fn: call.name},
+	}
+	s.tasks[t.id] = t
+	s.others++
+	s.ready = append(s.ready, t)
+}
+
+// stepEnded is a step run for the runtime that has ended: what came of it
+// is the runtime's.
+func (m *Machine) stepEnded(s *scheduler, t *task, result uint64, err error) error {
+	v := vm.NewNull()
+	if err == nil {
+		v, err = m.Out(vm.Value(result))
+	}
+	fatal := t.step.done(v, err)
+	m.ended(s, t, nil)
+	return fatal
+}
+
+// stepContext is the step the natives run for: that of the task.
+func (m *Machine) stepContext(t *task) {
+	if t != nil && t.ctx != nil {
+		m.natives.SetStepContext(t.ctx.key, t.ctx.try, t.ctx.given)
+		return
+	}
+	m.natives.SetStepContext("", 0, nil)
+}
+
+// ---- Starting ----
+
+func (m *Machine) funcInfo(name string) (int, bool) {
+	for i, f := range m.res.Funcs {
+		if f.Name == name && !f.Helper {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func (m *Machine) startArgs(function string, args [][]byte) ([]uint64, error) {
+	i, ok := m.funcInfo(function)
+	if !ok {
+		return nil, fmt.Errorf("the program has no function %s", function)
+	}
+	if want := m.res.Funcs[i].Arity; want != len(args) {
+		return nil, fmt.Errorf("%s takes %d arguments, not %d", function, want, len(args))
+	}
+	params := []uint64{nullBits}
+	held := m.held()
+	m.rtCall("rt_inhibit", 1)
+	defer m.rtCall("rt_inhibit", 0)
+	for _, data := range args {
+		v, err := held.ValueOfData(data)
+		if err != nil {
+			return nil, err
+		}
+		params = append(params, m.fromVM(v, 0))
+	}
+	return params, nil
+}
+
+// Start runs a function with the arguments given as data, to its end.
+func (m *Machine) Start(function string, args ...[]byte) (vm.Value, error) {
+	params, err := m.startArgs(function, args)
+	if err != nil {
+		return vm.NewNull(), err
+	}
+	return m.schedule(function, params[1:])
+}
+
+// StartStep runs a step on its own, std.flow.key and attempt giving key
+// and attempt: an undo of a flow that is ending.
+func (m *Machine) StartStep(step, key string, attempt int, args ...[]byte) (vm.Value, error) {
+	params, err := m.startArgs(step, args)
+	if err != nil {
+		return vm.NewNull(), err
+	}
+	i, _ := m.funcInfo(step)
+	ctx := &stepCtx{key: key, try: attempt, fn: step}
+	if m.res.Funcs[i].ByQueue {
+		ctx.given = args
+	}
+	m.newScheduler(step, params[1:]).main.ctx = ctx
+	return m.loop()
+}
+
+// StartAtStage runs a function from one of its stages, its variables
+// given as data: a frame is made as the function's would be at the call
+// that passes the stage, and rewound.
+func (m *Machine) StartAtStage(function, stage string, vars map[string]json.RawMessage) (vm.Value, error) {
+	info, ok := m.res.Stages[function][stage]
+	if !ok {
+		return vm.NewNull(), fmt.Errorf("%s has no stage %s", function, stage)
+	}
+	held := m.held()
+	n := info.FrameSize/8 - 1
+	words := make([]uint64, n+1)
+	for i := 0; i < n; i++ {
+		words[i] = nullBits
+	}
+	words[n] = uint64(info.Case)
+	m.rtCall("rt_inhibit", 1)
+	for _, l := range info.CellLocals {
+		words[l] = m.rtCall("rt_new_cell", nullBits)
+	}
+	for _, name := range info.Vars {
+		data, ok := vars[name]
+		if !ok {
+			m.rtCall("rt_inhibit", 0)
+			return vm.NewNull(), fmt.Errorf("stage %s of %s has %s, which is not given", stage, function, name)
+		}
+		v, err := held.ValueOfData(data)
+		if err != nil {
+			m.rtCall("rt_inhibit", 0)
+			return vm.NewNull(), fmt.Errorf("%s: %v", name, err)
+		}
+		bits := m.fromVM(v, 0)
+		if info.Cells[name] {
+			bits = m.rtCall("rt_new_cell", bits)
+		}
+		words[info.Locals[name]] = bits
+	}
+	s := m.newScheduler(function, nil)
+	at := uint32(m.rtCall("rt_frame_push", uint64(info.FrameSize)))
+	frame := make([]byte, 8*len(words))
+	for i, w := range words {
+		binary.LittleEndian.PutUint64(frame[8*i:], w)
+	}
+	m.mem.Write(at, frame)
+	m.rtCall("rt_task_save", 0)
+	m.rtCall("rt_inhibit", 0)
+	s.main.started, s.main.skip = true, true
+	// The entry takes its parameters; rewound, it is given zeros
+	i, _ := m.funcInfo(function)
+	s.main.params = make([]uint64, m.res.Funcs[i].Arity+1)
+	return m.loop()
+}
+
+// ---- Host functions ----
+
+// flowFunction is what a host function of flows does, or nil.
+func (m *Machine) flowFunction(name string) func(args []uint64) uint64 {
+	switch name {
+	case "$step_ask":
+		return m.stepAsk
+	case "$step_answer":
+		return func(args []uint64) uint64 {
+			t := m.sched.running
+			v := t.answer
+			t.answer = vm.NewNull()
+			return m.in(v)
+		}
+	case "$stage":
+		return m.stagePassed
+	case "std.flow.watchInstance":
+		return func(args []uint64) uint64 {
+			m.await(m.stringAt(args[0]), m.sched.running.id)
+			return nullBits
+		}
+	case "std.flow.noteUndo":
+		return func(args []uint64) uint64 {
+			step, ok := m.stepOf(args[0])
+			if !ok {
+				m.fail(kindLibrary, "flow.undo is given a step fn, which the runtime runs as a step")
+				return 0
+			}
+			v, err := m.toVMOn(m.held(), args[1], 0)
+			var argument []byte
+			if err == nil {
+				argument, err = m.held().DataOf(v)
+			}
+			if err != nil {
+				m.fail(kindLibrary, fmt.Sprintf("what flow.undo gives its step is data: %v", err))
+				return 0
+			}
+			from := ""
+			if ctx := m.sched.running.ctx; ctx != nil {
+				from = ctx.key
+			}
+			m.flow.undos = append(m.flow.undos, vm.Undo{Step: step, Argument: argument, From: from})
+			return nullBits
+		}
+	case "std.flow.deliver", "std.flow.deliverUndone":
+		return m.deliver
+	}
+	return nil
+}
+
+// stepOf is the name of the step a function value is, if it is one.
+func (m *Machine) stepOf(fn uint64) (string, bool) {
+	if fn&kindMask != kindHeap || m.byteAt(uint32(fn&payloadMask)) != tFunc {
+		return "", false
+	}
+	i := m.u32(uint32(fn&payloadMask) + 8)
+	if int(i) >= len(m.res.Funcs) || !m.res.Funcs[i].Step {
+		return "", false
+	}
+	return m.res.Funcs[i].Name, true
+}
+
+// stepAsk is the call of a step: the OnStep hook is asked first. It gives
+// true when the hook answered, $step_answer then giving what it said.
+func (m *Machine) stepAsk(args []uint64) uint64 {
+	t := m.sched.running
+	if m.flow.onStep == nil {
+		return falseBits
+	}
+	var call *StepCall
+	if t.hook == nil {
+		name := m.stringAt(args[0])
+		held := m.held()
+		vals := make([]vm.Value, len(args)-1)
+		for i, a := range args[1:] {
+			v, err := m.toVMOn(held, a, 0)
+			if err != nil {
+				// Not data, and not for the runtime: the program calls it
+				return falseBits
+			}
+			vals[i] = held.Pin(v)
+		}
+		call = &StepCall{name: name, args: vals, m: m}
+		if i, ok := m.funcInfo(name); ok {
+			call.once, call.byQueue = m.res.Funcs[i].Once, m.res.Funcs[i].ByQueue
+		}
+	}
+	ev := m.runHook(t, func() hookEvent {
+		v, answered, err := m.flow.onStep(call)
+		return hookEvent{result: v, answered: answered, err: err}
+	})
+	if ev.park {
+		return m.parked(t, ev)
+	}
+	if ev.err != nil {
+		m.raise(ev.err)
+		return 0
+	}
+	if !ev.answered {
+		return falseBits
+	}
+	t.answer = ev.result
+	return trueBits
+}
+
+// stagePassed is `stage name;`: the OnStage hook is told.
+func (m *Machine) stagePassed(args []uint64) uint64 {
+	t := m.sched.running
+	if t.skip {
+		// Taken up from this stage: it was passed already
+		t.skip = false
+		return nullBits
+	}
+	if m.flow.onStage == nil {
+		return nullBits
+	}
+	name := m.stringAt(args[0])
+	m.flow.stage = &stageNow{name: name, fn: m.stringAt(args[1]), vals: args[2:]}
+	ev := m.runHook(t, func() hookEvent { return hookEvent{err: m.flow.onStage(name)} })
+	if ev.park {
+		return m.parked(t, ev)
+	}
+	m.flow.stage = nil
+	if ev.err != nil {
+		m.raise(ev.err)
+		return 0
+	}
+	return nullBits
+}
+
+// deliver sends the step that runs to its queue, and gives what the
+// application answered: std.flow.deliver, and deliverUndone, whose fourth
+// argument is the step that undoes it (internal/vm/queues.go).
+func (m *Machine) deliver(args []uint64) uint64 {
+	t := m.sched.running
+	var d vm.Delivery
+	var once bool
+	if t.hook == nil {
+		queue, params := m.stringAt(args[0]), m.stringAt(args[1])
+		within := unboxInt(args[2])
+		undo := ""
+		if len(args) > 3 {
+			step, ok := m.stepOf(args[3])
+			if !ok {
+				m.fail(kindLibrary, "what undoes a step of a queue is a step fn")
+				return 0
+			}
+			undo = step
+		}
+		ctx := t.ctx
+		if ctx == nil {
+			m.fail(kindOther, fmt.Sprintf("a step of the queue %s is carried out for a flow, by qoqi serve", queue))
+			return 0
+		}
+		i, _ := m.funcInfo(ctx.fn)
+		info := m.res.Funcs[i]
+		name := ctx.fn[strings.LastIndex(ctx.fn, ".")+1:]
+		if m.flow.queues == nil {
+			m.raise(&vm.Stop{Reason: fmt.Errorf("%s is carried out by the queue %s, which nothing serves here: a trial replaces it, trial.replace(%s, ...)", name, queue, name)})
+			return 0
+		}
+		if within <= 0 {
+			m.fail(kindOther, fmt.Sprintf("%s may take %d milliseconds: within is more than nothing", name, within))
+			return 0
+		}
+		var names []string
+		if params != "" {
+			names = strings.Split(params, ",")
+		}
+		if len(names) != info.Arity || len(ctx.given) != info.Arity {
+			m.fail(kindOther, fmt.Sprintf("%s is sent with %d parameters, and takes %d", name, len(names), info.Arity))
+			return 0
+		}
+		var body strings.Builder
+		body.WriteByte('{')
+		for i, param := range names {
+			if ctx.given[i] == nil {
+				m.fail(kindOther, fmt.Sprintf("what %s is given is data: %s is not", name, param))
+				return 0
+			}
+			if i > 0 {
+				body.WriteByte(',')
+			}
+			key, _ := json.Marshal(param)
+			body.Write(key)
+			body.WriteByte(':')
+			body.Write(ctx.given[i])
+		}
+		body.WriteByte('}')
+		once = info.Once
+		d = vm.Delivery{
+			Queue: queue, Step: name, Shape: vm.StepShape(name, info.Signature),
+			Key: ctx.key, Attempt: ctx.try, Within: within, Settled: once, Undo: undo, Args: json.RawMessage(body.String()),
+		}
+	}
+	ev := m.runHook(t, func() hookEvent {
+		var answer vm.Answer
+		if err := m.blocking(func() { answer = m.flow.queues.Deliver(d) }); err != nil {
+			return hookEvent{err: err}
+		}
+		switch answer.Outcome {
+		case vm.Working:
+			return hookEvent{err: &vm.WorkingError{Until: answer.Until}}
+		case vm.Held:
+			return hookEvent{err: &vm.HeldError{Reason: answer.Reason, After: answer.After}}
+		}
+		data, undos, retry, err := vm.Settle(d.Step, once, answer, d.Undo, d.Key)
+		switch {
+		case err != nil:
+			return hookEvent{err: err}
+		case retry != nil:
+			return hookEvent{err: retry}
+		}
+		v, err := m.held().ValueOfData(data)
+		if err != nil {
+			return hookEvent{err: fmt.Errorf("what the application answered for %s: %v", d.Step, err)}
+		}
+		m.flow.undos = append(m.flow.undos, undos...)
+		return hookEvent{result: v}
+	})
+	if ev.park {
+		return m.parked(t, ev)
+	}
+	if ev.err != nil {
+		m.raise(ev.err)
+		return 0
+	}
+	return m.in(ev.result)
+}

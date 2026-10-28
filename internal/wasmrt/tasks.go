@@ -23,6 +23,7 @@ const (
 	taskReady
 	taskWaiting // for another task: to end, or to resume it
 	taskOutside // for the clock (suspendFor)
+	taskWorld   // for the world: a native that waits runs meanwhile (hooks.go)
 	taskEnded
 )
 
@@ -39,10 +40,18 @@ type task struct {
 	resumed   bool
 	resumeVal uint64
 
-	until   time.Time // when the clock wakes it (suspendFor)
+	until   int64 // when the clock wakes it (suspendFor): ms since 1970, 0 for never
 	waiters []*task
 	failure *vm.RuntimeError
 	stack   []int // where it waits, innermost first
+
+	name     string // "0", "0/task#2", "step <key>": what the keys of steps hold
+	children int    // the tasks it started, for their names
+	hook     *hookRun
+	step     *stepRun // a step run for the runtime of flows
+	ctx      *stepCtx // the step it runs, or one of its tasks
+	answer   vm.Value // what $step_answer gives
+	skip     bool     // taken up at a stage: the call that passes it is not the hook's
 }
 
 type scheduler struct {
@@ -58,6 +67,7 @@ type scheduler struct {
 	lastPark *task
 	mainDone bool
 	result   uint64 // what main returned
+	world    int    // tasks waiting for the world
 }
 
 type sliceEnd int
@@ -71,14 +81,20 @@ const (
 
 // schedule runs main, and the tasks it starts, to the end of the program.
 func (m *Machine) schedule(entry string, args []uint64) (vm.Value, error) {
+	m.newScheduler(entry, args)
+	return m.loop()
+}
+
+// newScheduler is one whose only task, main, runs entry.
+func (m *Machine) newScheduler(entry string, args []uint64) *scheduler {
 	s := &scheduler{tasks: map[int64]*task{}, nextSlot: 1}
-	main := &task{id: 0, slot: 0, status: taskReady, entry: entry, params: append([]uint64{nullBits}, args...)}
+	main := &task{id: 0, slot: 0, status: taskReady, entry: entry, params: append([]uint64{nullBits}, args...), name: "0"}
 	m.rtCall("rt_task_new", 0, nullBits)
 	s.main = main
 	s.tasks[0] = main
 	s.ready = []*task{main}
 	m.sched = s
-	return m.loop()
+	return s
 }
 
 // loop passes the turn around until the program ends, or is frozen.
@@ -96,6 +112,26 @@ func (m *Machine) loop() (vm.Value, error) {
 			return vm.NewNull(), m.deadlock(s)
 		}
 		end, value, err := m.slice(s, t)
+		if t.step != nil && end != sliceParked {
+			// A step run for the runtime of flows: what came of it is the
+			// runtime's, not a failure of the program's
+			switch {
+			case end == sliceEnded:
+			case end == sliceFailed:
+				value = 0
+			case m.exit != nil:
+				err, m.exit = m.exit, nil
+			default:
+				return vm.NewNull(), err
+			}
+			if err := m.stepEnded(s, t, value, err); err != nil {
+				return vm.NewNull(), err
+			}
+			if s.mainDone && s.others == 0 {
+				return m.finish(s, s.result)
+			}
+			continue
+		}
 		switch end {
 		case sliceParked:
 			s.lastPark = t
@@ -130,10 +166,16 @@ func (m *Machine) loop() (vm.Value, error) {
 // otherwise the clock is waited for, if a task waits for it.
 func (m *Machine) next(s *scheduler) (*task, error) {
 	for {
+		m.drainWakes(s, false)
 		if len(s.ready) > 0 {
 			t := s.ready[0]
 			s.ready = s.ready[1:]
 			return t, nil
+		}
+		if s.world > 0 && (m.cfg.OnIdle != nil || len(s.outside) == 0) {
+			// A native waits for the world: nothing else to do meanwhile
+			m.drainWakes(s, true)
+			continue
 		}
 		if m.cfg.OnIdle != nil {
 			m.wakeDue(s)
@@ -155,10 +197,20 @@ func (m *Machine) next(s *scheduler) (*task, error) {
 		if len(s.outside) == 0 {
 			return nil, nil
 		}
-		sort.SliceStable(s.outside, func(i, j int) bool { return s.outside[i].until.Before(s.outside[j].until) })
+		sort.SliceStable(s.outside, func(i, j int) bool { return s.outside[i].until < s.outside[j].until })
 		t := s.outside[0]
-		if wait := time.Until(t.until); wait > 0 {
-			time.Sleep(wait)
+		if wait := t.until - m.now(); wait > 0 {
+			if s.world > 0 {
+				// The world may come first
+				select {
+				case w := <-m.wakes:
+					m.woken(s, w)
+					continue
+				case <-time.After(time.Duration(wait) * time.Millisecond):
+				}
+			} else {
+				time.Sleep(time.Duration(wait) * time.Millisecond)
+			}
 		}
 		s.outside = s.outside[1:]
 		t.status = taskReady
@@ -169,9 +221,9 @@ func (m *Machine) next(s *scheduler) (*task, error) {
 
 // wakeDue makes ready the tasks the clock has come for, earliest first.
 func (m *Machine) wakeDue(s *scheduler) {
-	now := time.Now()
-	sort.SliceStable(s.outside, func(i, j int) bool { return s.outside[i].until.Before(s.outside[j].until) })
-	for len(s.outside) > 0 && !s.outside[0].until.After(now) {
+	now := m.now()
+	sort.SliceStable(s.outside, func(i, j int) bool { return s.outside[i].until < s.outside[j].until })
+	for len(s.outside) > 0 && s.outside[0].until <= now {
 		t := s.outside[0]
 		s.outside = s.outside[1:]
 		t.status = taskReady
@@ -181,11 +233,12 @@ func (m *Machine) wakeDue(s *scheduler) {
 }
 
 // NextWake is, from the OnIdle hook, the earliest moment a task waits for
-// the clock until, or the zero time if none does.
-func (m *Machine) NextWake() time.Time {
-	var next time.Time
+// the clock until, in milliseconds since 1970: -1 if none does. The tasks
+// of steps are left out.
+func (m *Machine) NextWake() int64 {
+	next := int64(-1)
 	for _, t := range m.sched.outside {
-		if next.IsZero() || t.until.Before(next) {
+		if t.ctx == nil && (next < 0 || t.until < next) {
 			next = t.until
 		}
 	}
@@ -376,15 +429,12 @@ func (m *Machine) taskNative(name string) func(args []uint64) uint64 {
 				m.fail(kindLibrary, fmt.Sprintf("std.task.spawn: a task runs a function without arguments, %s takes %d", name, arity))
 				return 0
 			}
-			var slot uint32
-			if n := len(s.slots); n > 0 {
-				slot, s.slots = s.slots[n-1], s.slots[:n-1]
-			} else {
-				slot = s.nextSlot
-				s.nextSlot++
-			}
+			slot := s.slot()
 			s.lastID++
-			t := &task{id: s.lastID, slot: slot, status: taskReady, entry: wasmgen.HelperCall0, params: []uint64{nullBits, fn}}
+			parent := s.running
+			parent.children++
+			t := &task{id: s.lastID, slot: slot, status: taskReady, entry: wasmgen.HelperCall0, params: []uint64{nullBits, fn},
+				name: fmt.Sprintf("%s/task#%d", parent.name, parent.children), ctx: parent.ctx}
 			m.rtCall("rt_task_new", uint64(slot), fn)
 			s.tasks[t.id] = t
 			s.others++
@@ -436,7 +486,7 @@ func (m *Machine) taskNative(name string) func(args []uint64) uint64 {
 				return m.park()
 			}
 			t.status = taskOutside
-			t.until = time.Now().Add(time.Duration(ms) * time.Millisecond)
+			t.until = m.now() + ms
 			s.outside = append(s.outside, t)
 			return m.park()
 		}
@@ -512,8 +562,13 @@ func (m *Machine) typeName(v uint64) string {
 	return "struct"
 }
 
-func sleepUntil(t time.Time) {
-	if d := time.Until(t); d > 0 {
-		time.Sleep(d)
+// slot is a free slot of the runtime's table of tasks.
+func (s *scheduler) slot() uint32 {
+	if n := len(s.slots); n > 0 {
+		slot := s.slots[n-1]
+		s.slots = s.slots[:n-1]
+		return slot
 	}
+	s.nextSlot++
+	return s.nextSlot - 1
 }

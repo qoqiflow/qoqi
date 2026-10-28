@@ -75,3 +75,23 @@ fn main() {
 }
 `)
 }
+
+// A native that waits for the world lets the other tasks go on: the
+// server answers in a task while main waits for its answer.
+func TestWaitingNativesLetTheOtherTasksGoOn(t *testing.T) {
+	sameAsVM(t, `import std.http;
+import std.task;
+
+fn main() {
+    let server = http.listen(0)?;
+    let _serving = task.run(fn() {
+        server.handle(2, fn(r: http.Request) -> http.Response { return http.text("bonjour " + r.path); });
+    });
+    for path in ["/a", "/b"] {
+        let got = http.get("http://127.0.0.1:${server.port}${path}");
+        println(got.map(fn(r: http.Response) -> String { return r.body; }));
+    }
+    server.close();
+}
+`)
+}

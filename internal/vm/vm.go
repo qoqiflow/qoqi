@@ -141,11 +141,15 @@ type VM struct {
 
 	// clock, when set, is the time now in milliseconds since 1970, in
 	// place of the machine's: a trial of a flow has a clock of its own
-	clock     func() int64
-	onDraw    func(vm *VM, fresh Drawn) Drawn
-	waiting   string
-	waitingMs int64
-	executing int
+	clock func() int64
+
+	// blockingHook, when set, waits for the world in place of the
+	// scheduler (SetBlocking)
+	blockingHook func(wait func()) error
+	onDraw       func(vm *VM, fresh Drawn) Drawn
+	waiting      string
+	waitingMs    int64
+	executing    int
 }
 
 // NewVM creates a new VM instance.
