@@ -1,0 +1,710 @@
+package wasmgen
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/qoqiflow/qoqi/internal/ir"
+	"github.com/qoqiflow/qoqi/internal/resolve"
+	"github.com/qoqiflow/qoqi/internal/token"
+)
+
+// The IR is lowered first to a smaller one, closer to what is written in
+// wasm: every operation on objects becomes a call of the runtime, the
+// builtins become calls of the host or of helpers, a constant made once
+// becomes the blocks that make it, the variables closures capture live in
+// cells.
+
+type kind int
+
+const (
+	kMov     kind = iota // dest = a0
+	kBin                 // dest = a0 op a1
+	kUn                  // dest = op a0
+	kJmp                 // go to t1
+	kBr                  // a0 is not false ? t1 : t2
+	kBrZero              // a0 is the word 0 ? t1 : t2
+	kRet                 // return a0, or null
+	kCall                // dest = name(args): a function of the program
+	kRT                  // dest = the runtime's name(args)
+	kHost                // dest = the host's name(args)
+	kDyn                 // dest = a0(args...): a function value
+	kTry                 // a failure from here goes to t1; go on at t2
+	kEndTry              // the last kTry no longer holds
+	kCellNew             // the local of captured dest = a new cell holding a0
+	kCellRaw             // dest = the cell of captured register a0
+	kUpCell              // dest = the cell of upvalue n of this closure
+	kLoadUp              // dest = the value of upvalue n
+	kStoreUp             // the value of upvalue n = a0
+	kSetUp               // upvalue n of the function a0 = the cell a1
+)
+
+// An arg is a register, a value, or an i32.
+type arg struct {
+	reg   int // a register, or 0
+	val   uint64
+	raw   bool // val is an i32, not a value
+	local bool // the register itself, not what its cell holds
+}
+
+func r(id int) arg          { return arg{reg: id} }
+func v(val uint64) arg      { return arg{val: val} }
+func raw(n int) arg         { return arg{val: uint64(uint32(n)), raw: true} }
+func localOf(id int) arg    { return arg{reg: id, local: true} }
+func (a arg) isConst() bool { return a.reg == 0 }
+
+type inst struct {
+	k          kind
+	dest       int
+	args       []arg
+	name       string
+	op         ir.OpType
+	n          int
+	t1, t2     int
+	pos        token.Position
+	class      class // of a kRT call, when overridden
+	overridden bool
+
+	handler int // the block a failure here goes to, or -1 (see handlers)
+}
+
+type block struct {
+	id    int
+	insts []*inst
+}
+
+type lfn struct {
+	name     string
+	params   []int
+	blocks   []*block
+	types    map[int]string
+	captured map[int]bool
+	next     int // the next register to make
+	ir       *ir.Function
+	byID     map[int]*block
+}
+
+func (f *lfn) reg() int {
+	f.next++
+	return f.next
+}
+
+func (f *lfn) newBlock() *block {
+	id := 0
+	for _, b := range f.blocks {
+		if b.id >= id {
+			id = b.id + 1
+		}
+	}
+	b := &block{id: id}
+	f.blocks = append(f.blocks, b)
+	f.byID[id] = b
+	return b
+}
+
+// ---- Boxed values, as internal/vm/value.go ----
+
+const (
+	nanBase    = 0x7FF0000000000000
+	kindBool   = nanBase | 0x0001000000000000
+	kindInt    = nanBase | 0x0002000000000000
+	kindHeap   = nanBase | 0x0003000000000000
+	valueNull  = nanBase | 0x0004000000000000
+	valueTrue  = kindBool | 1
+	valueFalse = kindBool
+	payload    = 0x0000FFFFFFFFFFFF
+	canonNaN   = nanBase | 1
+)
+
+func boxInt(n int64) uint64 { return kindInt | uint64(n)&payload }
+func boxFloat(f float64) uint64 {
+	if f != f {
+		return canonNaN
+	}
+	return math.Float64bits(f)
+}
+
+// ---- The statics: texts the compiler makes, before the heap ----
+
+type statics struct {
+	base  uint32
+	data  []byte
+	index map[string]uint32
+}
+
+const (
+	typeString = 1
+	flagStatic = 4
+)
+
+// str is the value of a text made by the compiler.
+func (s *statics) str(text string) uint64 {
+	if at, ok := s.index[text]; ok {
+		return kindHeap | uint64(at)
+	}
+	at := s.base + uint32(len(s.data))
+	size := (16 + len(text) + 7) &^ 7
+	obj := make([]byte, size)
+	obj[0] = typeString
+	obj[1] = flagStatic
+	binary.LittleEndian.PutUint32(obj[4:], uint32(size))
+	binary.LittleEndian.PutUint32(obj[8:], uint32(len(text)))
+	binary.LittleEndian.PutUint32(obj[12:], uint32(utf8.RuneCountInString(text)))
+	copy(obj[16:], text)
+	s.data = append(s.data, obj...)
+	s.index[text] = at
+	return kindHeap | uint64(at)
+}
+
+func (s *statics) end() uint32 { return s.base + uint32(len(s.data)) }
+
+// ---- Lowering ----
+
+type lowerer struct {
+	g    *gen
+	fn   *ir.Function
+	out  *lfn
+	cur  *block
+	pos  token.Position
+	name map[int]string // registers that hold the name of a function
+	used map[int]bool   // those of them read as values
+	made map[int]bool   // registers just made by NEW*, set field by field
+}
+
+func (g *gen) lower(fn *ir.Function) (*lfn, error) {
+	out := &lfn{name: fn.Name, types: fn.Types, captured: map[int]bool{}, ir: fn, byID: map[int]*block{}}
+	if out.types == nil {
+		out.types = map[int]string{}
+	}
+	l := &lowerer{g: g, fn: fn, out: out, name: map[int]string{}, used: map[int]bool{}}
+
+	// Registers: what holds a function's name, and what closures capture
+	other := map[int]bool{}
+	for _, b := range fn.Blocks {
+		for _, in := range b.Instructions {
+			if in.Dest != nil {
+				if in.Dest.ID > out.next {
+					out.next = in.Dest.ID
+				}
+				if c, ok := constOf(in); ok && c.Type == "FuncRef" {
+					if s, ok := c.Val.(string); ok {
+						if have, seen := l.name[in.Dest.ID]; !seen || have == s {
+							l.name[in.Dest.ID] = s
+							continue
+						}
+					}
+				}
+				other[in.Dest.ID] = true
+			}
+			for i, op := range in.Operands {
+				if rr, ok := regOf(op); ok {
+					if rr.ID > out.next {
+						out.next = rr.ID
+					}
+					if !(in.Op == ir.OpCall && i == 0) {
+						l.used[rr.ID] = true
+					}
+					if in.Op == ir.OpMakeClosure || in.Op == ir.OpCloseUpvalues {
+						out.captured[rr.ID] = true
+					}
+				}
+			}
+		}
+	}
+	for id := range other {
+		delete(l.name, id)
+	}
+	for _, p := range fn.Params {
+		out.params = append(out.params, p.ID)
+		if p.ID > out.next {
+			out.next = p.ID
+		}
+	}
+
+	// The blocks keep their numbers; the new ones come after
+	for _, b := range fn.Blocks {
+		nb := &block{id: b.ID}
+		out.blocks = append(out.blocks, nb)
+		out.byID[b.ID] = nb
+	}
+	for i, b := range fn.Blocks {
+		l.cur = out.blocks[i]
+		l.made = map[int]bool{}
+		if b == fn.EntryBlock || (fn.EntryBlock == nil && i == 0) {
+			l.prologue()
+		}
+		for j, in := range b.Instructions {
+			l.pos = in.Pos
+			if err := l.instr(in, b.Instructions[j+1:]); err != nil {
+				return nil, fmt.Errorf("%s: %w", fn.Name, err)
+			}
+		}
+	}
+	// The entry block first: the state machine starts at case 0
+	if fn.EntryBlock != nil && len(out.blocks) > 0 && out.blocks[0].id != fn.EntryBlock.ID {
+		for i, b := range out.blocks {
+			if b.id == fn.EntryBlock.ID {
+				out.blocks[0], out.blocks[i] = out.blocks[i], out.blocks[0]
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func constOf(in *ir.Instruction) (ir.Constant, bool) {
+	if in.Op != ir.OpMov || len(in.Operands) != 1 {
+		return ir.Constant{}, false
+	}
+	c, ok := in.Operands[0].(ir.Constant)
+	return c, ok
+}
+
+func regOf(v ir.Value) (ir.Register, bool) {
+	switch x := v.(type) {
+	case ir.Register:
+		return x, true
+	case *ir.Register:
+		if x != nil {
+			return *x, true
+		}
+	}
+	return ir.Register{}, false
+}
+
+func (l *lowerer) emit(in *inst) *inst {
+	in.pos = l.pos
+	l.cur.insts = append(l.cur.insts, in)
+	return in
+}
+
+// prologue gives each captured variable its cell.
+func (l *lowerer) prologue() {
+	isParam := map[int]bool{}
+	for _, p := range l.out.params {
+		isParam[p] = true
+	}
+	for _, id := range sortedKeys(l.out.captured) {
+		init := v(valueNull)
+		if isParam[id] {
+			init = localOf(id)
+		}
+		l.emit(&inst{k: kCellNew, dest: id, args: []arg{init}})
+	}
+}
+
+func (l *lowerer) operand(op ir.Value) (arg, error) {
+	if rr, ok := regOf(op); ok {
+		return r(rr.ID), nil
+	}
+	c, ok := op.(ir.Constant)
+	if !ok {
+		return arg{}, fmt.Errorf("unsupported operand %T", op)
+	}
+	return l.constant(c)
+}
+
+func (l *lowerer) constant(c ir.Constant) (arg, error) {
+	switch c.Type {
+	case "Null":
+		return v(valueNull), nil
+	case "Bool":
+		if b, _ := c.Val.(bool); b {
+			return v(valueTrue), nil
+		}
+		return v(valueFalse), nil
+	case "Int":
+		n, ok := toInt64(c.Val)
+		if !ok {
+			return arg{}, fmt.Errorf("invalid integer constant %v", c.Val)
+		}
+		return v(boxInt(n)), nil
+	case "Float":
+		f, _ := c.Val.(float64)
+		return v(boxFloat(f)), nil
+	case "String":
+		s, _ := c.Val.(string)
+		return v(l.g.statics.str(s)), nil
+	}
+	switch x := c.Val.(type) {
+	case nil:
+		return v(valueNull), nil
+	case bool:
+		if x {
+			return v(valueTrue), nil
+		}
+		return v(valueFalse), nil
+	case int, int64:
+		n, _ := toInt64(x)
+		return v(boxInt(n)), nil
+	case float64:
+		return v(boxFloat(x)), nil
+	case string:
+		return v(l.g.statics.str(x)), nil
+	}
+	return arg{}, fmt.Errorf("unsupported constant %v of type %s", c.Val, c.Type)
+}
+
+func toInt64(v interface{}) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case int32:
+		return int64(n), true
+	case uint16:
+		return int64(n), true
+	case float64:
+		return int64(n), n == math.Trunc(n)
+	}
+	return 0, false
+}
+
+func dest(in *ir.Instruction) int {
+	if in.Dest == nil {
+		return 0
+	}
+	return in.Dest.ID
+}
+
+func (l *lowerer) args(ops []ir.Value) ([]arg, error) {
+	out := make([]arg, 0, len(ops))
+	for _, op := range ops {
+		a, err := l.operand(op)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (l *lowerer) blockArg(op ir.Value) (int, error) {
+	if b, ok := op.(*ir.BasicBlock); ok {
+		return b.ID, nil
+	}
+	return 0, fmt.Errorf("a jump to %T", op)
+}
+
+func (l *lowerer) rt(dest int, name string, args ...arg) *inst {
+	return l.emit(&inst{k: kRT, dest: dest, name: name, args: args})
+}
+
+func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
+	d := dest(in)
+	switch in.Op {
+	case ir.OpNop, ir.OpStage:
+		return nil
+
+	case ir.OpMov:
+		if _, isName := l.name[d]; isName {
+			if !l.used[d] {
+				return nil // only ever called
+			}
+			c, _ := constOf(in)
+			name, _ := c.Val.(string)
+			i, ok := l.g.funcIndex[name]
+			if !ok {
+				return fmt.Errorf("unsupported by the wasm backend: the host function %s as a value", name)
+			}
+			l.rt(d, "rt_func_value", raw(i))
+			return nil
+		}
+		a, err := l.operand(in.Operands[0])
+		if err != nil {
+			return err
+		}
+		l.emit(&inst{k: kMov, dest: d, args: []arg{a}})
+
+	case ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpDiv, ir.OpMod, ir.OpBitAnd, ir.OpBitOr, ir.OpBitXor,
+		ir.OpShl, ir.OpShr, ir.OpEq, ir.OpNeq, ir.OpLt, ir.OpLte, ir.OpGt, ir.OpGte:
+		a, err := l.args(in.Operands)
+		if err != nil {
+			return err
+		}
+		if len(a) != 2 {
+			return fmt.Errorf("%v with %d operands", in.Op, len(a))
+		}
+		l.emit(&inst{k: kBin, dest: d, op: in.Op, args: a})
+
+	case ir.OpNeg, ir.OpNot:
+		a, err := l.args(in.Operands)
+		if err != nil {
+			return err
+		}
+		l.emit(&inst{k: kUn, dest: d, op: in.Op, args: a})
+
+	case ir.OpJmp:
+		t, err := l.blockArg(in.Operands[0])
+		if err != nil {
+			return err
+		}
+		l.emit(&inst{k: kJmp, t1: t})
+
+	case ir.OpBr:
+		c, err := l.operand(in.Operands[0])
+		if err != nil {
+			return err
+		}
+		t1, err1 := l.blockArg(in.Operands[1])
+		t2, err2 := l.blockArg(in.Operands[2])
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("bad branch")
+		}
+		l.emit(&inst{k: kBr, args: []arg{c}, t1: t1, t2: t2})
+
+	case ir.OpRet:
+		ret := &inst{k: kRet}
+		if len(in.Operands) > 0 && in.Operands[0] != nil {
+			a, err := l.operand(in.Operands[0])
+			if err != nil {
+				return err
+			}
+			ret.args = []arg{a}
+		}
+		l.emit(ret)
+
+	case ir.OpTry:
+		h, err1 := l.blockArg(in.Operands[0])
+		b, err2 := l.blockArg(in.Operands[1])
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("bad try")
+		}
+		l.emit(&inst{k: kTry, t1: h, t2: b})
+
+	case ir.OpEndTry:
+		l.emit(&inst{k: kEndTry})
+
+	case ir.OpRethrow:
+		l.rt(0, "rt_rethrow")
+		l.emit(&inst{k: kRet})
+
+	case ir.OpCall:
+		return l.call(in, d)
+
+	case ir.OpNewStruct, ir.OpNewVariant:
+		name, _ := in.Operands[0].(ir.Constant).Val.(string)
+		kindNum := 1
+		if in.Op == ir.OpNewVariant {
+			kindNum = 2
+		}
+		fields := 0
+		for _, next := range rest {
+			if next.Op == ir.OpSetField && len(next.Operands) > 0 {
+				if rr, ok := regOf(next.Operands[0]); ok && rr.ID == d {
+					fields++
+				}
+			}
+		}
+		l.rt(d, "rt_new_object", raw(kindNum), v(l.g.statics.str(name)), raw(fields))
+		l.made[d] = true
+
+	case ir.OpSetField:
+		target, err := l.operand(in.Operands[0])
+		if err != nil {
+			return err
+		}
+		name, _ := in.Operands[1].(ir.Constant).Val.(string)
+		value, err := l.operand(in.Operands[2])
+		if err != nil {
+			return err
+		}
+		if l.made[target.reg] && !l.out.captured[target.reg] {
+			l.rt(0, "rt_init_field", target, v(l.g.statics.str(name)), value)
+		} else {
+			l.rt(0, "rt_set_field", target, v(l.g.statics.str(name)), value)
+		}
+
+	case ir.OpGetField, ir.OpGetMethod:
+		target, err := l.operand(in.Operands[0])
+		if err != nil {
+			return err
+		}
+		name, _ := in.Operands[1].(ir.Constant).Val.(string)
+		fn := "rt_get_field"
+		if in.Op == ir.OpGetMethod {
+			fn = "rt_get_method"
+		}
+		l.rt(d, fn, target, v(l.g.statics.str(name)))
+
+	case ir.OpNewArray:
+		capacity := 0
+		if len(in.Operands) > 0 {
+			if c, ok := in.Operands[0].(ir.Constant); ok {
+				n, _ := toInt64(c.Val)
+				capacity = int(n)
+			}
+		}
+		l.rt(d, "rt_new_array", raw(capacity))
+
+	case ir.OpGetIndex, ir.OpSetIndex, ir.OpLen, ir.OpPush:
+		a, err := l.args(in.Operands)
+		if err != nil {
+			return err
+		}
+		fn := map[ir.OpType]string{ir.OpGetIndex: "rt_get_index", ir.OpSetIndex: "rt_set_index", ir.OpLen: "rt_len", ir.OpPush: "rt_push"}[in.Op]
+		l.rt(d, fn, a...)
+
+	case ir.OpOnce:
+		return l.once(in, d)
+
+	case ir.OpMakeClosure:
+		return l.closure(in, d)
+
+	case ir.OpCloseUpvalues:
+		for _, op := range in.Operands {
+			if rr, ok := regOf(op); ok {
+				l.emit(&inst{k: kCellNew, dest: rr.ID, args: []arg{r(rr.ID)}})
+			}
+		}
+
+	case ir.OpLoadUpvalue:
+		n, _ := toInt64(in.Operands[0].(ir.Constant).Val)
+		l.emit(&inst{k: kLoadUp, dest: d, n: int(n)})
+
+	case ir.OpStoreUpvalue:
+		n, _ := toInt64(in.Operands[0].(ir.Constant).Val)
+		a, err := l.operand(in.Operands[1])
+		if err != nil {
+			return err
+		}
+		l.emit(&inst{k: kStoreUp, n: int(n), args: []arg{a}})
+
+	default:
+		return fmt.Errorf("unsupported by the wasm backend: %v at %v", in.Op, in.Pos)
+	}
+	return nil
+}
+
+func (l *lowerer) call(in *ir.Instruction, d int) error {
+	args, err := l.args(in.Operands[1:])
+	if err != nil {
+		return err
+	}
+	callee, _ := regOf(in.Operands[0])
+	name, known := l.name[callee.ID]
+	if !known {
+		f, err := l.operand(in.Operands[0])
+		if err != nil {
+			return err
+		}
+		l.emit(&inst{k: kDyn, dest: d, args: append([]arg{f}, args...)})
+		return nil
+	}
+	if _, defined := l.g.defined[name]; defined {
+		want := len(l.g.defined[name].Params)
+		if want != len(args) {
+			return fmt.Errorf("a call of %s with %d arguments, it takes %d", name, len(args), want)
+		}
+		l.emit(&inst{k: kCall, dest: d, name: name, args: args})
+		return nil
+	}
+	switch name {
+	case "println", "print", "panic":
+		texts := make([]arg, len(args))
+		for i, a := range args {
+			t := l.out.reg()
+			l.emit(&inst{k: kCall, dest: t, name: helperShow, args: []arg{a}})
+			texts[i] = r(t)
+		}
+		host := map[string]string{"println": "print_line", "print": "print", "panic": "panic"}[name]
+		l.emit(&inst{k: kHost, dest: d, name: host, args: texts})
+	case "toString", "__text":
+		if len(args) != 1 {
+			return fmt.Errorf("%s expects 1 argument", name)
+		}
+		l.emit(&inst{k: kCall, dest: d, name: helperText, args: args})
+	case "__slice":
+		l.rt(d, "rt_slice", args...)
+	case "__push":
+		l.rt(d, "rt_push_fn", args...)
+	case "std.result.protect":
+		l.emit(&inst{k: kCall, dest: d, name: helperProtect, args: args})
+	default:
+		if rt, ok := nativeIntrinsics[name]; ok {
+			l.rt(d, rt, args...)
+			return nil
+		}
+		l.emit(&inst{k: kHost, dest: d, name: name, args: args})
+	}
+	return nil
+}
+
+// once: the value of a constant, made the first time.
+//
+//	cur:  t = once_made(i); brzero t, make, done
+//	make: v = fn(); once_set(i, v, frozen); jmp done
+//	done: dest = once_get(i)
+func (l *lowerer) once(in *ir.Instruction, d int) error {
+	name, _ := in.Operands[0].(ir.Constant).Val.(string)
+	fn, ok := l.g.defined[name]
+	if !ok {
+		return fmt.Errorf("the constant made by %s has no function", name)
+	}
+	slot, seen := l.g.onceIndex[name]
+	if !seen {
+		slot = len(l.g.onceIndex)
+		l.g.onceIndex[name] = slot
+	}
+	frozen := 1
+	if strings.HasPrefix(name, resolve.VariablePrefix) {
+		frozen = 0
+	}
+	t := l.out.reg()
+	make, done := l.out.newBlock(), l.out.newBlock()
+	l.rt(t, "rt_once_made", raw(slot))
+	l.emit(&inst{k: kBrZero, args: []arg{r(t)}, t1: make.id, t2: done.id})
+
+	l.cur = make
+	value := l.out.reg()
+	l.emit(&inst{k: kCall, dest: value, name: fn.Name})
+	l.rt(0, "rt_once_set", raw(slot), r(value), raw(frozen))
+	l.emit(&inst{k: kJmp, t1: done.id})
+
+	l.cur = done
+	l.rt(d, "rt_once_get", raw(slot))
+	return nil
+}
+
+func (l *lowerer) closure(in *ir.Instruction, d int) error {
+	ref, _ := in.Operands[0].(ir.Constant)
+	name, _ := ref.Val.(string)
+	fn, ok := l.g.defined[name]
+	if !ok {
+		return fmt.Errorf("a closure of %s, which is not a function of the program", name)
+	}
+	caps := in.Operands[1:]
+	l.rt(d, "rt_new_func", raw(l.g.funcIndex[name]), raw(len(fn.Params)), v(l.g.statics.str(name)), raw(len(caps)))
+	for i, c := range caps {
+		cell := l.out.reg()
+		if rr, ok := regOf(c); ok {
+			l.emit(&inst{k: kCellRaw, dest: cell, args: []arg{localOf(rr.ID)}})
+		} else {
+			k, _ := c.(ir.Constant)
+			n, ok := toInt64(k.Val)
+			if !ok || k.Type != "Upvalue" {
+				return fmt.Errorf("cannot capture %v", c)
+			}
+			l.emit(&inst{k: kUpCell, dest: cell, n: int(n)})
+		}
+		l.emit(&inst{k: kSetUp, n: i, args: []arg{r(d), r(cell)}})
+	}
+	return nil
+}
+
+func sortedKeys(m map[int]bool) []int {
+	var keys []int
+	for k := range m {
+		keys = append(keys, k)
+	}
+	for i := 1; i < len(keys); i++ {
+		for j := i; j > 0 && keys[j-1] > keys[j]; j-- {
+			keys[j-1], keys[j] = keys[j], keys[j-1]
+		}
+	}
+	return keys
+}

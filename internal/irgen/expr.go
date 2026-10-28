@@ -13,11 +13,12 @@ import (
 )
 
 // compileExpr compiles an expression and returns the register containing the result
-func (fc *FunctionCompiler) compileExpr(expr ast.Expr) *ir.Register {
+func (fc *FunctionCompiler) compileExpr(expr ast.Expr) (reg *ir.Register) {
 	if expr == nil {
 		return nil
 	}
 	fc.setPos(expr)
+	defer func() { fc.noteType(reg, fc.gen.typeInfo.Types[expr]) }()
 
 	switch e := expr.(type) {
 	case *ast.Literal:
@@ -794,4 +795,35 @@ func (fc *FunctionCompiler) compileVariantTest(expr *ast.VariantTestExpr) *ir.Re
 	fn := fc.builder.CreateMov(ir.Constant{Val: TypeTestIntrinsic, Type: "FuncRef"})
 	desc := fc.builder.CreateMov(ir.Constant{Val: "{" + expr.Enum + "." + expr.Variant + "}", Type: "String"})
 	return fc.builder.CreateCall(fn, value, desc)
+}
+
+// noteType records what the type checker knows a register holds, when it
+// is a number, a boolean or a text (see ir.Function.Types). A register
+// seen with two types, or with any other, is left unknown: a variable
+// that is an Int? holds an Int where it was narrowed, and null elsewhere.
+func (fc *FunctionCompiler) noteType(reg *ir.Register, t types.Type) {
+	if reg == nil {
+		return
+	}
+	fn := fc.builder.Func
+	if fn.Types == nil {
+		fn.Types = map[int]string{}
+	}
+	name := ""
+	if p, ok := t.(*types.PrimitiveType); ok {
+		switch p.Name {
+		case types.PrimitiveInt:
+			name = "Int"
+		case types.PrimitiveFloat:
+			name = "Float"
+		case types.PrimitiveBool:
+			name = "Bool"
+		case types.PrimitiveString:
+			name = "String"
+		}
+	}
+	if have, seen := fn.Types[reg.ID]; seen && have != name {
+		name = ""
+	}
+	fn.Types[reg.ID] = name
 }

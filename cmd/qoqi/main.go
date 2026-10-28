@@ -146,10 +146,14 @@ func parseOptions(args []string) []string {
 		if arg == "--" && afterFile {
 			return append(rest, args[i+1:]...)
 		}
-		isOurs := name == "--heap-mb" || name == "--max-depth" || name == "--cpuprofile"
+		isOurs := name == "--heap-mb" || name == "--max-depth" || name == "--cpuprofile" || name == "--wasm"
 		ofTool := len(rest) >= 2 && rest[1] != "run"
 		if !strings.HasPrefix(arg, "--") || ((afterFile || ofTool) && !isOurs) {
 			rest = append(rest, arg)
+			continue
+		}
+		if name == "--wasm" {
+			useWasm = true
 			continue
 		}
 		if name == "--cpuprofile" {
@@ -306,6 +310,13 @@ func printHelp() {
 // compileSource runs the compilation pipeline on a .qi file. Diagnostics
 // are printed to stderr; the process exits if the program does not compile.
 func compileSource(inputFile string) *compiler.Result {
+	result, _ := compileSourceWith(inputFile)
+	return result
+}
+
+// compileSourceWith is compileSource, with the handler that holds the
+// source lines.
+func compileSourceWith(inputFile string) (*compiler.Result, *errors.Handler) {
 	programFile = inputFile
 	errs := errors.NewHandler()
 	result, err := compiler.CompileFileOptions(inputFile, projectOptions(inputFile), errs)
@@ -320,7 +331,7 @@ func compileSource(inputFile string) *compiler.Result {
 	if errs.HasErrors() {
 		exit(1)
 	}
-	return result
+	return result, errs
 }
 
 // newVM creates a virtual machine with the limits from the command line
@@ -349,6 +360,10 @@ var programFile string
 // cmdRun runs a program. An Int returned by main becomes the process exit
 // code; the run writes nothing of its own.
 func cmdRun(inputFile string) {
+	if useWasm || os.Getenv("QOQI_BACKEND") == "wasm" {
+		cmdRunWasm(inputFile)
+		return
+	}
 	chunk := compileSource(inputFile).Chunk
 	result, err := newVM().Exec(chunk)
 	runner.Finish(result, err, exit)

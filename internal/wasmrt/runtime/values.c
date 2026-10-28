@@ -1,0 +1,409 @@
+// Texts, arrays, objects and their shapes, functions and cells.
+#include "rt.h"
+
+void *memcpy(void *dst, const void *src, unsigned long n) {
+	u8 *d = dst;
+	const u8 *s = src;
+	while (n--) {
+		*d++ = *s++;
+	}
+	return dst;
+}
+
+void *memmove(void *dst, const void *src, unsigned long n) {
+	u8 *d = dst;
+	const u8 *s = src;
+	if (d < s) {
+		while (n--) {
+			*d++ = *s++;
+		}
+	} else {
+		d += n;
+		s += n;
+		while (n--) {
+			*--d = *--s;
+		}
+	}
+	return dst;
+}
+
+int memcmp(const void *a, const void *b, unsigned long n) {
+	const u8 *x = a, *y = b;
+	for (unsigned long i = 0; i < n; i++) {
+		if (x[i] != y[i]) {
+			return x[i] < y[i] ? -1 : 1;
+		}
+	}
+	return 0;
+}
+
+void *memset(void *dst, int c, unsigned long n) {
+	u8 *d = dst;
+	while (n--) {
+		*d++ = (u8)c;
+	}
+	return dst;
+}
+
+static Hdr *hdr_of(Value v) { return is_heap(v) ? (Hdr *)ptr_of(v) : NULLPTR; }
+
+String *string_of(Value v) {
+	Hdr *h = hdr_of(v);
+	return h && h->type == T_STRING ? (String *)h : NULLPTR;
+}
+Array *array_of(Value v) {
+	Hdr *h = hdr_of(v);
+	return h && h->type == T_ARRAY ? (Array *)h : NULLPTR;
+}
+Object *object_of(Value v) {
+	Hdr *h = hdr_of(v);
+	return h && h->type == T_OBJECT ? (Object *)h : NULLPTR;
+}
+Func *func_of(Value v) {
+	Hdr *h = hdr_of(v);
+	return h && h->type == T_FUNC ? (Func *)h : NULLPTR;
+}
+
+// ---- Texts ----
+
+String *new_string(const u8 *data, u32 len) {
+	String *s = gc_alloc(T_STRING, sizeof(String) + len);
+	s->len = len;
+	s->runes = -1;
+	if (data) {
+		memcpy(s->data, data, len);
+	}
+	return s;
+}
+
+u32 string_runes(String *s) {
+	if (s->runes < 0) {
+		u32 n = 0;
+		for (u32 i = 0; i < s->len; i++) {
+			if ((s->data[i] & 0xC0) != 0x80) {
+				n++;
+			}
+		}
+		s->runes = (i32)n;
+	}
+	return (u32)s->runes;
+}
+
+// The byte where the character at a position starts; the length for the
+// end.
+u32 string_offset(String *s, u32 i) {
+	if ((u32)s->runes == s->len) {
+		return i < s->len ? i : s->len;
+	}
+	u32 n = 0;
+	for (u32 b = 0; b < s->len; b++) {
+		if ((s->data[b] & 0xC0) != 0x80) {
+			if (n == i) {
+				return b;
+			}
+			n++;
+		}
+	}
+	return s->len;
+}
+
+int string_eq(String *a, String *b) {
+	if (a == b) {
+		return 1;
+	}
+	if (a->len != b->len) {
+		return 0;
+	}
+	for (u32 i = 0; i < a->len; i++) {
+		if (a->data[i] != b->data[i]) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+int string_cmp(String *a, String *b) {
+	u32 n = a->len < b->len ? a->len : b->len;
+	for (u32 i = 0; i < n; i++) {
+		if (a->data[i] != b->data[i]) {
+			return a->data[i] < b->data[i] ? -1 : 1;
+		}
+	}
+	return a->len < b->len ? -1 : a->len > b->len ? 1 : 0;
+}
+
+EXPORT(rt_string) Value rt_string(const u8 *data, u32 len) {
+	if (!gc_room(sizeof(String) + len)) {
+		return signal_gc();
+	}
+	return mk_ptr(new_string(data, len));
+}
+
+// For the host: where the bytes of a text are, and how many.
+EXPORT(rt_string_data) u32 rt_string_data(Value v) {
+	String *s = string_of(v);
+	return s ? (u32)s->data : 0;
+}
+EXPORT(rt_string_len) u32 rt_string_len(Value v) {
+	String *s = string_of(v);
+	return s ? s->len : 0;
+}
+
+// ---- Arrays ----
+
+EXPORT(rt_new_array) Value rt_new_array(u32 cap) {
+	if (cap > 1 << 16) {
+		cap = 1 << 16; // only a hint
+	}
+	if (!gc_room(sizeof(Array) + 8 + 8 * cap)) {
+		return signal_gc();
+	}
+	Array *a = gc_alloc(T_ARRAY, sizeof(Array));
+	if (cap) {
+		a->buf = gc_alloc(T_BUF, 8 + 8 * cap);
+		a->cap = cap;
+	}
+	return mk_ptr(a);
+}
+
+// Room for one more: false when a collection is wanted first.
+static int room_for_one(Buf **buf, u32 len, u32 *cap) {
+	if (len < *cap) {
+		return 1;
+	}
+	u32 ncap = *cap < 4 ? 4 : *cap * 2;
+	if (!gc_room(8 + 8 * ncap)) {
+		return 0;
+	}
+	Buf *b = gc_alloc(T_BUF, 8 + 8 * ncap);
+	if (*buf) {
+		memcpy(b->items, (*buf)->items, 8 * len);
+	}
+	*buf = b;
+	*cap = ncap;
+	return 1;
+}
+
+int array_push(Array *a, Value v) {
+	if (!room_for_one(&a->buf, a->len, &a->cap)) {
+		return 0;
+	}
+	a->buf->items[a->len++] = v;
+	return 1;
+}
+
+// ---- Shapes and objects ----
+
+void gc_keep_shape(Shape *s);
+
+static Shape *roots[4096];
+static u32 nroots;
+static Shape *plain;
+
+Shape *root_shape(String *type, int variant) {
+	if (!type) {
+		if (!plain) {
+			plain = gc_alloc(T_SHAPE, sizeof(Shape));
+			plain->h.flags |= F_PERM;
+			plain->root = plain;
+			gc_keep_shape(plain);
+		}
+		return plain;
+	}
+	for (u32 i = 0; i < nroots; i++) {
+		if ((roots[i]->type == type || string_eq(roots[i]->type, type)) && roots[i]->variant == (u32)variant) {
+			return roots[i];
+		}
+	}
+	Shape *s = gc_alloc(T_SHAPE, sizeof(Shape));
+	s->h.flags |= F_PERM;
+	s->type = type;
+	s->variant = (u32)variant;
+	s->root = s;
+	s->methods = (u32)-1;
+	gc_keep_shape(s);
+	if (nroots < 4096) {
+		roots[nroots++] = s;
+	}
+	return s;
+}
+
+i32 shape_slot(Shape *s, String *key) {
+	for (u32 i = 0; i < s->nkeys; i++) {
+		if (s->keys[i] == key) {
+			return (i32)i;
+		}
+	}
+	for (u32 i = 0; i < s->nkeys; i++) {
+		if (string_eq(s->keys[i], key)) {
+			return (i32)i;
+		}
+	}
+	return -1;
+}
+
+Shape *shape_with(Shape *s, String *key) {
+	for (Shape *c = s->child; c; c = c->sibling) {
+		String *last = c->keys[c->nkeys - 1];
+		if (last == key || string_eq(last, key)) {
+			return c;
+		}
+	}
+	Shape *c = gc_alloc(T_SHAPE, sizeof(Shape));
+	c->h.flags |= F_PERM;
+	c->type = s->type;
+	c->variant = s->variant;
+	c->root = s->root;
+	c->methods = s->methods;
+	c->nkeys = s->nkeys + 1;
+	Buf *keys = gc_alloc(T_BUF, 8 + 4 * c->nkeys);
+	keys->h.flags |= F_PERM;
+	c->keys = (String **)keys->items;
+	for (u32 i = 0; i < s->nkeys; i++) {
+		c->keys[i] = s->keys[i];
+	}
+	c->keys[s->nkeys] = key;
+	c->sibling = s->child;
+	s->child = c;
+	gc_keep_shape(c);
+	return c;
+}
+
+Value object_get(Object *o, String *key, int *found) {
+	i32 slot = shape_slot(o->shape, key);
+	*found = slot >= 0;
+	return slot >= 0 ? o->slots->items[slot] : V_NULL;
+}
+
+// object_set sets a field, adding it if the object has none of that name.
+// False when a collection is wanted first.
+int object_set(Object *o, String *key, Value v) {
+	i32 slot = shape_slot(o->shape, key);
+	if (slot >= 0) {
+		o->slots->items[slot] = v;
+		return 1;
+	}
+	if (!gc_room(sizeof(Shape) + 8 + 4 * (o->shape->nkeys + 1) + 8 + 8 * (o->cap * 2 + 4))) {
+		return 0;
+	}
+	room_for_one(&o->slots, o->len, &o->cap);
+	o->shape = shape_with(o->shape, key);
+	o->slots->items[o->len++] = v;
+	return 1;
+}
+
+// kind: 0 a plain object, 1 a value of a struct, 2 a value of an enum
+EXPORT(rt_new_object) Value rt_new_object(u32 kind, Value name, u32 nfields) {
+	if (!gc_room(sizeof(Object) + 8 + 8 * nfields + sizeof(Shape))) {
+		return signal_gc();
+	}
+	Shape *s = root_shape(kind ? string_of(name) : NULLPTR, kind == 2);
+	Object *o = gc_alloc(T_OBJECT, sizeof(Object));
+	o->shape = s;
+	if (nfields) {
+		o->slots = gc_alloc(T_BUF, 8 + 8 * nfields);
+		o->cap = nfields;
+	}
+	return mk_ptr(o);
+}
+
+// ---- Functions and cells ----
+
+EXPORT(rt_new_func) Value rt_new_func(u32 index, u32 arity, Value name, u32 nups) {
+	if (!gc_room(sizeof(Func) + 8 * nups)) {
+		return signal_gc();
+	}
+	Func *f = gc_alloc(T_FUNC, sizeof(Func) + 8 * nups);
+	f->index = index;
+	f->arity = arity;
+	f->name = string_of(name);
+	f->nups = nups;
+	for (u32 i = 0; i < nups; i++) {
+		f->ups[i] = V_NULL;
+	}
+	return mk_ptr(f);
+}
+
+EXPORT(rt_new_cell) Value rt_new_cell(Value v) {
+	if (!gc_room(sizeof(Cell))) {
+		return signal_gc();
+	}
+	Cell *c = gc_alloc(T_CELL, sizeof(Cell));
+	c->value = v;
+	return mk_ptr(c);
+}
+
+// ---- Constants ----
+
+// freeze_value makes a value, and everything it holds, read-only.
+void freeze_value(Value v) {
+	Value pending[256];
+	u32 n = 0;
+	pending[n++] = v;
+	while (n) {
+		Value x = pending[--n];
+		if (!is_heap(x)) {
+			continue;
+		}
+		Hdr *h = ptr_of(x);
+		if (h->flags & (F_FROZEN | F_STATIC)) {
+			continue;
+		}
+		h->flags |= F_FROZEN;
+		if (h->type == T_ARRAY) {
+			Array *a = (Array *)h;
+			for (u32 i = 0; i < a->len && n < 256; i++) {
+				pending[n++] = a->buf->items[i];
+			}
+		} else if (h->type == T_OBJECT) {
+			Object *o = (Object *)h;
+			for (u32 i = 0; i < o->len && n < 256; i++) {
+				pending[n++] = o->slots->items[i];
+			}
+		}
+	}
+}
+
+// ---- Names of types, for messages ----
+
+const char *type_name(Value v, u32 *len) {
+	const char *s;
+	if (is_int(v)) {
+		s = "Int";
+	} else if (is_bool(v)) {
+		s = "Bool";
+	} else if (is_null(v)) {
+		s = "null";
+	} else if (is_number(v)) {
+		s = "Float";
+	} else {
+		Hdr *h = ptr_of(v);
+		switch (h->type) {
+		case T_STRING:
+			s = "String";
+			break;
+		case T_ARRAY:
+			s = "array";
+			break;
+		case T_OBJECT: {
+			Shape *sh = ((Object *)h)->shape;
+			if (sh->type) {
+				*len = sh->type->len;
+				return (const char *)sh->type->data;
+			}
+			s = "struct";
+			break;
+		}
+		case T_FUNC:
+			s = "function";
+			break;
+		case T_INDEX:
+			s = "index";
+			break;
+		default:
+			s = "unknown";
+		}
+	}
+	*len = cstrlen(s);
+	return s;
+}

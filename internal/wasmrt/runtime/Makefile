@@ -1,0 +1,13 @@
+# The runtime that lives in the WebAssembly module of a program. The .wasm
+# is committed, so building qoqi needs no C compiler; run `make` here after
+# changing a .c file (clang 16 or later, with wasm-ld).
+CLANG ?= clang
+CFLAGS = --target=wasm32 -O2 -nostdlib -fno-builtin -ffreestanding -mbulk-memory \
+	-Wall -Wextra -Wno-unused-parameter -std=c11
+LDFLAGS = -Wl,--no-entry -Wl,--export=__heap_base -Wl,--export-memory \
+	-Wl,--global-base=1024 -Wl,-z,stack-size=262144 -Wl,--allow-undefined-file=host.syms
+
+SOURCES = heap.c values.c text.c errors.c ops.c methods.c tasks.c natives.c
+
+runtime.wasm: $(SOURCES) rt.h host.syms
+	$(CLANG) $(CFLAGS) $(LDFLAGS) -o $@ $(SOURCES)
