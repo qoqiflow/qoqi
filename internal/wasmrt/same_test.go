@@ -95,3 +95,31 @@ fn main() {
 }
 `)
 }
+
+// Long texts are joined as ropes, written out when read: appended to,
+// prepended to, read in the middle, compared, used as keys.
+func TestRopesAsTheVM(t *testing.T) {
+	sameAsVM(t, `import std.dict;
+
+fn main() {
+    let s = "";
+    for i in 0..3000 {
+        s = s + "ab" + toString(i % 10);
+        if i % 997 == 0 {
+            println(s.len(), s.substring(s.len() - 4, s.len()));
+        }
+    }
+    let p = "";
+    for i in 0..2000 {
+        p = toString(i % 7) + p;
+    }
+    println(p.len(), p.substring(0, 12), p == p + "", (s + p).len());
+    let d = dict.empty<Int>();
+    d.set(s, 1);
+    d.set(p, 2);
+    println(d.getOr(s, 0), d.getOr(p, 0), s.indexOf("9ab0"), "é" + s.substring(0, 3));
+    let parts = (s + "," + p).split(",");
+    println(parts.len(), parts[1].len(), s.upper().substring(0, 6));
+}
+`)
+}

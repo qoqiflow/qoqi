@@ -18,6 +18,7 @@ const (
 	tArray  = 2
 	tObject = 3
 	tFunc   = 4
+	tRope   = 10
 )
 
 const maxDepth = 64
@@ -35,7 +36,7 @@ func (m *Machine) toVMOn(target *vm.VM, v uint64, depth int) (vm.Value, error) {
 	at := uint32(v & payloadMask)
 	typ, _ := m.mem.ReadByte(at)
 	switch typ {
-	case tString:
+	case tString, tRope:
 		return target.MakeString(m.stringAt(v))
 	case tArray:
 		n, buf := m.u32(at+8), m.u32(at+16)

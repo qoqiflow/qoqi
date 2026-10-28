@@ -313,6 +313,17 @@ static void trace(Hdr *h) {
 	case T_CELL:
 		mark_value(((Cell *)h)->value);
 		break;
+	case T_ROPE: {
+		Rope *r = (Rope *)h;
+		if (r->left) {
+			mark_ptr((u32)r->left);
+			mark_ptr((u32)r->right);
+		}
+		if (r->flat) {
+			mark_ptr((u32)r->flat);
+		}
+		break;
+	}
 	case T_SHAPE: {
 		Shape *s = (Shape *)h;
 		mark_ptr((u32)s->type);

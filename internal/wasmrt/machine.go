@@ -94,7 +94,7 @@ func machineOf(ctx context.Context) *Machine { return ctx.Value(machineKey{}).(*
 func compiledOf(ctx context.Context, res *wasmgen.Result) (*compiledProgram, error) {
 	sharedOnce.Do(func() {
 		shared = wazero.NewRuntime(context.Background())
-		rtCompiled, rtErr = shared.CompileModule(context.Background(), runtimeWasm)
+		rtCompiled, rtErr = shared.CompileModule(countingCtx(context.Background()), runtimeWasm)
 	})
 	if rtErr != nil {
 		return nil, fmt.Errorf("the runtime: %w", rtErr)
@@ -106,7 +106,7 @@ func compiledOf(ctx context.Context, res *wasmgen.Result) (*compiledProgram, err
 	if err != nil {
 		return nil, fmt.Errorf("the host module: %w", err)
 	}
-	program, err := shared.CompileModule(ctx, res.Wasm)
+	program, err := shared.CompileModule(countingCtx(ctx), res.Wasm)
 	if err != nil {
 		return nil, fmt.Errorf("the program: %w", err)
 	}
@@ -347,6 +347,7 @@ func (m *Machine) Close() {
 		}
 	}
 	m.stopHooks()
+	printCounts()
 	if m.natives != nil {
 		// What the natives' VM holds of the machine: the VM may outlive it
 		m.natives.SetBlocking(nil)
@@ -717,7 +718,11 @@ func (m *Machine) stringAt(v uint64) string {
 		return ""
 	}
 	at := uint32(v & payloadMask)
-	if b, _ := m.mem.ReadByte(at); b != tString {
+	switch b, _ := m.mem.ReadByte(at); b {
+	case tString:
+	case tRope:
+		at = uint32(m.rtCall("rt_flat", v)) // written out, once
+	default:
 		return ""
 	}
 	n := m.u32(at + 8)

@@ -63,6 +63,7 @@ enum {
 	T_SHAPE = 7,  // never freed
 	T_INDEX = 8,  // where the keys of a large dictionary are
 	T_HOST = 9,   // a value the host keeps (a handle)
+	T_ROPE = 10,  // a long text joined of two, not written out yet
 };
 
 enum {
@@ -90,6 +91,19 @@ typedef struct {
 	Hdr h;
 	Value items[];
 } Buf;
+
+// A text made by joining two long ones is the two, until its bytes are
+// asked for (string_of): then they are written out once, kept in flat.
+// len and runes are where a String has them.
+typedef struct {
+	Hdr h;
+	u32 len;
+	i32 runes;
+	Hdr *left, *right; // texts or ropes; NULLPTR once written out
+	String *flat;
+} Rope;
+
+#define ROPE_MIN 1024
 
 typedef struct {
 	Hdr h;
@@ -184,6 +198,9 @@ extern u32 heap_lo, heap_top;
 // values.c
 String *new_string(const u8 *data, u32 len);
 String *string_of(Value v);
+int is_text(Value v);              // a text, written out or not
+Value join_texts(Value a, Value b); // texts both: a rope when long
+Value concat(String *a, String *b);
 Array *array_of(Value v);
 Object *object_of(Value v);
 Func *func_of(Value v);
