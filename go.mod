@@ -5,6 +5,7 @@ go 1.25.0
 require (
 	github.com/go-sql-driver/mysql v1.9.3
 	github.com/jackc/pgx/v5 v5.9.1
+	github.com/tetratelabs/wazero v1.11.0
 	modernc.org/sqlite v1.40.1
 )
 
