@@ -552,13 +552,16 @@ func (d *Daemon) Follow() error {
 	if d.Deployments == nil || d.Open == nil {
 		return nil
 	}
+	d.mu.Lock()
+	seen := d.followed
+	d.mu.Unlock()
+	if newest, err := d.Deployments.LastDeploy(); err != nil || newest <= seen {
+		return err
+	}
 	history, err := d.Deployments.History("", false)
 	if err != nil || len(history) == 0 {
 		return err
 	}
-	d.mu.Lock()
-	seen := d.followed
-	d.mu.Unlock()
 	if history[len(history)-1].Seq <= seen {
 		return nil
 	}

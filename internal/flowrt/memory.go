@@ -551,6 +551,9 @@ type Deployments interface {
 	Deployments() ([]Deployed, error)
 	History(name string, packages bool) ([]Deployed, error)
 	Deploy(seq int64) (Deployed, bool)
+	// LastDeploy is the seq of the last deploy, 0 before the first: what
+	// a daemon asks every second, for one deployed by another
+	LastDeploy() (int64, error)
 }
 
 func (m *Memory) PutDeployment(d Deployed) (int64, error) {
@@ -593,6 +596,12 @@ func (m *Memory) History(name string, packages bool) ([]Deployed, error) {
 		}
 	}
 	return out, nil
+}
+
+func (m *Memory) LastDeploy() (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return int64(len(m.deployed)), nil
 }
 
 func (m *Memory) Deploy(seq int64) (Deployed, bool) {

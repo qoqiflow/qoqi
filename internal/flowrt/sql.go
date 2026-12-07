@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -692,12 +693,20 @@ func (s *SQL) List(flow string, status Status) []*Instance {
 // ChangedSince gives the instances written since a moment, by the index
 // on changed: what a daemon that looked at them all then has not seen.
 func (s *SQL) ChangedSince(since int64) []*Instance {
-	rows, err := s.db.Query(s.q(`SELECT id, flow, status, wake_at, row, cancel FROM instances WHERE changed >= ? ORDER BY id`), since)
+	rows, err := s.db.Query(s.q(changedSince), since)
 	if err != nil {
 		return nil
 	}
-	return instancesOf(rows)
+	out := instancesOf(rows)
+	slices.SortFunc(out, func(a, b *Instance) int { return strings.Compare(a.ID, b.ID) })
+	return out
 }
+
+// changedSince asks the index on changed, and orders nothing: ordered by
+// id, SQLite walks the key instead, every row, and reads each row's state
+// to find its stamp, the last column; twenty times a second, a daemon
+// with nothing to do read all its instances' states, megabytes each time
+const changedSince = `SELECT id, flow, status, wake_at, row, cancel FROM instances WHERE changed >= ?`
 
 // instancesOf reads the instances of a query of List or ChangedSince.
 func instancesOf(rows *sql.Rows) []*Instance {
@@ -843,6 +852,14 @@ func (s *SQL) History(name string, packages bool) ([]Deployed, error) {
 		return s.deploys(`SELECT ` + columns + ` FROM deploys ORDER BY seq`)
 	}
 	return s.deploys(`SELECT `+columns+` FROM deploys WHERE name = ? ORDER BY seq`, name)
+}
+
+// LastDeploy reads the key alone: a row's lock and report come after its
+// package, and reading them, every second, read every package deployed
+func (s *SQL) LastDeploy() (int64, error) {
+	var seq sql.NullInt64
+	err := s.db.QueryRow(s.q(`SELECT MAX(seq) FROM deploys`)).Scan(&seq)
+	return seq.Int64, err
 }
 
 // Deploy is one deploy, with what was deployed.
