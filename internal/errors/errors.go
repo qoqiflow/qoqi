@@ -173,6 +173,12 @@ func (h *Handler) linesFor(tok token.Token, fallback map[int]string) map[int]str
 	return fallback
 }
 
+// Scratch returns an empty handler that quotes the same files: for a stage
+// whose diagnostics are kept only in part.
+func (h *Handler) Scratch() *Handler {
+	return &Handler{Diagnostics: make([]Diagnostic, 0), sources: h.sources}
+}
+
 func (h *Handler) Add(d Diagnostic) {
 	h.Diagnostics = append(h.Diagnostics, d)
 }

@@ -215,6 +215,22 @@ func writeTypes(w *byteWriter, decls map[string]*TypeDecl) {
 			w.string(v.Name)
 			strings(v.Values)
 		}
+		w.uint32(len(d.Methods))
+		for _, m := range d.Methods {
+			w.string(m.Name)
+			w.uint32(len(m.Params))
+			for _, p := range m.Params {
+				w.string(p.Name)
+				w.string(p.Code)
+			}
+			w.string(m.Returns)
+			flag(m.Static)
+			flag(m.Public)
+			flag(m.Generic)
+			w.string(m.Trait)
+			w.string(m.Call)
+		}
+		strings(d.Traits)
 	}
 }
 
@@ -252,7 +268,7 @@ func readTypes(r *byteReader, chunk *Chunk) error {
 		n, err = r.uint32(what)
 		return n != 0
 	}
-	n := count("types", 24)
+	n := count("types", 32)
 	for i := 0; i < n && err == nil; i++ {
 		d := &TypeDecl{Code: text("type code"), Name: text("type name")}
 		d.Args = texts("type arguments")
@@ -272,6 +288,22 @@ func readTypes(r *byteReader, chunk *Chunk) error {
 			v.Values = texts("variant values")
 			d.Variants = append(d.Variants, v)
 		}
+		methods := count("methods", 32)
+		for j := 0; j < methods && err == nil; j++ {
+			m := MethodDecl{Name: text("method name")}
+			params := count("parameters", 8)
+			for k := 0; k < params && err == nil; k++ {
+				m.Params = append(m.Params, ParamDecl{Name: text("parameter name"), Code: text("parameter type")})
+			}
+			m.Returns = text("method result")
+			m.Static = flag("static")
+			m.Public = flag("pub")
+			m.Generic = flag("generic")
+			m.Trait = text("trait")
+			m.Call = text("method call")
+			d.Methods = append(d.Methods, m)
+		}
+		d.Traits = texts("traits")
 		if err == nil {
 			if chunk.Types == nil {
 				chunk.Types = make(map[string]*TypeDecl)

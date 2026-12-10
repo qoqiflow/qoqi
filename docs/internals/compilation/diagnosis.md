@@ -124,7 +124,7 @@ that detects the problem.
 | `E2030` | Enum used wrongly: unknown variant, wrong number of values, type argument nothing determines, the enum as a value |
 | `E2031` | Constant defined in terms of itself |
 | `E2032` | Value of a constant, or of an annotation, that is not made of literals, operators and constants |
-| `E2048` | Annotation of a struct not declared `@Annotation`, in a place its `on` does not list, or written twice when it is not `repeatable` (`internal/types/annotations.go`) |
+| `E2048` | Annotation of a struct not declared `@Annotation`, in a place its `on` does not list, or written twice when it is not `repeatable`; `on` not written as an array of targets, `repeatable` not as `true` or `false` (`internal/types/annotations.go`) |
 | `E2049` | Call of an extern function with type parameters whose type arguments nothing says (`internal/types/reflect.go`) |
 
 ### E3xxx — Monomorphization (`internal/monomorph`)
@@ -132,7 +132,7 @@ that detects the problem.
 | Code | Meaning |
 |------|---------|
 | `E3001` | Generic function called without type arguments where the arguments do not determine them |
-| `E3002` | A generic function whose instances each need a larger one, without end (`f<T>` calling `f<[T]>`) |
+| `E3002` | A generic function whose instances each need a larger one, without end (`f<T>` calling `f<[T]>`); also a type looked at as a value whose fields name ever larger types of one declaration (`struct Nest<T> { inner: Nest<[T]>?; }`, `internal/types/reflect.go`) |
 | `E3003` | Number of type arguments differs from the number of type parameters |
 
 ### E4xxx — Desugaring and closure analysis

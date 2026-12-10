@@ -16,6 +16,11 @@ type TypeDecl struct {
 	Annotations []string // The functions that make its annotations
 	Fields      []FieldDecl
 	Variants    []VariantDecl
+
+	// Told when the program asks for them (reflect.Type.methods()): the
+	// methods of the type, and the traits it implements
+	Methods []MethodDecl
+	Traits  []string
 }
 
 // FieldDecl is a field of a struct.
@@ -31,4 +36,27 @@ type FieldDecl struct {
 type VariantDecl struct {
 	Name   string
 	Values []string
+}
+
+// MethodDecl is a method of a struct or an enum, or a function of its type
+// (static), with the codes of its parameters and of what it returns.
+type MethodDecl struct {
+	Name    string
+	Params  []ParamDecl
+	Returns string
+	Static  bool
+	Public  bool   // pub, or of a trait
+	Generic bool   // with type parameters of its own
+	Trait   string // The trait it is of, "" for one of the type's own
+
+	// The function that calls it, given the value it is called on (null
+	// for a static one) and an array of its arguments: "" when it cannot
+	// be called so, generic or not pub outside the program's own module
+	Call string
+}
+
+// ParamDecl is a parameter of a method.
+type ParamDecl struct {
+	Name string
+	Code string
 }

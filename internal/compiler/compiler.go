@@ -223,12 +223,28 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	if failed() {
 		return result
 	}
-	table, typeInfo = reanalyze(prog)
+	table, typeInfo = reanalyzeReporting(prog, errs, types.ErrGenericExtern, types.ErrEndlessTypes)
+	if failed() {
+		return result
+	}
 
 	// The types the program looks at as values, with the functions that
 	// make the default values of their fields and their annotations
-	declared := declareTypes(prog, typeInfo)
+	if asks := typeInfo.Asks; asks != (types.Reflection{}) {
+		// The program asks more of its types: the checker is told
+		table, typeInfo = reanalyzeReflecting(prog, asks)
+	}
+	callers := false
+	declared := declareTypes(prog, typeInfo, &callers)
 	if declared != nil {
+		table, typeInfo = reanalyze(prog)
+	}
+	if callers {
+		// They call methods, which may be made for their types
+		prog = mono.Continue(typeInfo, table)
+		if failed() {
+			return result
+		}
 		table, typeInfo = reanalyze(prog)
 	}
 
@@ -372,6 +388,36 @@ func giveEqualMethods(prog *ast.Program) {
 // stage. The source program already passed both checks, so diagnostics here
 // would only describe compiler-generated code and are discarded; anything
 // that is really unusable is caught again by IR generation.
+// reanalyzeReporting is reanalyze, which also reports what it finds of
+// the problems with those codes: the ones only the copies of generic
+// functions show, such as what a call of reflect.codeOf<T>() is for.
+func reanalyzeReporting(prog *ast.Program, errs *errors.Handler, codes ...string) (*resolve.Table, *types.Info) {
+	scratch := errs.Scratch()
+	table := resolve.NewResolver(scratch).Resolve(prog)
+	typeInfo := types.NewChecker(prog, table, scratch).Check()
+	seen := map[string]bool{}
+	for _, d := range scratch.Diagnostics {
+		key := fmt.Sprintf("%s %v %s", d.Code, d.Pos, d.Message)
+		for _, code := range codes {
+			if d.Code == code && !seen[key] {
+				seen[key] = true
+				errs.Add(d)
+			}
+		}
+	}
+	return table, typeInfo
+}
+
+// reanalyzeReflecting is reanalyze, telling the runtime what the program
+// asks of its types (see types.Reflection).
+func reanalyzeReflecting(prog *ast.Program, asks types.Reflection) (*resolve.Table, *types.Info) {
+	scratch := errors.NewHandler()
+	table := resolve.NewResolver(scratch).Resolve(prog)
+	checker := types.NewChecker(prog, table, scratch)
+	checker.Reflect(asks)
+	return table, checker.Check()
+}
+
 func reanalyze(prog *ast.Program) (*resolve.Table, *types.Info) {
 	scratch := errors.NewHandler()
 	table := resolve.NewResolver(scratch).Resolve(prog)

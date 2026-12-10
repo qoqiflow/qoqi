@@ -601,3 +601,22 @@ impl Flow<Int> for Reminder {
     }
 }`)
 }
+
+// A default value json.decode gives a field is called by std.reflect,
+// which the program does not see calling it: it is reached all the same.
+func TestReflectedDefaults(t *testing.T) {
+	got := found(t, reminder+`
+struct Settings {
+    name: String;
+    count: Int = os.args().len();
+}
+
+impl Flow<Void> for Reminder {
+    fn run() {
+        let settings = json.decode<Settings>("{\"name\": \"a\"}");
+    }
+}`)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "F0001 6: a flow reaches the process and other programs outside a step | 'the default value of Settings.count' is called by Field.defaultValue") {
+		t.Errorf("expected the default value reaching the world, got:\n  %s", strings.Join(got, "\n  "))
+	}
+}

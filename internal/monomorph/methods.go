@@ -31,6 +31,7 @@ type needed struct {
 func (m *Monomorphizer) collectSpecialized() {
 	m.specialized = map[string]map[string]*needed{}
 	m.madeMethods = map[string]string{}
+	needsTypes := m.needingTypes()
 	for _, decl := range m.prog.Decls {
 		impl, ok := decl.(*ast.ImplDecl)
 		if !ok || impl.TraitName != "" {
@@ -39,7 +40,7 @@ func (m *Monomorphizer) collectSpecialized() {
 			continue
 		}
 		for _, method := range impl.Methods {
-			if !ast.MadeForEachType(method, impl) {
+			if !ast.MadeForEachType(method, impl, needsTypes) {
 				continue
 			}
 			if m.specialized[impl.StructName] == nil {
@@ -48,6 +49,49 @@ func (m *Monomorphizer) collectSpecialized() {
 			m.specialized[impl.StructName][method.Name] = &needed{impl: impl, method: method, pristine: (&ast.Cloner{}).Fn(method)}
 		}
 	}
+}
+
+// needingTypes are the names of the functions that need to know what
+// their type parameters are: a generic extern function, which is given
+// their codes (reflect.codeOf<T>), and a generic function that calls one
+// with types naming its own (reflect.typeOf<T>, json.decode<T>).
+func (m *Monomorphizer) needingTypes() map[string]bool {
+	needs := map[string]bool{}
+	var fns []*ast.FnDecl
+	for _, decl := range m.prog.Decls {
+		// Not the copies in m.generics: the names of these are resolved
+		if fn, ok := decl.(*ast.FnDecl); ok && len(fn.TypeParams) > 0 && fn.Body != nil {
+			fns = append(fns, fn)
+		}
+	}
+	// The extern ones are not declarations of the program: the calls say
+	for _, fn := range fns {
+		ast.Walk(fn.Body, func(e ast.Expr) {
+			call, ok := e.(*ast.CallExpr)
+			if !ok {
+				return
+			}
+			ident, ok := call.Func.(*ast.Ident)
+			if !ok || m.resolveTable == nil {
+				return
+			}
+			if sym := m.resolveTable.Defs[ident]; sym != nil {
+				if decl, ok := sym.Decl.(*ast.FnDecl); ok && decl.Extern && len(decl.TypeParams) > 0 {
+					needs[ident.Name] = true
+				}
+			}
+		}, func(ast.Stmt) {})
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range fns {
+			if !needs[fn.Name] && ast.CastsToParams(&ast.FnDecl{TypeParams: fn.TypeParams, Body: fn.Body}, nil, needs) {
+				needs[fn.Name] = true
+				changed = true
+			}
+		}
+	}
+	return needs
 }
 
 // specializeMethods makes the methods the calls whose receiver is known

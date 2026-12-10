@@ -12,6 +12,12 @@
 
 import std.dict;
 import std.dict.{Dict};
+import std.list;
+import std.list.{List};
+import std.set;
+import std.set.{Set};
+import std.map;
+import std.map.{Map};
 import std.result.{Result};
 import std.strings;
 import std.math;
@@ -557,10 +563,13 @@ pub fn itemsOf(value: Json) -> [Json]? {
 // does not have is passed over; a field that is optional is null when its
 // key is missing or null, one with a value of its own keeps it when its
 // key is missing, and any other has to be there. Int, Float, String and
-// Bool are read from their kind of JSON, [T] from an array, Dict<V> from
-// an object, T? from null or what T is read from, and a field of type
-// Json takes whatever is there. A field written priv keeps its default
-// value. A variant of an enum is read from what encode writes of it.
+// Bool are read from their kind of JSON, [T], List<T> and Set<T> from an
+// array, Dict<V> from an object, Map<K, V> from an object when K is
+// String and from an array of [key, value] pairs otherwise, T? from null
+// or what T is read from, and a field of type Json takes whatever is
+// there. A field written priv or @Skip keeps its default value: a struct
+// with one that has none, and is not optional, cannot be read. A variant
+// of an enum is read from what encode writes of it.
 //
 // What a type is made of is asked of std.reflect, once for each type.
 
@@ -576,7 +585,8 @@ pub struct Key {
 }
 
 // A field that is neither read from a document nor written to one: it
-// keeps its default value, or null.
+// keeps its default value, or is null when it is optional. A field that
+// has neither cannot be skipped: decode says so.
 @Annotation { on: [Target.Field] }
 pub struct Skip {}
 
@@ -698,7 +708,9 @@ fn read(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
         }
 
         case Kind.Struct: {
-            if type.name() == "std.dict.Dict" {
+            let name = type.name();
+
+            if name == "std.dict.Dict" {
                 let fields = readFields(value, path)?;
                 let element = type.args()[0];
                 let made = dict.empty<Any>();
@@ -708,6 +720,31 @@ fn read(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
                 }
 
                 return Ok(made);
+            }
+
+            if name == "std.list.List" || name == "std.set.Set" {
+                let items = value.items();
+
+                if items == null {
+                    return Err(expected("Array", value, path));
+                }
+
+                let element = type.args()[0];
+                let made: [Any] = [];
+
+                for at, item in items {
+                    made.push(read(element, item, "${path}[${at}]")?);
+                }
+
+                if name == "std.list.List" {
+                    return Ok(list.of(made));
+                }
+
+                return Ok(set.of(made));
+            }
+
+            if name == "std.map.Map" {
+                return readMap(type, value, path);
             }
 
             return readStruct(type, value, path);
@@ -786,14 +823,62 @@ fn readStruct(type: Type, value: Json, path: String) -> Result<Any, DecodeError>
             values.push(read(slot.field.type, found, keyPath(path, slot.key))?);
         } else if slot.field.hasDefault() {
             values.push(slot.field.defaultValue());
-        } else if slot.optional || !slot.read {
+        } else if slot.optional {
             values.push(null);
+        } else if slot.field.isPrivate() {
+            // Only the module of the struct says what it holds
+            return Err(DecodeError {
+                path: path,
+                message: "${type} cannot be read: its field ${slot.field.name} is priv and has no default value",
+            });
+        } else if !slot.read {
+            return Err(DecodeError {
+                path: path,
+                message: "${type} cannot be read: its field ${slot.field.name} is skipped and has no default value",
+            });
         } else {
             return Err(DecodeError { path: keyPath(path, slot.key), message: "missing" });
         }
     }
 
     return Ok(type.make(values));
+}
+
+// A Map<K, V>: from an object when its keys are texts, else from an array
+// of [key, value] pairs, as encode writes it.
+fn readMap(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
+    let keys = type.args()[0];
+    let values = type.args()[1];
+    let made = map.empty<Any, Any>();
+
+    if keys.kind() == Kind.String {
+        let fields = readFields(value, path)?;
+
+        for (key, item) in fields.entries() {
+            made.set(key, read(values, item, keyPath(path, key))?);
+        }
+
+        return Ok(made);
+    }
+
+    let pairs = value.items();
+
+    if pairs == null {
+        return Err(expected("Array of [key, value]", value, path));
+    }
+
+    for at, pair in pairs {
+        let both = pair.items();
+        let here = "${path}[${at}]";
+
+        if both == null || both.len() != 2 {
+            return Err(expected("[key, value]", pair, here));
+        }
+
+        made.set(read(keys, both[0], "${here}[0]")?, read(values, both[1], "${here}[1]")?);
+    }
+
+    return Ok(made);
 }
 
 // A value of an enum, from what encode writes of it: the name of a
@@ -926,8 +1011,9 @@ fn kindOf(value: Json) -> String {
 // --- Writing data as a document ---
 
 // A value as JSON: a number, a text, a truth, null; an array as an
-// array, a Dict as an object, a struct as an object of its fields in the
-// order they are declared, and a Json as it is. A field written priv or
+// array, a List or a Set as an array, a Dict as an object, a Map as
+// decode reads it, a struct as an object of its fields in the order they
+// are declared, and a Json as it is. A field written priv or
 // @Skip is left out, one written @Key has that key. A variant of an enum
 // that holds nothing is its name, one that holds values
 // {"Name": [values]}; a tuple is an array. A function is null.
@@ -977,7 +1063,9 @@ fn write(type: Type, value: Any) -> Json {
         }
 
         case Kind.Struct: {
-            if type.name() == "std.dict.Dict" {
+            let name = type.name();
+
+            if name == "std.dict.Dict" {
                 let element = type.args()[0];
                 let fields = dict.empty<Json>();
 
@@ -986,6 +1074,42 @@ fn write(type: Type, value: Any) -> Json {
                 }
 
                 return Json.Object(fields);
+            }
+
+            if name == "std.list.List" || name == "std.set.Set" {
+                let element = type.args()[0];
+                let items: [Json] = [];
+                let all = name == "std.list.List" ? (value as List<Any>).toArray() : (value as Set<Any>).items();
+
+                for item in all {
+                    items.push(write(element, item));
+                }
+
+                return Json.Array(items);
+            }
+
+            if name == "std.map.Map" {
+                let keys = type.args()[0];
+                let values = type.args()[1];
+                let entries = (value as Map<Any, Any>).entries();
+
+                if keys.kind() == Kind.String {
+                    let fields = dict.empty<Json>();
+
+                    for (key, item) in entries {
+                        fields.set(key as String, write(values, item));
+                    }
+
+                    return Json.Object(fields);
+                }
+
+                let pairs: [Json] = [];
+
+                for (key, item) in entries {
+                    pairs.push(Json.Array([write(keys, key), write(values, item)]));
+                }
+
+                return Json.Array(pairs);
             }
 
             let fields = dict.empty<Json>();

@@ -140,7 +140,28 @@ func (m *Monomorphizer) Monomorphize() (*ast.Program, *MonomorphizationInfo) {
 	// Collect all generic declarations
 	m.collectGenerics()
 	m.collectSpecialized()
+	m.rounds()
 
+	// Build the result info
+	info := NewMonomorphizationInfo()
+	info.Generated = m.generated
+
+	return m.prog, info
+}
+
+// Continue makes what the declarations added to the program since
+// Monomorphize need, with what is known of the program now: the
+// functions the compiler writes for reflection call methods that may be
+// made again for each type (see compiler/reflect.go). It works from the
+// declarations as they were before anything was rewritten, as the first
+// time.
+func (m *Monomorphizer) Continue(typeInfo *types.Info, resolveTable *resolve.Table) *ast.Program {
+	m.typeInfo, m.resolveTable = typeInfo, resolveTable
+	m.rounds()
+	return m.prog
+}
+
+func (m *Monomorphizer) rounds() {
 	// Until nothing more is made: a method made for its types may call a
 	// generic function with them, and a function made for its types call
 	// a method made again for each type
@@ -171,12 +192,6 @@ func (m *Monomorphizer) Monomorphize() (*ast.Program, *MonomorphizationInfo) {
 			break
 		}
 	}
-
-	// Build the result info
-	info := NewMonomorphizationInfo()
-	info.Generated = m.generated
-
-	return m.prog, info
 }
 
 // collectGenerics collects all generic function and struct declarations.

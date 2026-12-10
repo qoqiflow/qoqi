@@ -125,8 +125,8 @@ type Checker struct {
 	// callee is the name of the function a call calls, while it is
 	// checked: a generic one called is told its types by the call
 	callee *ast.Ident
-	// The names of the methods made again for each type (madeForEachType)
-	eachType map[string]bool
+	// What the program asks of its types (see reflect.go)
+	reflection Reflection
 
 	// Flow typing (see flow.go): variables currently known to be non-null,
 	// and how often each variable has been assigned so far
@@ -224,6 +224,9 @@ func (c *Checker) Check() *Info {
 
 	for _, decl := range c.prog.Decls {
 		c.checkDecl(decl)
+	}
+	if c.reflection.AllTypes {
+		c.declareAll()
 	}
 	return c.info
 }
@@ -1511,6 +1514,7 @@ func (c *Checker) checkCallExpr(e *ast.CallExpr) Type {
 			if fn := c.genericExtern(ident); fn != nil {
 				c.recordTypeCodes(e, ident, fn)
 			}
+			c.noteReflection(ident)
 		}
 		if c.isBuiltinCall(e, resolve.PushFunction) {
 			c.checkPush(e)
