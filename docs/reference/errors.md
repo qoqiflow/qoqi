@@ -108,7 +108,7 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E2034` | `value?` where there is no failure to pass on, or nowhere to pass it |
 | `E2035` | `value?.member` on a value that cannot be `null` |
 | `E2036` | A type argument that does not implement what its parameter requires |
-| `E2037` | A function written with `->` where nothing says its types |
+| `E2037` | A function written with `->` where nothing says its types, or whose parameter states a type that does not fit what it is given |
 | `E2038` | A range that is not of whole numbers, or used as a value |
 | `E2039` | A `defer` that tries to leave: `return`, `?`, `break` or `continue` of an outer loop |
 | `E2040` | A `match` that gives a value, with a case that gives none |

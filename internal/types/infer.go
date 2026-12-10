@@ -302,9 +302,17 @@ func (c *Checker) inferTypeArgs(sig genericSignature, args []ast.Expr, expected 
 			if !ok || len(want.Params) != len(fn.Params) {
 				continue
 			}
+			stated, _ := c.statedTypes(fn)
 			known := make([]Type, len(want.Params))
 			complete := true
 			for j, param := range want.Params {
+				if stated[j] != nil {
+					// (s: String) -> ...: the type written says what the
+					// parameter is, and what T is if it is one
+					c.unify(param, stated[j], isParam, found)
+					known[j] = stated[j]
+					continue
+				}
 				// Asked of the parameter as declared: what was found for
 				// T may itself be a type parameter called T, the caller's
 				if mentionsOpen(param, isParam, found) {

@@ -2137,6 +2137,10 @@ func (p *Parser) parsePrimary() ast.Expr {
 			p.next()
 			return p.parseShortFn(tok, nil)
 		}
+		if params := p.tryTypedShortParams(); params != nil {
+			// (s: String) -> s.trim(): parameters with their types
+			return p.parseTypedShortFn(tok, params)
+		}
 		expr := p.parseNestedExpr()
 		elems := []ast.Expr{expr}
 		for p.accept(token.COMMA) && !p.at(token.RPAREN) {
@@ -2230,6 +2234,104 @@ func (p *Parser) parseShortFn(start token.Token, names []ast.Expr) ast.Expr {
 	}
 	fn.ExprBody = true
 	fn.Body = &ast.BlockStmt{BaseNode: base(arrow), Stmts: []ast.Stmt{&ast.ReturnStmt{BaseNode: base(arrow), Value: value}}}
+	return fn
+}
+
+// tryTypedShortParams parses, after the '(' of a short function, its
+// parameters when at least one of them states its type:
+//
+//	(s: String) -> s.trim()
+//	(a: Int, b: Int) -> a + b
+//	(total, item: Item) -> total + item.price
+//
+// It returns them with the ')' read, the cursor on the arrow, or nil with
+// the cursor left where it was when they are not that: `(a, b) -> ...`,
+// a tuple, an expression in parentheses. `(name:` can be nothing else, so
+// a mistake after it is reported for what it is rather than as an
+// expression that went wrong.
+func (p *Parser) tryTypedShortParams() []*ast.Param {
+	if !p.at(token.IDENT) {
+		return nil
+	}
+	next := p.peekAt(1).Type
+	if next != token.COLON && next != token.COMMA {
+		return nil
+	}
+	committed := next == token.COLON
+	if !committed {
+		params, ok := p.speculateTypedShortParams()
+		if !ok {
+			return nil
+		}
+		return params
+	}
+	return p.parseTypedShortParams()
+}
+
+// speculateTypedShortParams tries parseTypedShortParams without reporting
+// anything, and puts the cursor back when it fails.
+func (p *Parser) speculateTypedShortParams() (params []*ast.Param, ok bool) {
+	start := p.pos
+	wasSpeculating := p.speculating
+	p.speculating = true
+	defer func() {
+		p.speculating = wasSpeculating
+		if r := recover(); r != nil {
+			if _, isBailout := r.(bailout); !isBailout {
+				panic(r)
+			}
+			p.pos = start
+			params, ok = nil, false
+		}
+	}()
+	params = p.parseTypedShortParams()
+	return params, true
+}
+
+// parseTypedShortParams parses `name: Type, name, ...)` and the arrow
+// that has to follow, which it leaves at the cursor. One parameter at
+// least states its type; the others take theirs from where the function
+// stands, as in `(a, b) -> ...`.
+func (p *Parser) parseTypedShortParams() []*ast.Param {
+	var params []*ast.Param
+	stated := false
+	for {
+		tok := p.expect(token.IDENT, "parameter name")
+		param := &ast.Param{BaseNode: base(tok), Name: tok.Literal}
+		if p.accept(token.COLON) {
+			param.Type = p.parseType()
+			param.Stated = true
+			stated = true
+		}
+		if p.at(token.ASSIGN) {
+			p.failWith(ErrUnexpectedToken, "Give it its value where the function is called, or write the function with fn and name it",
+				"a parameter of a function written with '->' has no value of its own")
+		}
+		params = append(params, param)
+		if !p.accept(token.COMMA) {
+			break
+		}
+	}
+	p.expect(token.RPAREN, "')'")
+	if !stated || !isShortFnArrow(p.cur()) {
+		p.failWith(ErrUnexpectedToken, "Write the function as (name: Type) -> expression, or fn(name: Type) -> Type { ... }",
+			"expected '->' after the parameters of a function, found %s", describe(p.cur()))
+	}
+	return params
+}
+
+// parseTypedShortFn parses a short function whose parameters were read
+// with their types: the rest is that of any short function.
+func (p *Parser) parseTypedShortFn(start token.Token, params []*ast.Param) ast.Expr {
+	names := make([]ast.Expr, len(params))
+	for i, param := range params {
+		names[i] = &ast.Ident{BaseNode: param.BaseNode, Name: param.Name}
+	}
+	fn := p.parseShortFn(start, names).(*ast.FnExpr)
+	for i, param := range params {
+		fn.Params[i].Type = param.Type
+		fn.Params[i].Stated = param.Stated
+	}
 	return fn
 }
 
