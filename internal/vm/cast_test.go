@@ -37,6 +37,9 @@ func TestParseCastType(t *testing.T) {
 		"fn(fn(int)->int)->{Point}":        "fn(fn(Int) -> Int) -> Point",
 		"[fn(any)->string]":                "[fn(Any) -> String]",
 		"{Box:value=fn(int)->int}":         "Box",
+		"<int|string>":                     "Int | String",
+		"[<int|[<int|string>]>]":           "[Int | [Int | String]]",
+		"<{Pair.Of:0=int}|null>":           "Pair.Of | null",
 	}
 	for descriptor, want := range valid {
 		typ, err := parseCastType(descriptor)
@@ -53,6 +56,7 @@ func TestParseCastType(t *testing.T) {
 		"", "integer", "Int", "[int", "int]", "[]", "?", "{Point", "{Box:value}",
 		"{Box:value=}", "{Box:=int}", "{Box:value=int", "{Box:value=int;x=int}", "int int", "[int]x",
 		"fn", "fn(", "fn()", "fn()->", "fn(int", "fn(int,)->int", "fn(int)int", "fn(...int,int)->int", "fn(int)->int)",
+		"<", "<int", "<int|", "<int>x", "<int,string>",
 	}
 	for _, descriptor := range invalid {
 		if typ, err := parseCastType(descriptor); err == nil {

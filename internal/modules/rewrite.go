@@ -128,6 +128,7 @@ func (r *rewriter) staticsOf(impl *ast.ImplDecl) []ast.Decl {
 		}
 		fn := method
 		fn.Name = ast.StaticName(r.m.qualify(impl.StructName), method.Name)
+		fn.StaticOf = r.m.qualify(impl.StructName)
 		fn.Module = r.m.name
 		fn.TypeParams = append(append([]string{}, impl.TypeParams...), method.TypeParams...)
 		if len(impl.Bounds) > 0 {

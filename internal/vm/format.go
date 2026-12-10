@@ -184,6 +184,9 @@ func typeName(v Value) string {
 		return "array"
 	case ObjTypeObject:
 		if name := (*ObjectObj)(unsafe.Pointer(v.AsHeapPtr())).shape.typeName; name != "" {
+			if strings.HasPrefix(name, tuplePrefix) {
+				return "tuple"
+			}
 			return name
 		}
 		return "struct"

@@ -17,7 +17,8 @@ import (
 	"sync"
 )
 
-// Package is the name the library is imported by: import std.math;
+// Package is the name the library is imported by: import std.math; the
+// same as ast.Library, which the compiler's stages ask
 const Package = "std"
 
 // Root is the folder the library's files appear to be in. It is not a

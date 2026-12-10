@@ -26,6 +26,16 @@ func (m *Monomorphizer) visitDeclForDiscovery(decl ast.Decl) {
 				m.visitStmtForDiscovery(method.Body)
 			}
 		}
+	case *ast.StructDecl:
+		// The default values of the fields are run where a value is made,
+		// with what they call made for the types they say
+		if len(d.TypeParams) == 0 {
+			for _, field := range d.Fields {
+				if field.Default != nil {
+					m.visitExprForDiscovery(field.Default)
+				}
+			}
+		}
 	}
 }
 

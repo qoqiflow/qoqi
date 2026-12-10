@@ -264,8 +264,10 @@ type FnDecl struct {
 	IsTraitMethod bool
 
 	// Static marks a function of an impl written `static fn`: a function
-	// of the type, Point.origin(), which has no self
-	Static bool
+	// of the type, Point.origin(), which has no self. StaticOf is the type,
+	// once it is declared apart from the impl (StaticName)
+	Static   bool
+	StaticOf string
 
 	// FromTrait names the trait whose default this method is a copy of,
 	// for a method an impl did not write itself
@@ -312,6 +314,11 @@ type FnDecl struct {
 	// which the program never names: the default value of a field, or an
 	// annotation, of a type the program looks at as a value
 	Kept bool
+
+	// Reflects is, of such a function, the need of the runtime it serves
+	// (std.reflect.Need): Defaults, Annotations, Callers. The functions of
+	// the runtime that say they need it call it (see flows)
+	Reflects string
 }
 
 func (d *FnDecl) declNode() {}
@@ -1112,10 +1119,11 @@ type MemberExpr struct {
 	// how many names were written, which has to be what the tuple holds
 	TupleSize int
 
-	// Receiver is, for a call of a method that is made again for each type
-	// it is used with (it casts to a type parameter of its impl, or of its
-	// own), the type of the value it is called on, as the checker found
-	// it: Box<T> in a generic function, Box<Int> once that is made for Int
+	// Receiver is, for a call of a method, or a method taken as a value,
+	// that may be made again for each type it is used with (it casts to a
+	// type parameter of its impl, or of its own), the type of the value it
+	// is called on, as the checker found it: Box<T> in a generic function,
+	// Box<Int> once that is made for Int
 	Receiver *Type
 }
 

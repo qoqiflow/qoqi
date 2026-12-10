@@ -245,7 +245,7 @@ function. The VM registers these by default:
 | `toString` | 1                | String  | The text `print` would write for the value    |
 | `push`     | array, value     | null    | Appends the value to the array                |
 | `__is`     | value, descriptor | Bool | Implements `value is Type`: whether the value matches the descriptor |
-| `__cast`   | value, descriptor | the value | Implements `value as Type`: fails unless the value matches the descriptor (`int`, `[int]`, `?string`, `{Circle|Square}`, `{Box:value=int}`, ...; the grammar is at the top of `internal/vm/cast.go`). Arrays are checked element by element. Emitted by the compiler; not callable from Qoqi source |
+| `__cast`   | value, descriptor | the value | Implements `value as Type`: fails unless the value matches the descriptor (`int`, `[int]`, `?string`, `<int|string>` for a union, `{Circle|Square}`, `{Box:value=int}`, `{Pair.Of:0=int,1=string}` for what a variant of a generic enum holds, ...; the grammar is at the top of `internal/vm/cast.go`). Arrays are checked element by element. Emitted by the compiler; not callable from Qoqi source |
 
 ### Values of an enum
 
@@ -327,7 +327,10 @@ Each function prototype carries a `Signature`: the function's type as a cast
 descriptor, e.g. `fn(int,string)->bool`. The compiler fills it in. It is the
 only type information kept at
 runtime, and exists so that `value as fn(Int) -> Int` and
-`value is fn(Int) -> Int` can be answered.
+`value is fn(Int) -> Int` can be answered. Inside it an enum is told by
+the names of its variants alone, and a union of more than a type and null
+not at all: the shape of a step is made from its signature, and stays the
+same however the descriptors of other values grow.
 
 ### Bytecode file version
 

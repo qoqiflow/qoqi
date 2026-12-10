@@ -90,6 +90,9 @@ func written(code string) string {
 		for i, arg := range args {
 			args[i] = written(arg)
 		}
+		if strings.HasPrefix(code, tuplePrefix) {
+			return "(" + strings.Join(args, ", ") + ")"
+		}
 		return code[:at] + "<" + strings.Join(args, ", ") + ">"
 	}
 	return code
@@ -247,6 +250,13 @@ func (vm *VM) valueCode(v Value) string {
 	return name
 }
 
+// What the function the compiler wrote answers instead of the position of
+// an argument (compiler.CallerTarget, compiler.CallerUntestable).
+const (
+	callerTarget     = -1
+	callerUntestable = -2
+)
+
 // invoke calls a method of a type through the function the compiler wrote
 // for it (see compiler/reflect.go), which tests what it is given against
 // the types of the method before it calls it: [null, what it returns], or
@@ -293,10 +303,13 @@ func (vm *VM) invoke(decl *TypeDecl, i int, target Value, given *ArrayObj) (Valu
 	if done := answer.Get(0); done.IsBool() && done.AsBool() {
 		return vm.newArrayOf([]Value{NewNull(), vm.pin(answer.Get(1))})
 	}
-	which := int(answer.Get(1).AsInt())
-	if which >= len(m.Params) {
+	switch which := int(answer.Get(1).AsInt()); {
+	case which == callerTarget:
 		return refuse("%s is called on %s, given %s", called, written(decl.Code), typeName(target))
+	case which == callerUntestable || which < 0 || which >= len(m.Params):
+		return refuse("%s takes a value whose type cannot be tested when the program runs", called)
 	}
+	which := int(answer.Get(1).AsInt())
 	p := m.Params[which]
 	return refuse("%s: %s is %s, given %s", called, p.Name, written(p.Code), typeName(given.Get(which)))
 }

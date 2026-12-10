@@ -34,14 +34,6 @@ import (
 // methods (see compiler/reflect.go). std.reflect calls them.
 const ReflectPrefix = "__reflect."
 
-// What each of those functions makes, which starts what it is said to be
-// (FnDecl.CopyOf): "the default value of Settings.count".
-const (
-	ReflectDefault    = "the default value of "
-	ReflectAnnotation = "an annotation of "
-	ReflectCaller     = "what calls "
-)
-
 // NeedsStruct is the annotation a function of the runtime is declared with
 // to say what it needs the compiler to give the program (std.reflect.Need).
 const NeedsStruct = "std.reflect.Needs"
@@ -59,7 +51,7 @@ const (
 // the variant: Methods for @Needs { what: Need.Methods }. Only the standard
 // library declares functions of the runtime: of another, nothing.
 func NeedsOf(fn *ast.FnDecl) map[string]bool {
-	if fn == nil || !fn.Extern || fn.Module != "std" && !strings.HasPrefix(fn.Module, "std.") {
+	if fn == nil || !fn.Extern || !ast.InLibrary(fn.Module) {
 		return nil
 	}
 	var needs map[string]bool
@@ -85,20 +77,6 @@ func NeedsOf(fn *ast.FnDecl) map[string]bool {
 		}
 	}
 	return needs
-}
-
-// MadeFor is the kind of function of the compiler's (ReflectPrefix) a need
-// has the runtime call: "" for a need that has it call none.
-func MadeFor(need string) string {
-	switch need {
-	case NeedDefaults:
-		return ReflectDefault
-	case NeedAnnotations:
-		return ReflectAnnotation
-	case NeedCallers:
-		return ReflectCaller
-	}
-	return ""
 }
 
 // ErrGenericExtern is a generic extern function used without being
@@ -173,7 +151,7 @@ type DeclaredParam struct {
 	Name string
 	Code string
 	// Whether a value can be tested against its type when the program
-	// runs: with `is`, or, for a union, against each of its types
+	// runs, with `is`
 	Testable bool
 }
 
@@ -193,24 +171,6 @@ type Reflection struct {
 // tells the runtime that too.
 func (c *Checker) Reflect(r Reflection) {
 	c.reflection = r
-}
-
-// testable reports whether a value can be tested against a type when the
-// program runs: with `is`, or, for a union, `is` each of its types.
-func (c *Checker) testable(t Type) bool {
-	if union, ok := t.(*UnionType); ok {
-		if _, ok := c.castDescriptor(t); ok {
-			return true
-		}
-		for _, member := range union.Types {
-			if _, ok := c.castDescriptor(member); !ok {
-				return false
-			}
-		}
-		return true
-	}
-	_, ok := c.castDescriptor(t)
-	return ok
 }
 
 // declareAll tells the runtime of every struct and enum of the program:
@@ -267,7 +227,7 @@ func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, [
 		restore := c.bind(own)
 		for _, param := range fn.Params {
 			typ := c.resolveType(param.Type)
-			testable := c.testable(typ)
+			_, testable := c.castDescriptor(typ)
 			m.Params = append(m.Params, DeclaredParam{Name: param.Name, Code: c.TypeCode(typ), Testable: testable})
 			if !m.Generic {
 				named = append(named, typ)
@@ -305,11 +265,10 @@ func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, [
 				})
 			}
 		case *ast.FnDecl:
-			prefix := ast.StaticName(t.Name, "")
-			name := strings.TrimPrefix(d.Name, prefix)
-			if name == d.Name || name == "" || strings.ContainsAny(name, ".:") || strings.HasPrefix(name, "__") || d.CopyOf != "" {
+			if d.StaticOf != t.Name || d.CopyOf != "" {
 				continue // Not a function of this type's own
 			}
+			name := strings.TrimPrefix(d.Name, ast.StaticName(t.Name, ""))
 			describe(d, d.TypeParams[:min(len(d.TypeParams), len(params))], DeclaredMethod{
 				Name:   name,
 				Static: true,
@@ -318,8 +277,19 @@ func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, [
 			})
 		}
 	}
-	// Those of its traits after its own, as they are written
-	sort.SliceStable(methods, func(i, j int) bool { return methods[i].Trait == "" && methods[j].Trait != "" })
+	// Those of its traits after its own, each in the order they are
+	// written: a function of the type is declared apart from the methods
+	sort.SliceStable(methods, func(i, j int) bool {
+		a, b := methods[i], methods[j]
+		if (a.Trait == "") != (b.Trait == "") {
+			return a.Trait == ""
+		}
+		pa, pb := a.Decl.Position(), b.Decl.Position()
+		if pa.File != pb.File {
+			return false // Kept as found
+		}
+		return pa.Line < pb.Line || pa.Line == pb.Line && pa.Col < pb.Col
+	})
 	return methods, traits, named
 }
 

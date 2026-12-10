@@ -25,6 +25,20 @@ func UsesSelf(m *FnDecl) bool {
 
 // StaticName is the name of a function of a type, Point::origin, which no
 // method or function of a program can have.
+// Library is the name the standard library is imported by (stdlib.Package).
+const Library = "std"
+
+// InLibrary says whether a module is one of the standard library.
+func InLibrary(module string) bool {
+	return module == Library || strings.HasPrefix(module, Library+".")
+}
+
+// LibraryName says whether a name, qualified by its module, is declared
+// by the standard library: std.json.decode.
+func LibraryName(name string) bool {
+	return strings.HasPrefix(name, Library+".")
+}
+
 func StaticName(typeName, name string) string {
 	return typeName + "::" + name
 }

@@ -28,10 +28,10 @@ import (
 // the order they are written: what makes one is never run later than
 // the program starts, whatever the program does first. One that uses
 // another makes that one first, which ONCE then does not make again.
-// Those of the standard library are made where they are first used:
-// what makes them does nothing a program sees, and a program that does
-// not use them carries neither them nor what they are made of (the
-// pruning of the library starts from the program's own).
+// Those of the standard library are made the same way, but only those
+// the program uses: they are left out here, and made first once the
+// library is pruned (makeLibraryGlobals), so that a program that does
+// not use them carries neither them nor what they are made of.
 func lowerGlobals(prog *ast.Program, info *types.Info) {
 	var main *ast.FnDecl
 	for _, decl := range prog.Decls {
@@ -72,6 +72,35 @@ func lowerGlobals(prog *ast.Program, info *types.Info) {
 	if main != nil && len(made) > 0 {
 		main.Body.Stmts = append(made, main.Body.Stmts...)
 	}
+}
+
+// makeLibraryGlobals has main make the variables of the standard library
+// that are still in the program, before anything else and in the order
+// they are written: the pruning of the library kept those it uses.
+func makeLibraryGlobals(prog *ast.Program) {
+	var main *ast.FnDecl
+	kept := make(map[string]bool)
+	for _, decl := range prog.Decls {
+		if fn, ok := decl.(*ast.FnDecl); ok {
+			if fn.Name == "main" && fn.Body != nil {
+				main = fn
+			}
+			kept[fn.Name] = true
+		}
+	}
+	if main == nil {
+		return
+	}
+	var made []ast.Stmt
+	for _, global := range prog.Globals {
+		name := resolve.VariablePrefix + global.Name
+		if !inLibrary(global.Name) || !kept[name] {
+			continue
+		}
+		at := global.BaseNode
+		made = append(made, &ast.ExprStmt{BaseNode: at, Expr: &ast.CallExpr{BaseNode: at, Func: &ast.Ident{BaseNode: at, Name: name}}})
+	}
+	main.Body.Stmts = append(made, main.Body.Stmts...)
 }
 
 // PlaceOf reads the place of a variable outside functions: name[0] of the

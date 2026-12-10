@@ -421,11 +421,12 @@ func TestEnumCastDescriptors(t *testing.T) {
 		got = append(got, descriptor)
 	}
 	joined := strings.Join(got, " ")
-	// A value of an enum carries the name of its variant
+	// A value of an enum carries the name of its variant, and of a generic
+	// one given its types, the values it holds
 	for _, want := range []string{
 		"{Shape.Circle|Shape.Rect|Shape.Empty}",
 		"{Color.Red|Color.Green|Color.Blue}",
-		"{Option.Some|Option.None}",
+		"<{Option.None}|{Option.Some:0=int}>",
 		"[{Color.Red|Color.Green|Color.Blue}]",
 	} {
 		if !strings.Contains(joined, want) {

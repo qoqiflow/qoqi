@@ -23,6 +23,14 @@ func (m *Monomorphizer) rewriteDeclCallSites(decl ast.Decl) {
 				m.rewriteStmtCallSites(method.Body)
 			}
 		}
+	case *ast.StructDecl:
+		if len(d.TypeParams) == 0 {
+			for _, field := range d.Fields {
+				if field.Default != nil {
+					m.rewriteExprCallSites(field.Default)
+				}
+			}
+		}
 	}
 }
 
