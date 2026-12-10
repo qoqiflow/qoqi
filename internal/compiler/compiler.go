@@ -214,6 +214,7 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	if !opts.WholeLibrary {
 		prog = pruneLibrary(prog, typeInfo)
 	}
+	makeLibraryGlobals(prog)
 
 	// 4. Monomorphization. It adds declarations and rewrites call sites, so
 	// names and types are computed again for the new program.

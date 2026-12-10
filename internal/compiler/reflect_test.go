@@ -583,8 +583,8 @@ func TestMethods(t *testing.T) {
 	`, `deposit(amount: Int) -> Int true false false null
 describe() -> String false false false null
 reset() false false false null
-pick(x: Any) -> Any false false true null
 static open(owner: String) -> Account false true false null
+pick(x: Any) -> Any false false true null
 show() -> String true false false std.ops.Show
 [std.ops.Show]  std.dict true
 Ok(100) 100 amount Int
@@ -641,4 +641,119 @@ fn main() { println(reflect.typeOf<Nest<Int>>()); }
 	if len(errs.Diagnostics) == 0 || errs.Diagnostics[0].Code != "E3002" || !strings.Contains(errs.Diagnostics[0].Message, "Nest<Int> is made of ever larger types") {
 		t.Fatalf("expected E3002 for Nest<Int>, got %v", errs.Diagnostics)
 	}
+}
+
+// TestTypeTestsOfEveryType checks that `is` tells the types a value may be
+// of when the program runs: unions however nested, the traits the
+// machine's own types implement, tuples and generic enums by what they
+// hold.
+func TestTypeTestsOfEveryType(t *testing.T) {
+	expectOutput(t, `
+		import std.ops.{Show};
+		import std.result.{Result};
+		struct Box<T> { item: T; }
+	`, `
+		let mixed: [Int | String] = [1, "x"];
+		let ok: Result<Int, String> = Result.Ok(3);
+		let values: [Any] = [1, 1.5, mixed, Box<Int | String> { item: "s" }, (1, "a"), ("a", 1), ok];
+		for v in values {
+			println(v is (Int | String), v is [Int | String], v is Box<Int | String>, v is (Int | String)?, v is Show, v is (Int, String), v is Result<Int, String>);
+		}
+	`, `true false false true true false false
+false false false false true false false
+false true false false false false false
+false false true false false false false
+false false false false false true false
+false false false false false false false
+false false false false false false true
+`)
+}
+
+// TestCallChecksNestedTypes checks that a method called through reflection
+// is given only what its parameters take, however their types are made.
+func TestCallChecksNestedTypes(t *testing.T) {
+	expectOutput(t, `
+		import std.ops.{Show};
+		struct Box<T> { item: T; }
+		struct K {}
+		impl K {
+			pub fn arr(a: [Int | String]) -> Int { return a.len(); }
+			pub fn opt(o: (Int | String)?) -> String { return "${o}"; }
+			pub fn shown(s: Show) -> String { return s.show(); }
+			pub fn tup(p: (Int, String)) -> String { return "${p}"; }
+		}
+		impl<T> Box<T> { pub fn get() -> T { return self.item; } }
+		fn call(name: String, args: [Any]) {
+			println(reflect.typeOf<K>().method(name)!.call(K {}, args));
+		}
+	`, `
+		let mixed: [Int | String] = [1, "x"];
+		call("arr", [mixed]);
+		call("arr", [[true]]);
+		call("opt", [null]);
+		call("opt", [1.5]);
+		call("shown", [3]);
+		call("tup", [(1, "a")]);
+		call("tup", [("a", 1)]);
+		let get = reflect.typeOf<Box<Int | String>>().method("get")!;
+		println(get.call(Box<Int | String> { item: 1 }, []), get.call(Box<Float> { item: 1.0 }, []));
+	`, `Ok(2)
+Err("K.arr: a is [Int | String], given array")
+Ok("null")
+Err("K.opt: o is Int | String | Null, given Float")
+Ok("3")
+Ok("(1, \"a\")")
+Err("K.tup: p is (Int, String), given tuple")
+Ok(1) Err("Box<Int | String>.get is called on Box<Int | String>, given Box")
+`)
+}
+
+// TestWhatIsAskedOutsideFunctions checks that what the default value of a
+// field asks of types is told, and that what it calls is made for them.
+func TestWhatIsAskedOutsideFunctions(t *testing.T) {
+	expectOutput(t, `
+		struct Point { x: Int = 0; }
+		impl Point { pub fn moved(by: Int) -> Point { return Point { x: self.x + by }; } }
+		struct Holder {
+			names: [String] = reflect.typeOfValue(Point {}).methods().map(m -> m.name);
+			fields: Int = reflect.typeOf<Point>().fields().len();
+		}
+	`, `
+		let h = Holder {};
+		println(h.names, h.fields);
+	`, `["moved"] 1
+`)
+}
+
+// TestTraitMethodsThatOnlyCast checks that a method of a trait that calls
+// one that only casts to a type parameter is not refused: it asks nothing.
+func TestTraitMethodsThatOnlyCast(t *testing.T) {
+	expectOutput(t, `
+		trait Named { fn label() -> String; }
+		struct Bag<T> { items: [Any]; }
+		impl<T> Bag<T> { fn first() -> T { return self.items[0] as T; } }
+		impl<T> Named for Bag<T> { fn label() -> String { return "first ${self.first()}"; } }
+		fn tell(n: Named) -> String { return n.label(); }
+	`, `
+		let b = Bag<Int> { items: [4] };
+		println(b.label(), tell(b));
+	`, `first 4 first 4
+`)
+}
+
+// TestMethodValuesAndDeclaredNames checks that a method made for its types,
+// taken as a value, is the one for those types, and that a copy made for
+// types is not named as something the program declares.
+func TestMethodValuesAndDeclaredNames(t *testing.T) {
+	expectOutput(t, `
+		struct Box<T> { item: T; }
+		impl<T> Box<T> { fn what() -> String { return "${reflect.typeOf<T>()}"; } }
+		fn f<T>(x: T) -> String { return "f<${reflect.typeOf<T>()}>"; }
+		fn f_Int(x: Int) -> String { return "plain"; }
+	`, `
+		let b = Box<Int> { item: 1 };
+		let what = b.what;
+		println(what(), f<Int>(1), f_Int(1));
+	`, `Int f<Int> plain
+`)
 }

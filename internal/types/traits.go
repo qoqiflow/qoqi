@@ -500,6 +500,8 @@ func (c *Checker) methodValue(e *ast.MemberExpr, recv *StructType, decl *ast.FnD
 		return Unknown
 	}
 	c.info.MethodValues[e] = ft
+	// It may be one made again for each type (see checkMethodCall)
+	e.Receiver = TypeToAST(recv, e.BaseNode)
 	return ft
 }
 

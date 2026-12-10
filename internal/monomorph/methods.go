@@ -26,26 +26,31 @@ type needed struct {
 	impl     *ast.ImplDecl
 	method   *ast.FnDecl
 	pristine *ast.FnDecl
+
+	// Whether it asks what its type parameters are, itself or through a
+	// method it calls: what only a value whose types are known can answer
+	asks bool
 }
 
 // collectSpecialized finds the methods made again for each type: those
 // that cast to, test or ask what a type parameter is (ast.MadeForEachType),
-// and those that call one of these on a value whose type names one, as
-// `self.what()` does, which are made for the types too to call the right
-// one. A method of a trait is not one made for its types: it is called
-// through the trait too, on a value whose types are not known; one that
-// asks what they are is an error.
+// and those that call, on a value whose type names one, a method that asks
+// what it is, as `self.what()` does: they are made for the types too, to
+// call the right one. A method that only casts is called as it was, its
+// casts checking what they can. A method of a trait is not made for its
+// types: it is called through the trait too, on a value whose types are
+// not known; one that asks what they are is an error.
 func (m *Monomorphizer) collectSpecialized() {
 	m.specialized = map[string]map[string]*needed{}
 	m.madeMethods = map[string]string{}
 	m.madeNames = map[string]bool{}
 	needsTypes := m.needingTypes()
 
-	add := func(impl *ast.ImplDecl, method *ast.FnDecl) {
+	add := func(impl *ast.ImplDecl, method *ast.FnDecl, asks bool) {
 		if m.specialized[impl.StructName] == nil {
 			m.specialized[impl.StructName] = map[string]*needed{}
 		}
-		m.specialized[impl.StructName][method.Name] = &needed{impl: impl, method: method, pristine: (&ast.Cloner{}).Fn(method)}
+		m.specialized[impl.StructName][method.Name] = &needed{impl: impl, method: method, pristine: (&ast.Cloner{}).Fn(method), asks: asks}
 	}
 	var impls []*ast.ImplDecl
 	for _, decl := range m.prog.Decls {
@@ -59,11 +64,11 @@ func (m *Monomorphizer) collectSpecialized() {
 		}
 		for _, method := range impl.Methods {
 			if ast.MadeForEachType(method, impl, needsTypes) {
-				add(impl, method)
+				add(impl, method, ast.AsksTypes(method, ast.ParamsOf(method, impl), needsTypes))
 			}
 		}
 	}
-	// What calls them, until none is found
+	// What calls one that asks, until none is found
 	for changed := true; changed; {
 		changed = false
 		for _, impl := range impls {
@@ -71,8 +76,12 @@ func (m *Monomorphizer) collectSpecialized() {
 				continue
 			}
 			for _, method := range impl.Methods {
-				if m.specialized[impl.StructName][method.Name] == nil && m.callsSpecialized(method, ast.ParamsOf(method, impl)) != nil {
-					add(impl, method)
+				made := m.specialized[impl.StructName][method.Name]
+				if made != nil && made.asks {
+					continue
+				}
+				if m.callsAsking(method, ast.ParamsOf(method, impl)) != nil {
+					add(impl, method, true)
 					changed = true
 				}
 			}
@@ -87,23 +96,27 @@ func (m *Monomorphizer) collectSpecialized() {
 			at := ast.Node(nil)
 			if ast.AsksTypes(method, params, needsTypes) {
 				at = method
-			} else if call := m.callsSpecialized(method, params); call != nil {
+			} else if call := m.callsAsking(method, params); call != nil {
 				at = call
 			}
-			if at != nil {
-				m.errs.ReportErrorWithSuggestion(ErrTypesUnknown,
-					fmt.Sprintf("%s.%s, of the trait %s, asks what its type parameters are, which a value called through the trait does not carry", impl.StructName, method.Name, impl.TraitName),
-					"Ask it in a method of the type's own, impl<T> "+impl.StructName+"<T> { ... }, and call that where the types are known",
-					at.Token(), m.sourceLines)
+			if at == nil {
+				continue
 			}
+			suggestion := "Ask it in a method of the type's own and call that where the types are known"
+			if len(impl.TypeParams) > 0 {
+				suggestion = "Ask it in a method of the type's own, impl<" + strings.Join(impl.TypeParams, ", ") + "> " + impl.StructName + "<" + strings.Join(impl.TypeParams, ", ") + "> { ... }, and call that where the types are known"
+			}
+			m.errs.ReportErrorWithSuggestion(ErrTypesUnknown,
+				fmt.Sprintf("%s.%s, of the trait %s, asks what its type parameters are, which a value called through the trait does not carry", impl.StructName, method.Name, impl.TraitName),
+				suggestion, at.Token(), m.sourceLines)
 		}
 	}
 }
 
-// callsSpecialized returns a call, in a method, of a method made for its
-// types, on a value or with types that name one of the type parameters
-// given; nil if there is none.
-func (m *Monomorphizer) callsSpecialized(method *ast.FnDecl, params map[string]bool) *ast.MemberExpr {
+// callsAsking returns a call, in a method, of a method that asks what its
+// types are, on a value or with types that name one of the type
+// parameters given; nil if there is none.
+func (m *Monomorphizer) callsAsking(method *ast.FnDecl, params map[string]bool) *ast.MemberExpr {
 	if len(params) == 0 || method.Body == nil {
 		return nil
 	}
@@ -117,7 +130,7 @@ func (m *Monomorphizer) callsSpecialized(method *ast.FnDecl, params map[string]b
 		for recv.Kind == ast.TypeOption && recv.ElemType != nil {
 			recv = recv.ElemType
 		}
-		if m.specialized[recv.Name][member.Name] == nil {
+		if made := m.specialized[recv.Name][member.Name]; made == nil || !made.asks {
 			return
 		}
 		mentions := ast.Mentions(member.Receiver, params)

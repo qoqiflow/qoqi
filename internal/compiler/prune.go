@@ -5,7 +5,6 @@ import (
 
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/resolve"
-	"github.com/qoqiflow/qoqi/internal/stdlib"
 	"github.com/qoqiflow/qoqi/internal/types"
 )
 
@@ -52,7 +51,7 @@ func emptyLibrary(prog *ast.Program) *ast.Program {
 }
 
 // inLibrary says whether a name is declared by the standard library.
-func inLibrary(name string) bool { return strings.HasPrefix(name, stdlib.Package+".") }
+func inLibrary(name string) bool { return ast.LibraryName(name) }
 
 // Once the program is checked (info), a method called on a value of a
 // known struct keeps that struct's method of the name alone: a program

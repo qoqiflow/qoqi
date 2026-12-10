@@ -2,6 +2,7 @@ package monomorph
 
 import (
 	"fmt"
+	"github.com/qoqiflow/qoqi/internal/ast"
 	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/types"
@@ -22,9 +23,13 @@ func (m *Monomorphizer) mangleName(key InstantiationKey) string {
 	for _, t := range inst.TypeArgs {
 		parts = append(parts, m.mangleType(t))
 	}
-	// Two keys may write the same: Int | String and (Int | String)?
+	// Two keys may write the same, f<A_B> and f_A<B>, and a key may
+	// write a name the program declares, f<Int> and its fn f_Int
 	name := strings.Join(parts, "_")
-	for n := 2; m.mangledBy[name] != "" && m.mangledBy[name] != key; n++ {
+	taken := func(name string) bool {
+		return m.mangledBy[name] != "" && m.mangledBy[name] != key || m.declaredNames()[name]
+	}
+	for n := 2; taken(name); n++ {
 		name = fmt.Sprintf("%s_%d", strings.Join(parts, "_"), n)
 	}
 	if m.mangled == nil {
@@ -88,4 +93,26 @@ func (m *Monomorphizer) mangleType(t types.Type) string {
 	default:
 		return "Unknown"
 	}
+}
+
+// declaredNames are the names the program declared before anything was
+// made for types: what a copy is not to be named.
+func (m *Monomorphizer) declaredNames() map[string]bool {
+	if m.declared != nil {
+		return m.declared
+	}
+	m.declared = map[string]bool{}
+	for _, decl := range m.prog.Decls {
+		switch d := decl.(type) {
+		case *ast.FnDecl:
+			m.declared[d.Name] = true
+		case *ast.StructDecl:
+			m.declared[d.Name] = true
+		case *ast.EnumDecl:
+			m.declared[d.Name] = true
+		case *ast.TraitDecl:
+			m.declared[d.Name] = true
+		}
+	}
+	return m.declared
 }

@@ -132,7 +132,7 @@ func (c *checker) add(decl *ast.FnDecl, owner string) {
 	f := &fn{decl: decl, owner: owner}
 	c.fns[decl] = f
 	c.order = append(c.order, f)
-	if owner == "" && strings.HasPrefix(decl.Name, types.ReflectPrefix) {
+	if owner == "" && decl.Reflects != "" {
 		c.reflected = append(c.reflected, f)
 	}
 	if owner != "" {
@@ -385,10 +385,9 @@ func (c *checker) scanCall(f *fn, e *ast.CallExpr) {
 			if reachesWorld(decl) {
 				f.world = append(f.world, call{at: at, native: decl.Name})
 			}
-			for need := range types.NeedsOf(decl) {
-				kind := types.MadeFor(need)
+			if needs := types.NeedsOf(decl); len(needs) > 0 {
 				for _, made := range c.reflected {
-					if kind != "" && strings.HasPrefix(made.decl.CopyOf, kind) {
+					if needs[made.decl.Reflects] {
 						f.calls = append(f.calls, call{at: at, target: made})
 					}
 				}
@@ -589,7 +588,7 @@ func (c *checker) linesOf(at token.Token) map[int]string {
 
 // name is a function as the program writes it: Refund.run, notify.
 func name(f *fn) string {
-	if strings.HasPrefix(f.decl.Name, types.ReflectPrefix) && f.decl.CopyOf != "" {
+	if f.decl.Reflects != "" && f.decl.CopyOf != "" {
 		return f.decl.CopyOf // What it makes: "the default value of Settings.count"
 	}
 	short := lastPart(f.decl.Name)
@@ -610,7 +609,7 @@ func lastPart(name string) string {
 }
 
 func isLibrary(decl *ast.FnDecl) bool {
-	return decl.Module == "std" || strings.HasPrefix(decl.Module, "std.")
+	return ast.InLibrary(decl.Module)
 }
 
 // callSite is where a call is written, for the message: the start of

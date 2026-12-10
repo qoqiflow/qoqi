@@ -14,6 +14,7 @@ import (
 //	function                     any function
 //	[D]                          an array whose elements all match D
 //	?D                           null, or what D says
+//	<D|D>                        what one of them says (a union)
 //	{A|B}                        a value of struct A or B
 //	{A:f=D,g=D}                  a value of struct A whose fields f and g match
 //	fn(D,D)->D                   a function usable with that signature
@@ -24,13 +25,13 @@ import (
 
 // castType is a parsed cast descriptor.
 type castType struct {
-	kind   string      // "int", ..., "any", "function", "array", "optional", "struct", "fn", "void"
+	kind   string      // "int", ..., "any", "function", "array", "optional", "union", "struct", "fn", "void"
 	text   string      // the descriptor this was parsed from
 	elem   *castType   // array elements, the value of an optional, or what a fn returns
 	names  []string    // struct: the accepted struct names
 	fields []castField // struct: fields to verify
 
-	params   []*castType // fn: parameter types
+	params   []*castType // fn: parameter types; union: its members
 	variadic bool        // fn: the last parameter takes any number of arguments
 }
 
@@ -87,6 +88,25 @@ func parseCastNode(s string) (*castType, string, error) {
 
 	case strings.HasPrefix(s, "{"):
 		return parseCastStruct(s[1:])
+
+	case strings.HasPrefix(s, "<"):
+		typ := &castType{kind: "union"}
+		rest := s[1:]
+		for {
+			member, after, err := parseCastPrefix(rest)
+			if err != nil {
+				return nil, "", err
+			}
+			typ.params = append(typ.params, member)
+			switch {
+			case strings.HasPrefix(after, "|"):
+				rest = after[1:]
+			case strings.HasPrefix(after, ">"):
+				return typ, after[1:], nil
+			default:
+				return invalid()
+			}
+		}
 
 	case strings.HasPrefix(s, "fn("):
 		return parseCastFn(s[3:])
@@ -209,6 +229,12 @@ func (t *castType) String() string {
 		return "[" + t.elem.String() + "]"
 	case "optional":
 		return t.elem.String() + "?"
+	case "union":
+		members := make([]string, len(t.params))
+		for i, member := range t.params {
+			members[i] = member.String()
+		}
+		return strings.Join(members, " | ")
 	case "struct":
 		if len(t.names) == 0 {
 			return "a type nothing implements"
@@ -255,6 +281,13 @@ func (t *castType) mismatch(v Value) string {
 			return ""
 		}
 		return t.elem.mismatch(v)
+
+	case "union":
+		for _, member := range t.params {
+			if member.mismatch(v) == "" {
+				return ""
+			}
+		}
 
 	case "array":
 		if !isHeap || heapKind != ObjTypeArray {
@@ -344,6 +377,22 @@ func (f *castType) usableAs(want *castType) bool {
 func (t *castType) subtypeOf(u *castType) bool {
 	if u.kind == "any" {
 		return true
+	}
+	if t.kind == "union" {
+		for _, member := range t.params {
+			if !member.subtypeOf(u) {
+				return false
+			}
+		}
+		return true
+	}
+	if u.kind == "union" {
+		for _, member := range u.params {
+			if t.subtypeOf(member) {
+				return true
+			}
+		}
+		return false
 	}
 	if u.kind == "optional" {
 		switch t.kind {

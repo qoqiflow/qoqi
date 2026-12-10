@@ -1,7 +1,5 @@
 package ast
 
-import "strings"
-
 // Walk calls the visitors for every expression and statement under a node,
 // the node itself included, and the bodies of nested function expressions.
 //
@@ -163,7 +161,7 @@ func Walk(node Node, visitExpr func(Expr), visitStmt func(Stmt)) {
 // MadeForEachType).
 func ParamsOf(method *FnDecl, impl *ImplDecl) map[string]bool {
 	params := map[string]bool{}
-	if method.Module != "std" && !strings.HasPrefix(method.Module, "std.") {
+	if !InLibrary(method.Module) {
 		for _, p := range impl.TypeParams {
 			params[p] = true
 		}
@@ -232,7 +230,7 @@ func AsksTypes(method *FnDecl, params map[string]bool, needsTypes map[string]boo
 // struct are many, and its values are checked where the program takes
 // them out.
 func MadeForEachType(method *FnDecl, impl *ImplDecl, needsTypes map[string]bool) bool {
-	if method.Module == "std" || strings.HasPrefix(method.Module, "std.") {
+	if InLibrary(method.Module) {
 		return CastsToParams(method, nil, needsTypes)
 	}
 	return CastsToParams(method, impl.TypeParams, needsTypes)
