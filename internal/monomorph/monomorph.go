@@ -38,9 +38,35 @@ func MakeInstantiationKey(baseName string, typeArgs []types.Type) InstantiationK
 	var parts []string
 	parts = append(parts, baseName)
 	for _, t := range typeArgs {
-		parts = append(parts, t.String())
+		parts = append(parts, typeKey(t))
 	}
 	return InstantiationKey(strings.Join(parts, "::"))
+}
+
+// typeKey writes a type with the type arguments of the structs and enums
+// in it: first<Box<Int>> and first<Box<String>> are two copies, which
+// cast and reflect on different types, though their values are the same
+// Box when the program runs.
+func typeKey(t types.Type) string {
+	switch t := t.(type) {
+	case *types.StructType:
+		if len(t.TypeArgs) > 0 && len(t.TypeParams) == 0 {
+			args := make([]string, len(t.TypeArgs))
+			for i, arg := range t.TypeArgs {
+				args[i] = typeKey(arg)
+			}
+			return t.Name + "<" + strings.Join(args, ", ") + ">"
+		}
+	case *types.ArrayType:
+		return "[" + typeKey(t.ElementType) + "]"
+	case *types.UnionType:
+		members := make([]string, len(t.Types))
+		for i, member := range t.Types {
+			members[i] = typeKey(member)
+		}
+		return strings.Join(members, " | ")
+	}
+	return t.String()
 }
 
 // MonomorphizationInfo contains information about the monomorphization process.
