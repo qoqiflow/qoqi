@@ -88,7 +88,7 @@ step fn wire(to: String, amount: Int) -> Settled<Result<Wire, Refusal>> within 2
 - A value from a condition: `let label = ok ? "yes" : "no";`, or `if ok { "yes" } else { "no" }`. A block's last expression without `;` is its value.
 - Loops: `for item in items`, `for i, item in items`, `for i in 0..10` (10 left out), `0..=10`, `while cond`. Loop variables are read-only; write `items[i] = ...`.
 - Functions: `fn add(a: Int, b: Int) -> Int { return a + b; }`, generic `fn first<T>(items: [T]) -> T?`, bounded `<T: Ordered>`. `return` is required in a function with a block body.
-- Lambdas: `xs.map(x -> x * 2)`, `(a, b) -> a + b`, `() -> run()`, `x -> { ...; }`; the long form `fn(x: Int) -> Int { return x * 2; }` is needed where nothing says the types.
+- Lambdas: `xs.map(x -> x * 2)`, `(a, b) -> a + b`, `() -> run()`, `x -> { ...; }` take their types from where they are passed. Where nothing says them (`let f = ...`), write the parameter types: `(s: String) -> s.trim()`, `(a: Int, b: Int) -> a + b`, `(s: String) -> { ...; }`; the result is inferred. The long form `fn(x: Int) -> Int { return x * 2; }` also states it, and may call itself.
 - `value |> f(a)` is `f(value, a)`.
 - Text: `"total ${n} items"`, `"""` for several lines. A character is a String of length 1.
 - Null: `x ?? fallback`, `user?.name`, `if x != null { /* x is not null here */ }`, `x!` (the value, or the program stops there; also on a `Result`).

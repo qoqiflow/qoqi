@@ -22,12 +22,29 @@ func shortFnIsTyped(e *ast.FnExpr) bool {
 	return !e.Short || e.Typed
 }
 
+// statedTypes returns the types written on the parameters of a short
+// function, `(s: String) -> s.trim()`: nil for a parameter that states
+// none. all says every parameter states one, so that the function needs
+// nothing from where it stands.
+func (c *Checker) statedTypes(e *ast.FnExpr) (types []Type, all bool) {
+	types = make([]Type, len(e.Params))
+	all = true
+	for i, param := range e.Params {
+		if !param.Stated || param.Type == nil {
+			all = false
+			continue
+		}
+		types[i] = c.resolveType(param.Type)
+	}
+	return types, all
+}
+
 // checkShortFn types a short function against the type expected of it.
 func (c *Checker) checkShortFn(e *ast.FnExpr, expected Type) Type {
 	want, ok := expectedFunction(expected)
 	if !ok {
 		// Nothing useful is expected: only a function typed on an earlier
-		// pass can go on
+		// pass, or one that states its types, can go on
 		return c.checkFnExpr(e)
 	}
 	if len(want.Params) != len(e.Params) {
@@ -37,8 +54,21 @@ func (c *Checker) checkShortFn(e *ast.FnExpr, expected Type) Type {
 		return Unknown
 	}
 
+	stated, _ := c.statedTypes(e)
 	params := make([]Type, len(want.Params))
 	for i, param := range want.Params {
+		if stated[i] != nil {
+			// (s: String) -> ...: the type written is the parameter's, and
+			// what the function will be given has to fit in it
+			if !isUnknown(param) && !c.assignable(stated[i], param) {
+				c.errorfWithSuggestion(e.Params[i].Token(), ErrShortFn,
+					fmt.Sprintf("Write %s: %s, or leave the type out for it to be taken from here", e.Params[i].Name, describe(param)),
+					"parameter '%s' is declared %s, but this function is given %s here", e.Params[i].Name, stated[i], param)
+				return Unknown
+			}
+			params[i] = stated[i]
+			continue
+		}
 		if isUnknown(param) && e.Typed {
 			// Its types were settled, and its body checked, while the
 			// call around it was being worked out; what is expected now

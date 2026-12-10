@@ -121,7 +121,8 @@ Full description: [enums.md](enums.md).
 - Pipe: `value |> f(args...)` is `f(value, args...)`, and `value |> f` is `f(value)`. What follows `|>` is one call, or a function (a name, a member, a function expression); a `?` after the call applies to its result. Left to right: `a |> f |> g(x)` is `g(f(a), x)`. The parser writes the call, so every rule that applies to a call applies to it.
 - Array literals: `[1, 2, 3]`, `[]`. All elements have the same type.
 - Struct literals: `Point { x: 1, y: 2 }`. In the header of `if`, `while`, `for` and `match`, a `{` after a name starts the body, so a struct literal there needs parentheses: `if (Point { x: 1 }).x == 1 { ... }`.
-- Short functions: `x -> x + 1`, `(a, b) -> a + b`, `() -> now()`, `x -> { ...; return y; }`. No types are written: the parameters take theirs from the function type expected where the expression stands (a parameter, a declared variable or field, a return type), and the result is that type's, or the type of the body when it is a type parameter still open. The body is one expression, one assignment, or a block. Without an expected function type it is `E2037`, except for one without parameters.
+- Short functions: `x -> x + 1`, `(a, b) -> a + b`, `() -> now()`, `x -> { ...; return y; }`. The parameters take their types from the function type expected where the expression stands (a parameter, a declared variable or field, a return type), and the result is that type's, or the type of the body when it is a type parameter still open. The body is one expression, one assignment, or a block. Without an expected function type it is `E2037`, except for one without parameters or one whose parameters all state their types.
+- A parameter in parentheses may state its type: `(s: String) -> s.trim()`, `(a: Int, b: Int) -> a + b`, `(total, item: Item) -> total + item.price`, `(line: String) -> { ...; }`. The type written is the parameter's; where a function type is expected, what that type passes has to fit in it (`fn(Int) -> Int` takes `(n: Int?) -> ...`, not `(s: String) -> ...`: `E2037`), and it tells a generic call what a type parameter is. The result is never written: it is the type expected, or the body's. A parameter of a short function has no default value. `(name:` only ever opens such parameters, so `(s: String)` without an arrow after it is `E0001`.
 - Anonymous functions: `fn(x: Int) -> Int { return x + 1; }`. They can use the variables of the enclosing function; see Closures below.
 - `&&` and `||` evaluate their right operand only if the left one does not decide the result. `a ?? b` evaluates `b` only if `a` is `null`.
 
@@ -336,7 +337,8 @@ ArrayLit     = "[" [ ArgList ] "]" ;
 StructLit    = Ident [TypeArgs] "{" [ FieldInit { "," FieldInit } [ "," ] ] "}" ;
 FieldInit    = Ident ":" Expr ;
 FnExpr       = "fn" "(" [ParamList] ")" [ "->" Type ] Block | ShortFn ;
-ShortFn      = ( Ident | "(" [ Ident { "," Ident } ] ")" ) "->" ( Block | Expr | Assignment ) ;
+ShortFn      = ( Ident | "(" [ ShortParam { "," ShortParam } ] ")" ) "->" ( Block | Expr | Assignment ) ;
+ShortParam   = Ident [ ":" Type ] ;
 TypeArgs     = "<" Type { "," Type } ">" ;
 
 Type         = OptType { "|" OptType } ;

@@ -90,6 +90,39 @@ Ok(5) Err("big 4") Ok(4) Err("big 9")
 `)
 }
 
+// TestShortFunctionsWithTypes checks the short form with the types of its
+// parameters written, which it then needs from nowhere else.
+func TestShortFunctionsWithTypes(t *testing.T) {
+	expectOutput(t, `
+		struct Item { name: String; price: Int; }
+		fn apply<T, U>(value: T, f: fn(T) -> U) -> U { return f(value); }
+	`, `
+		// Nothing is expected: the types written are enough
+		let swap = (s: String) -> s.replace("a", "b");
+		let add = (a: Int, b: Int) -> a + b;
+		let shout = (s: String) -> {
+			let up = s.upper();
+			return up + "!";
+		};
+		let note: [String] = [];
+		let remember = (s: String) -> note.push(s);
+		let size = (n: Int) -> n > 2 ? "big" : null;
+		remember("seen");
+		println(swap("banana"), add(2, 3), shout("hey"), note, size(1) ?? "none", size(5));
+
+		// Where a function is expected, they say what the type parameters are
+		println(["a", "bb"].map((s: String) -> s.len()), apply(4, (n: Int) -> n * 10));
+		let items = [Item { name: "pen", price: 3 }, Item { name: "ink", price: 5 }];
+		println(items.fold(0, (total, item: Item) -> total + item.price));
+		let maybe: fn(Int) -> Int = (n: Int?) -> n ?? 0;
+		println(maybe(7));
+	`, `bbnbnb 5 HEY! ["seen"] none big
+[1, 2] 40
+8
+7
+`)
+}
+
 // TestGenericFunctionsOwnTheirFunctions checks that each instance of a
 // generic function has function expressions and match statements of its
 // own. They were shared once, and every instance then ran the code of the
@@ -162,6 +195,12 @@ func TestShortFunctionErrors(t *testing.T) {
 		{"a mistake in the body, said once", "let d = [P { name: \"a\" }].map(p -> p.nope);", "E2014", "P has no field 'nope'", ""},
 		{"the arrow of other languages", "let f: fn(Int) -> Int = x => x;", "E0001", "a function is written with '->', not '=>'", "item -> item.name"},
 		{"something else than a name", "let f: fn(Int) -> Int = (1) -> 2;", "E0001", "the parameters of a function written with '->' are names", ""},
+		{"a type that does not fit", "let f: fn(Int) -> Int = (s: String) -> s.len();", "E2037", "parameter 's' is declared String, but this function is given Int here", "s: Int"},
+		{"some types left out where none are expected", "let m = (a, b: Int) -> a + b;", "E2037", "nothing here says what the parameters of this function are", ""},
+		{"a type that does not exist", "let g = (s: Strin) -> s;", "E1001", "undefined type 'Strin'", ""},
+		{"no arrow after the types", "let h = (s: String);", "E0001", "expected '->' after the parameters of a function, found ';'", "fn(name: Type) -> Type { ... }"},
+		{"a value of its own", "let k = (x: Int = 1) -> x;", "E0001", "a parameter of a function written with '->' has no value of its own", ""},
+		{"the wrong result, stated types", "let c = apply((x: Int, y: Int) -> \"text\");", "E2003", "cannot return type String from function returning Int", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

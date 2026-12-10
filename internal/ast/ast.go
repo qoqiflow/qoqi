@@ -349,6 +349,11 @@ type Param struct {
 	Name string
 	Type *Type
 
+	// Stated says the type of a parameter of a short function was
+	// written, `(s: String) -> s.trim()`, rather than filled in by the
+	// type checker from where the function stands.
+	Stated bool
+
 	// Default is what the parameter is when a call leaves it out:
 	// fn open(path: String, mode: String = "r"). Made where the call is.
 	Default Expr

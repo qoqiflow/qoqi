@@ -2579,6 +2579,12 @@ impl Parser {
     // (value), (first, second), or the parameters of a function written
     // with ->
     fn parenthesized() -> Doc {
+        if self.typedParameters() {
+            // (s: String) -> s.trim()
+            let parameters = self.parameters();
+            return self.shortFunction(parameters);
+        }
+
         let open = self.take();
         let items = self.series(")", () -> self.nested());
         let close = self.expect(")");
@@ -2602,6 +2608,28 @@ impl Parser {
 
         self.shape = Shape.Plain;
         return doc;
+    }
+
+    // Whether the '(' at the cursor opens the parameters of a short
+    // function that states the type of one: (s: String), (a, b: Int)
+    fn typedParameters() -> Bool {
+        let at = 1;
+
+        while self.ahead(at).kind == Kind.Name {
+            let after = self.ahead(at + 1);
+
+            if after.text == ":" && !after.name {
+                return true;
+            }
+
+            if after.text != "," || after.name {
+                return false;
+            }
+
+            at += 2;
+        }
+
+        return false;
     }
 
     // What follows the parameters of a function written without types:

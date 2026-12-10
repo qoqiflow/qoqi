@@ -777,7 +777,7 @@ Two to six values. Beyond three, or when the values travel far from where they a
 
 ### Closures
 
-A function can be written where it is used. Its long form says every type; its short form says none, and takes them from what it is handed to:
+A function can be written where it is used. Its long form says every type; its short form says none or only those of its parameters, and takes the rest from what it is handed to:
 
 ```rust
 let names = people.map(p -> p.name);                  // p is a Person, the result a String
@@ -794,7 +794,22 @@ lines.each(line -> {                                  // several statements go i
 
 *   The arrow is the one of `fn(n: Int) -> Int`: what is on its left gives what is on its right.
 *   After it comes one expression, which is what the function gives; or one assignment, or a block.
-*   It works wherever a function type is expected: an argument, a variable or a field declared with one, a `return`. Where nothing says what the parameters are (`let f = x -> x + 1;`), it is an error (`E2037`) and the long form is the one to write: `fn(x: Int) -> Int { return x + 1; }`.
+*   It works wherever a function type is expected: an argument, a variable or a field declared with one, a `return`. Where nothing says what the parameters are (`let f = x -> x + 1;`), it is an error (`E2037`): write their types, in parentheses.
+
+The parameters may say their types, and the function then needs nothing from where it stands. What it gives is still worked out from its body:
+
+```rust
+let swap = (s: String) -> s.replace("a", "b");               // fn(String) -> String
+let add = (a: Int, b: Int) -> a + b;                          // fn(Int, Int) -> Int
+let shout = (s: String) -> {
+    let up = s.upper();
+    return up + "!";
+};
+let total = items.fold(0, (sum, item: Item) -> sum + item.price);   // some, not all
+```
+
+*   A type written has to take what the function is given where a function type is expected: `(n: Int?) -> n ?? 0` is a `fn(Int) -> Int`, `(s: String) -> ...` is not one (`E2037`).
+*   The result is never written. When it matters, as for a function that calls itself, write the long form: `fn(x: Int) -> Int { return x + 1; }`.
 *   A function in the long form given to a `let` sees its own name, and can call itself: `let walk = fn(folder: Folder) { for inner in folder.folders { walk(inner); } };`. The short form does not, its types coming from outside.
 *   For a generic function, the other arguments say what the parameters are, and the body says what the result is: in `people.map(p -> p.name)`, `T` is `Person` from the array and `U` is `String` from `p.name`.
 

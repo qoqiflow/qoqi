@@ -1882,14 +1882,14 @@ func IsRange(t Type) bool {
 
 // checkFnExpr types an anonymous function and checks its body.
 func (c *Checker) checkFnExpr(e *ast.FnExpr) Type {
-	if e.Short && !e.Typed && len(e.Params) == 0 {
-		// () -> now() needs nothing from outside: its body says what it
-		// gives
-		result := c.shortFnResult(e, nil)
+	if stated, all := c.statedTypes(e); e.Short && !e.Typed && all {
+		// () -> now(), (s: String) -> s.trim() need nothing from outside:
+		// their parameters say what they are, and the body what it gives
+		result := c.shortFnResult(e, stated)
 		if result == nil {
 			result = Unknown
 		}
-		c.annotateShortFn(e, nil, result)
+		c.annotateShortFn(e, stated, result)
 	}
 	if !shortFnIsTyped(e) {
 		// item -> item.name, where no function type is expected
