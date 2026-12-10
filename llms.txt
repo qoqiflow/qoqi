@@ -80,20 +80,20 @@ step fn wire(to: String, amount: Int) -> Settled<Result<Wire, Refusal>> within 2
 
 - A program has `fn main() -> Int { ...; return 0; }`; the Int is the exit status. A program of flows may have an empty `fn main() {}`. Statements end with `;`.
 - `let x = 1;` declares (types are inferred); `let xs: [String] = [];` states one. Reassignment needs no keyword. `i++;` is a statement only.
-- Types: `Int` (48 bits; overflow stops the program), `Float`, `String`, `Bool`, `Void`, `Any`, `[T]`, `T?` (may be null), `(A, B)`, `fn(A) -> B`, `Dict<V>`, `Result<T, E>`.
+- Types: `Int` (48 bits; overflow stops the program), `Float`, `String`, `Bool`, `Void`, `Any`, `[T]`, `T?` (may be null), `(A, B)`, `fn(A) -> B`, `Dict<V>` (texts for keys), `Map<K, V>`, `Result<T, E>`.
 - Struct fields end with `;`: `struct Point { x: Int; y: Int; }`. Literal: `Point { x: 1, y: 2 }`. A field with a default may be left out of a literal. Methods: `impl Point { fn moved(dx: Int) -> Point { return Point { x: self.x + dx, y: self.y }; } }`; `self` is implicit. Structs are references.
-- Enums hold values by position: `enum Shape { Circle(Float), Rect(Float, Float), Empty }`; a value is always written with its enum: `Shape.Circle(1.0)`.
+- Enums hold values by position: `enum Shape { Circle(Float), Rect(Float, Float), Empty }`; a value is `Shape.Circle(1.0)`, or `Circle(1.0)` when the file declares or imports the enum (if two enums in scope have the variant, the expected type decides, else the compiler asks for `Shape.`).
 - `match x { case 0: { ... } case 1 | 2: { ... } case 3..10: { ... } default: { ... } }`. Each case is `case pattern: { block }`, or `case pattern: expression;` where the match gives a value. A match on an enum must cover every variant or have `default`. `case Shape.Rect(w, h) if w == h:` adds a condition. A case may name a top-level constant of type String, Int, Float or Bool, of the file or imported (`case HAND_OVER:`, `case signals.STOP | "halt":`), and compares with its value; a bare name that is not one (a variable, a parameter) is `E1005`: compare it in a condition, `case Int if n == limit:`. There is no `=>`.
 - `if value is Shape.Circle(r) { ... }` tests one variant and names what it holds.
 - A value from a condition: `let label = ok ? "yes" : "no";`, or `if ok { "yes" } else { "no" }`. A block's last expression without `;` is its value.
 - Loops: `for item in items`, `for i, item in items`, `for i in 0..10` (10 left out), `0..=10`, `while cond`. Loop variables are read-only; write `items[i] = ...`.
-- Functions: `fn add(a: Int, b: Int) -> Int { return a + b; }`, generic `fn first<T>(items: [T]) -> T?`, bounded `<T: Ordered>` after `import std.ops.{Ordered};`. `return` is required in a function with a block body.
+- Functions: `fn add(a: Int, b: Int) -> Int { return a + b; }`, generic `fn first<T>(items: [T]) -> T?`, bounded `<T: Ordered>`. `return` is required in a function with a block body.
 - Lambdas: `xs.map(x -> x * 2)`, `(a, b) -> a + b`, `() -> run()`, `x -> { ...; }`; the long form `fn(x: Int) -> Int { return x * 2; }` is needed where nothing says the types.
 - `value |> f(a)` is `f(value, a)`.
 - Text: `"total ${n} items"`, `"""` for several lines. A character is a String of length 1.
-- Null: `x ?? fallback`, `user?.name`, `if x != null { /* x is not null here */ }`. There is no `x!`.
-- Constants: `const LIMIT = 100;` at the top level only. There are no global variables.
-- Modules: a file is a module. `import std.json;` then `json.parse(...)`; `import util.text.{shout};`. Only `pub` names are visible from another file.
+- Null: `x ?? fallback`, `user?.name`, `if x != null { /* x is not null here */ }`, `x!` (the value, or the program stops there; also on a `Result`).
+- Constants: `const LIMIT = 100;` at the top level only. A `let` outside functions is a variable of the file, made before `main`, which its functions see and change; another module reaches it through the module's functions.
+- Modules: a file is a module. `import std.json;` then `json.parse(...)`; `import util.text.{shout};`. Only `pub` names are visible from another file. A module of `std` written before a dot (`json.parse`) is imported by itself, and so are `Result`, `Dict`, `List`, `Set`, `Template` and the traits of `std.ops` (`Ordered`, `Show`...).
 - Comments: `//` and `/* */`.
 
 ## Methods of the builtin types (no import)
@@ -110,7 +110,7 @@ Every array: `len push pop at first last isEmpty contains indexOf find findIndex
 
 ## Standard library modules (import std.NAME)
 
-flow (above), time (now, `wait time.after(d)`, durations, dates), task (run, map, channel; `wait t`, `wait ch.receive()`), sql (`flow.store()` in a step; `sql.open(url)` elsewhere; `query`, `exec`, rows as structs), http (get, post, `to(...).header().send()`, router, `serve(port, handler, host = "127.0.0.1")`: loopback only by default, `"0.0.0.0"` exposes it to every machine that can reach this one), json (`json.parse(text)` gives `Result<Json, ParseError>`; `data.find("a.b")`, `data.get(key)`, `data.text()`, `data.int()`, `data.stringify()`), io (readFile, writeFile, readLine, env), fs, path, os (args, exit, run, `os.signals()`), csv, regex, format (duration, bytes, table), dict (`import std.dict.{Dict};`, `dict.empty<Int>()`, `get set has keys`), map, set, list, option, result, strings, arrays, math, random (`uuid()`, `token(16)`), encoding (base64, hex, url, html), url, hash (sha256, hmacSha256), log (`log.info(message, {"key": value})`), semver, test (equal, ...), ops (traits, Range, Template). Full reference: docs/stdlib.md.
+flow (above), time (now, `wait time.after(d)`, durations, dates), task (run, map, channel; `wait t`, `wait ch.receive()`), sql (`flow.store()` in a step; `sql.open(url)` elsewhere; `query`, `exec`, rows as structs), http (get, post, `to(...).header().send()`, router, `serve(port, handler, host = "127.0.0.1")`: loopback only by default, `"0.0.0.0"` exposes it to every machine that can reach this one), json (`json.parse(text)` gives `Result<Json, ParseError>`; `data.find("a.b")`, `data.get(key)`, `data.text()`, `data.int()`, `data.stringify()`), io (readFile, writeFile, readLine, env), fs, path, os (args, exit, run, `os.signals()`), csv, regex, format (duration, bytes, table), dict (`dict.empty<Int>()`, `get set has keys`), map, set, list, option, result, strings, arrays, math, random (`uuid()`, `token(16)`), encoding (base64, hex, url, html), url, hash (sha256, hmacSha256), log (`log.info(message, {"key": value})`), semver, test (equal, ...), ops (traits, Range, Template). Full reference: docs/reference/language/stdlib.md.
 
 ## Common mistakes
 
@@ -119,8 +119,7 @@ flow (above), time (now, `wait time.after(d)`, durations, dates), task (run, map
 - Changing the variables alive at a `stage` without a `migrate fn`: the compiler warns (`F0011`) and the daemon refuses the deploy while an instance is at that stage.
 - A step `by` a queue that `qoqi.json` does not declare: `F0012`.
 - A step or a `wait` inside the function given to `result.attempt`/`result.guard`, or inside a `show`/`equals`/`compare`: `F0013` (call the step outside). `defer` around a step or a wait is fine.
-- A trait, type or function of a module used without its import (`Ordered`, `Dict`, `attempt`, `Inbox`): `qoqi check` names the import to add.
+- A function or type of a module used without its import (`attempt`, `Inbox`): `qoqi check` names the import to add.
 - Writing `x.length` or `len(x)`: it is `x.len()`. There is no `sort()`: `sorted(...)`, `sortedBy(...)` return a new array.
 - Writing `case X =>` or `case X { }`: it is `case X: { }`.
 - Writing `struct P { x: Int, y: Int }` with commas: fields end with `;`.
-- Writing `Circle(1.0)` instead of `Shape.Circle(1.0)`.
