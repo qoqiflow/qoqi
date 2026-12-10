@@ -118,7 +118,7 @@ func (vm *VM) declaredArg(args []Value, i int) (*TypeDecl, error) {
 // made calls the function the compiler wrote to make a value: a default,
 // an annotation.
 func (vm *VM) made(name string) (Value, error) {
-	proto := vm.chunk.FindPrototype(name)
+	proto := vm.prototypeOf(name)
 	if proto < 0 {
 		return NewNull(), fmt.Errorf("the program has no function %s", name)
 	}
@@ -131,6 +131,25 @@ func (vm *VM) made(name string) (Value, error) {
 		return NewNull(), err
 	}
 	return vm.pin(value), nil
+}
+
+// prototypeOf is the prototype of a function the compiler wrote for the
+// types, found once by its name: the names of the chunk are looked up
+// together the first time.
+func (vm *VM) prototypeOf(name string) int {
+	if vm.reflectedChunk != vm.chunk {
+		vm.reflected = make(map[string]int)
+		for i, proto := range vm.chunk.Prototypes {
+			if strings.HasPrefix(proto.Name, "__reflect.") {
+				vm.reflected[proto.Name] = i
+			}
+		}
+		vm.reflectedChunk = vm.chunk
+	}
+	if proto, ok := vm.reflected[name]; ok {
+		return proto
+	}
+	return -1
 }
 
 func (vm *VM) madeAll(names []string) (Value, error) {
@@ -180,8 +199,223 @@ func (vm *VM) hidden(structName, field string) bool {
 	return false
 }
 
+// matches reports whether a value is one of the type of a code, as far as
+// the runtime can tell: the values of an array are looked at, the type
+// arguments of a struct are not, and any value is one of a trait.
+func (vm *VM) matches(v Value, code string) bool {
+	switch {
+	case code == "Any" || code == "fn" && isFunction(v) || strings.HasPrefix(code, "trait:"):
+		return true
+	case code == "Null":
+		return v.IsNull()
+	case code == "Int":
+		return v.IsInt()
+	case code == "Float":
+		return v.IsNumber()
+	case code == "Bool":
+		return v.IsBool()
+	case code == "String":
+		t, ok := heapType(v)
+		return ok && t == ObjTypeString
+	case code == "fn":
+		return false
+	case strings.HasPrefix(code, "?"):
+		return v.IsNull() || vm.matches(v, code[1:])
+	case strings.HasPrefix(code, "[") && strings.HasSuffix(code, "]"):
+		t, ok := heapType(v)
+		if !ok || t != ObjTypeArray {
+			return false
+		}
+		items := (*ArrayObj)(unsafe.Pointer(v.AsHeapPtr()))
+		element := code[1 : len(code)-1]
+		for i := 0; i < items.Len(); i++ {
+			if !vm.matches(items.Get(i), element) {
+				return false
+			}
+		}
+		return true
+	case strings.HasPrefix(code, "(") && strings.HasSuffix(code, ")"):
+		for _, member := range splitCodes(code[1:len(code)-1], '|') {
+			if vm.matches(v, member) {
+				return true
+			}
+		}
+		return false
+	}
+	o := objectOf(v)
+	if o == nil {
+		return false
+	}
+	name := code
+	if at := strings.IndexByte(code, '<'); at > 0 {
+		name = code[:at]
+	}
+	if o.shape.variant {
+		return strings.HasPrefix(o.shape.typeName, name+".")
+	}
+	return o.shape.typeName == name
+}
+
+// valueCode is the code of the type of a value, as far as the runtime can
+// tell: a value of a generic struct is known by its name alone, and is
+// the one told for any type arguments (Box<Any>); an array is [Any].
+func (vm *VM) valueCode(v Value) string {
+	switch {
+	case v.IsInt():
+		return "Int"
+	case v.IsBool():
+		return "Bool"
+	case v.IsNull():
+		return "Null"
+	case v.IsNumber():
+		return "Float"
+	case isFunction(v):
+		return "fn"
+	}
+	switch t, _ := heapType(v); t {
+	case ObjTypeString:
+		return "String"
+	case ObjTypeArray:
+		return "[Any]"
+	}
+	o := objectOf(v)
+	if o == nil {
+		return "Any"
+	}
+	name := o.shape.typeName
+	if o.shape.variant {
+		name = name[:strings.LastIndexByte(name, '.')]
+	}
+	if vm.declared(name) != nil || vm.chunk == nil {
+		return name
+	}
+	for code, decl := range vm.chunk.Types {
+		if decl.Name != name {
+			continue
+		}
+		erased := true
+		for _, arg := range decl.Args {
+			erased = erased && arg == "Any"
+		}
+		if erased {
+			return code
+		}
+	}
+	return name
+}
+
+// invoke calls a method of a type through the function the compiler wrote
+// for it, once what it is given is checked: [null, what it returns], or
+// [why it was not called, null].
+func (vm *VM) invoke(decl *TypeDecl, i int, target Value, given *ArrayObj) (Value, error) {
+	refuse := func(format string, args ...any) (Value, error) {
+		why, err := vm.pinnedString(fmt.Sprintf(format, args...))
+		if err != nil {
+			return NewNull(), err
+		}
+		return vm.newArrayOf([]Value{why, NewNull()})
+	}
+	if i < 0 || i >= len(decl.Methods) {
+		return NewNull(), fmt.Errorf("%s has no method %d", decl.Code, i)
+	}
+	m := decl.Methods[i]
+	called := written(decl.Code) + "." + m.Name
+	switch {
+	case m.Generic:
+		return refuse("%s has type parameters of its own, which nothing says here", called)
+	case m.Call == "":
+		return refuse("%s is not pub", called)
+	case given.Len() != len(m.Params):
+		return refuse("%s takes %d arguments, given %d", called, len(m.Params), given.Len())
+	case !m.Static && !vm.matches(target, decl.Code):
+		return refuse("%s is called on %s, given %s", called, written(decl.Code), typeName(target))
+	}
+	for j, p := range m.Params {
+		if arg := given.Get(j); !vm.matches(arg, p.Code) {
+			return refuse("%s: %s is %s, given %s", called, p.Name, written(p.Code), typeName(arg))
+		}
+	}
+	proto := vm.prototypeOf(m.Call)
+	if proto < 0 {
+		return NewNull(), fmt.Errorf("the program has no function %s", m.Call)
+	}
+	fn, _, err := vm.heap.AllocFunction(vm.chunk, proto, 0)
+	if err != nil {
+		return NewNull(), err
+	}
+	result, err := vm.CallValue(vm.pin(valueOf(&fn.header)), []Value{target, valueOf(&given.header)})
+	if err != nil {
+		return NewNull(), err
+	}
+	return vm.newArrayOf([]Value{NewNull(), vm.pin(result)})
+}
+
 func init() {
 	registerNatives("std.reflect",
+		// methodsOf(code): for each method, [name, [[parameter, code],
+		// ...], code of the result, static, pub, generic, trait, callable]
+		native{"methodsOf", 1, func(vm *VM, args []Value) (Value, error) {
+			decl, err := vm.declaredArg(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			methods := make([]Value, 0, len(decl.Methods))
+			for _, m := range decl.Methods {
+				params := make([]Value, 0, len(m.Params))
+				for _, p := range m.Params {
+					param, err := vm.newStringArray([]string{p.Name, p.Code})
+					if err != nil {
+						return NewNull(), err
+					}
+					params = append(params, vm.pin(param))
+				}
+				list, err := vm.newArrayOf(params)
+				if err != nil {
+					return NewNull(), err
+				}
+				parts := []Value{vm.pin(list)}
+				for _, text := range []string{m.Name, m.Returns, m.Trait} {
+					v, err := vm.pinnedString(text)
+					if err != nil {
+						return NewNull(), err
+					}
+					parts = append(parts, v)
+				}
+				method, err := vm.newArrayOf([]Value{parts[1], parts[0], parts[2],
+					NewBool(m.Static), NewBool(m.Public), NewBool(m.Generic), parts[3], NewBool(m.Call != "")})
+				if err != nil {
+					return NewNull(), err
+				}
+				methods = append(methods, vm.pin(method))
+			}
+			return vm.newArrayOf(methods)
+		}},
+		native{"traitsOf", 1, func(vm *VM, args []Value) (Value, error) {
+			decl, err := vm.declaredArg(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			return vm.newStringArray(decl.Traits)
+		}},
+		// invoke(code, i, value, arguments): see VM.invoke
+		native{"invoke", 4, func(vm *VM, args []Value) (Value, error) {
+			decl, err := vm.declaredArg(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			i, err := argInt(args, 1)
+			if err != nil {
+				return NewNull(), err
+			}
+			given, err := argArray(args, 3)
+			if err != nil {
+				return NewNull(), err
+			}
+			return vm.invoke(decl, int(i), args[2], given)
+		}},
+		native{"valueCode", 1, func(vm *VM, args []Value) (Value, error) {
+			return vm.newString(vm.valueCode(args[0]))
+		}},
 		native{"identical", 2, func(vm *VM, args []Value) (Value, error) {
 			return NewBool(args[0] == args[1]), nil
 		}},

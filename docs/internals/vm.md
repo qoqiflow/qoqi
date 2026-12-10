@@ -350,6 +350,14 @@ compiler wrote for it, `__reflect.N`, which takes nothing and is kept in the
 bytecode though nothing calls it; `std.reflect` calls it when the value is
 asked for. A program that looks at no type writes an empty table.
 
+Each then lists its methods and the traits it implements, which are written
+only when the program asks for them (`reflect.Type.methods()`): for each
+method its name, its parameters (name and code), the code of its result,
+whether it is `static`, `pub` and generic, its trait, and the function that
+calls it, `__reflect.N(target: Any, arguments: [Any]) -> Any`, "" for one
+not called through reflection. `std.reflect` checks the arguments against
+the codes before it calls that function.
+
 A call of an extern function with type parameters, `codeOf<T>()`, is given
 the codes of the types as texts before its arguments: this is the one way
 a type reaches the machine.

@@ -50,9 +50,14 @@ type VM struct {
 	chunk           *Chunk       // Current chunk
 	heap            *Heap
 	externFuncs     map[string]ExternFunc // External functions
-	debugHook       DebugHook             // Optional debug hook
-	out             io.Writer             // Destination of print/println
-	castTypes       map[string]*castType  // Parsed cast descriptors, by text
+
+	// The functions of std.reflect's types by name, for the chunk they
+	// were found in (see native_reflect.go)
+	reflected      map[string]int
+	reflectedChunk *Chunk
+	debugHook      DebugHook            // Optional debug hook
+	out            io.Writer            // Destination of print/println
+	castTypes      map[string]*castType // Parsed cast descriptors, by text
 
 	externSignatures map[string]string // Declared types of external functions
 

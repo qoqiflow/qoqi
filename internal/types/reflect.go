@@ -1,6 +1,7 @@
 package types
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/ast"
@@ -28,9 +29,31 @@ import (
 // The structs and enums a code names, and the ones their fields and
 // variants name in turn, are declared to the runtime: Info.Declared.
 
+// ReflectPrefix starts the names of the functions the compiler writes for
+// the types the runtime is told of: their default values, annotations and
+// methods (see compiler/reflect.go). std.reflect calls them.
+const ReflectPrefix = "__reflect."
+
+// CallsReflected are the natives of std.reflect that call those functions.
+var CallsReflected = map[string]bool{
+	"std.reflect.defaultOf":     true,
+	"std.reflect.annotationsOf": true,
+	"std.reflect.make":          true,
+	"std.reflect.invoke":        true,
+}
+
 // ErrGenericExtern is a generic extern function used without being
 // called, or called without its types known.
 const ErrGenericExtern = "E2049"
+
+// ErrEndlessTypes is a type whose fields name ever larger types of the
+// one declaration: struct Nest<T> { inner: Nest<[T]>?; }. The runtime
+// would be told of them forever.
+const ErrEndlessTypes = "E3002"
+
+// endlessDepth is how many types of the one declaration, each inside the
+// one before, are told before they are taken to go on forever.
+const endlessDepth = 16
 
 // Declared is what the runtime is told of a struct or an enum.
 type Declared struct {
@@ -44,9 +67,16 @@ type Declared struct {
 	Fields      []DeclaredField
 	Variants    []DeclaredVariant
 
+	// Its methods and the traits it implements, when the program asks
+	// for them (Reflection.Methods)
+	Methods []DeclaredMethod
+	Traits  []string
+
 	// What the type parameters of the declaration stand for here, to
 	// write the default values of its fields for these types
 	Subst map[string]*ast.Type
+	// The type, written
+	Self *ast.Type
 }
 
 // DeclaredField is a field of a struct, with the code of its type for
@@ -59,7 +89,181 @@ type DeclaredField struct {
 	Annotations []ast.Expr
 }
 
-// DeclaredVariant is a variant of an enum, with the codes of its values.
+// DeclaredMethod is a method of a struct or an enum, or a function of its
+// type (static), with the codes of its parameters and of what it returns
+// for the type arguments of the type.
+type DeclaredMethod struct {
+	Name    string
+	Params  []DeclaredParam
+	Returns string
+	Static  bool
+	Public  bool   // pub, or of a trait
+	Generic bool   // with type parameters of its own: nothing says them
+	Trait   string // The trait it is of, "" for one of the type's own
+
+	Decl   *ast.FnDecl
+	Callee string // A function of the type: the name it is called by
+	// What the type parameters of its impl stand for here, written
+	Subst    map[string]*ast.Type
+	TypeArgs []*ast.Type // For a function of the type, those it is called with
+}
+
+// DeclaredParam is a parameter of a method.
+type DeclaredParam struct {
+	Name string
+	Code string
+}
+
+// Reflection is what a program asks of its types beyond what they are
+// made of, which costs it more: what the runtime is told, and what the
+// compiler writes for it (see compiler/reflect.go).
+type Reflection struct {
+	// The methods of the types told, and the traits they implement:
+	// reflect.Type.methods(), traits()
+	Methods bool
+	// Every struct and enum of the program, the generic ones for any type
+	// arguments: reflect.typeOfValue(value) names the type of any value
+	AllTypes bool
+}
+
+// asksMethods and asksAllTypes are the natives of std.reflect a program
+// reaches when it asks for what Reflection says.
+var (
+	asksMethods  = map[string]bool{"std.reflect.methodsOf": true, "std.reflect.traitsOf": true}
+	asksAllTypes = map[string]bool{"std.reflect.valueCode": true}
+)
+
+// Reflect says what the program is known to ask of its types: the checker
+// tells the runtime that too.
+func (c *Checker) Reflect(r Reflection) {
+	c.reflection = r
+}
+
+// noteReflection records that a call reaches a native asking for more of
+// the types (Info.Asks).
+func (c *Checker) noteReflection(ident *ast.Ident) {
+	sym := c.table.Defs[ident]
+	if sym == nil {
+		return
+	}
+	fn, ok := sym.Decl.(*ast.FnDecl)
+	if !ok || !fn.Extern {
+		return
+	}
+	if asksMethods[fn.Name] {
+		c.info.Asks.Methods = true
+	}
+	if asksAllTypes[fn.Name] {
+		c.info.Asks.AllTypes = true
+	}
+}
+
+// declareAll tells the runtime of every struct and enum of the program:
+// a generic one for any type arguments, Box<Any>, which is what a value of
+// it is known as when nothing says more.
+func (c *Checker) declareAll() {
+	var names []string
+	for name := range c.structs {
+		names = append(names, name)
+	}
+	for name := range c.enums {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		var params []string
+		if decl := c.structs[name]; decl != nil {
+			params = decl.TypeParams
+		} else {
+			params = c.enums[name].TypeParams
+		}
+		t := &StructType{Name: name, BaseName: name}
+		for range params {
+			t.TypeArgs = append(t.TypeArgs, Any)
+		}
+		c.declare(t, nil)
+	}
+}
+
+// methodsOf finds the methods of a struct or an enum, and the functions of
+// its type, for its type arguments; and the traits it implements.
+func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, []string, []Type) {
+	var methods []DeclaredMethod
+	var traits []string
+	var named []Type
+	describe := func(fn *ast.FnDecl, outer []string, m DeclaredMethod) {
+		own := make(map[string]Type)
+		m.Subst = make(map[string]*ast.Type)
+		for i, param := range outer {
+			if i < len(t.TypeArgs) {
+				own[param] = t.TypeArgs[i]
+				m.Subst[param] = TypeToAST(t.TypeArgs[i], ast.BaseNode{})
+				if m.Static {
+					m.TypeArgs = append(m.TypeArgs, m.Subst[param])
+				}
+			}
+		}
+		for _, param := range fn.TypeParams {
+			if _, said := own[param]; !said {
+				own[param] = NewTypeParam(param)
+				m.Generic = true
+			}
+		}
+		restore := c.bind(own)
+		for _, param := range fn.Params {
+			typ := c.resolveType(param.Type)
+			m.Params = append(m.Params, DeclaredParam{Name: param.Name, Code: c.TypeCode(typ)})
+			if !m.Generic {
+				named = append(named, typ)
+			}
+		}
+		m.Returns = "Null"
+		if fn.ReturnType != nil {
+			typ := c.resolveType(fn.ReturnType)
+			m.Returns = c.TypeCode(typ)
+			if !m.Generic {
+				named = append(named, typ)
+			}
+		}
+		restore()
+		m.Decl = fn
+		methods = append(methods, m)
+	}
+	for _, decl := range c.prog.Decls {
+		switch d := decl.(type) {
+		case *ast.ImplDecl:
+			if d.StructName != t.Name {
+				continue
+			}
+			if d.TraitName != "" {
+				traits = append(traits, d.TraitName)
+			}
+			for _, method := range d.Methods {
+				if method.CopyOf != "" || strings.HasPrefix(method.Name, "__") {
+					continue // Made by the compiler: for some types, to show it
+				}
+				describe(method, d.TypeParams, DeclaredMethod{
+					Name:   method.Name,
+					Public: method.Pub || d.TraitName != "",
+					Trait:  d.TraitName,
+				})
+			}
+		case *ast.FnDecl:
+			prefix := ast.StaticName(t.Name, "")
+			if !strings.HasPrefix(d.Name, prefix) || d.CopyOf != "" {
+				continue
+			}
+			describe(d, d.TypeParams[:min(len(d.TypeParams), len(params))], DeclaredMethod{
+				Name:   strings.TrimPrefix(d.Name, prefix),
+				Static: true,
+				Public: d.Pub,
+				Callee: d.Name,
+			})
+		}
+	}
+	return methods, traits, named
+}
+
 type DeclaredVariant struct {
 	Name   string
 	Values []string
@@ -166,39 +370,60 @@ func (c *Checker) recordTypeCodes(e *ast.CallExpr, ident *ast.Ident, fn *ast.FnD
 			return // Inside a generic function: known in each of its copies
 		}
 		codes[i] = c.TypeCode(t)
-		c.declare(t)
+		if endless := c.declare(t, nil); endless != "" {
+			c.errorf(ident.Token(), ErrEndlessTypes,
+				"%s is made of ever larger types: %s holds a field of a larger one, and so on forever, which cannot be looked at as values",
+				c.TypeCode(t), endless)
+			return
+		}
 	}
 	c.info.TypeCodes[e] = codes
 }
 
 // declare tells the runtime of the structs and enums a type names, and of
-// the ones these name.
-func (c *Checker) declare(t Type) {
+// the ones these name. Inside is the declarations being told, outermost
+// first: it returns the name of the one that keeps being told inside
+// itself with larger types, or "".
+func (c *Checker) declare(t Type, inside []string) string {
 	switch t := t.(type) {
 	case *ArrayType:
-		c.declare(t.ElementType)
+		return c.declare(t.ElementType, inside)
 	case *UnionType:
 		for _, member := range t.Types {
-			c.declare(member)
+			if endless := c.declare(member, inside); endless != "" {
+				return endless
+			}
 		}
 	case *StructType:
 		code := c.TypeCode(t)
 		if _, done := c.info.Declared[code]; done {
-			return
+			return ""
 		}
+		times := 0
+		for _, name := range inside {
+			if name == t.Name {
+				times++
+			}
+		}
+		if times >= endlessDepth {
+			return t.Name
+		}
+		inside = append(inside, t.Name)
 		for _, arg := range t.TypeArgs {
-			c.declare(arg)
+			if endless := c.declare(arg, inside); endless != "" {
+				return endless
+			}
 		}
 		if decl := c.structs[t.Name]; decl != nil {
-			c.declareStruct(code, t, decl)
+			return c.declareStruct(code, t, decl, inside)
 		} else if decl := c.enums[t.Name]; decl != nil {
-			c.declareEnum(code, t, decl)
+			return c.declareEnum(code, t, decl, inside)
 		}
 	}
+	return ""
 }
-
 func (c *Checker) declaredHead(code string, t *StructType, params []string, module string, annotations []ast.Expr) *Declared {
-	d := &Declared{Code: code, Name: t.Name, Module: module, Annotations: annotations}
+	d := &Declared{Code: code, Name: t.Name, Module: module, Annotations: annotations, Self: TypeToAST(t, ast.BaseNode{})}
 	for i, arg := range t.TypeArgs {
 		d.Args = append(d.Args, c.TypeCode(arg))
 		if i < len(params) {
@@ -212,9 +437,12 @@ func (c *Checker) declaredHead(code string, t *StructType, params []string, modu
 	return d
 }
 
-func (c *Checker) declareStruct(code string, t *StructType, decl *ast.StructDecl) {
+func (c *Checker) declareStruct(code string, t *StructType, decl *ast.StructDecl, inside []string) string {
 	d := c.declaredHead(code, t, decl.TypeParams, decl.Module, decl.Annotations)
 	var named []Type
+	if c.reflection.Methods {
+		d.Methods, d.Traits, named = c.methodsOf(t, decl.TypeParams)
+	}
 	for _, field := range decl.Fields {
 		typ, _ := c.fieldType(t, field.Name)
 		d.Fields = append(d.Fields, DeclaredField{
@@ -227,13 +455,20 @@ func (c *Checker) declareStruct(code string, t *StructType, decl *ast.StructDecl
 		named = append(named, typ)
 	}
 	for _, typ := range named {
-		c.declare(typ)
+		if endless := c.declare(typ, inside); endless != "" {
+			return endless
+		}
 	}
+	return ""
 }
 
-func (c *Checker) declareEnum(code string, t *StructType, decl *ast.EnumDecl) {
+func (c *Checker) declareEnum(code string, t *StructType, decl *ast.EnumDecl, inside []string) string {
 	d := c.declaredHead(code, t, decl.TypeParams, "", decl.Annotations)
 	d.Enum = true
+	var named []Type
+	if c.reflection.Methods {
+		d.Methods, d.Traits, named = c.methodsOf(t, decl.TypeParams)
+	}
 	bindings := make(map[string]Type, len(decl.TypeParams))
 	for i, param := range decl.TypeParams {
 		if i < len(t.TypeArgs) {
@@ -241,7 +476,6 @@ func (c *Checker) declareEnum(code string, t *StructType, decl *ast.EnumDecl) {
 		}
 	}
 	restore := c.bind(bindings)
-	var named []Type
 	for _, variant := range decl.Variants {
 		v := DeclaredVariant{Name: variant.Name}
 		for _, value := range variant.Values {
@@ -253,6 +487,9 @@ func (c *Checker) declareEnum(code string, t *StructType, decl *ast.EnumDecl) {
 	}
 	restore()
 	for _, typ := range named {
-		c.declare(typ)
+		if endless := c.declare(typ, inside); endless != "" {
+			return endless
+		}
 	}
+	return ""
 }

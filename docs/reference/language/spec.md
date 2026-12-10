@@ -65,7 +65,7 @@ Full description: [enums.md](enums.md).
 
 ### Annotations
 - An annotation is written before a struct, a field, a function (a method too) or an enum: `@` and a struct literal, `@json.Key { name: "issue_key" }`. `@Skip` alone is `Skip {}`. A declaration may have several, each usually on a line of its own.
-- Its struct is declared with the annotation `@Annotation` of `std.reflect`, which says where it may be written (`on: [Target.Field]`, every place by default) and whether more than once on one declaration (`repeatable: true`, `false` by default). `std.reflect.Annotation` is an annotation by definition, and is annotated so itself.
+- Its struct is declared with the annotation `@Annotation` of `std.reflect`, which says where it may be written (`on: [Target.Field]`, every place by default) and whether more than once on one declaration (`repeatable: true`, `false` by default). The compiler reads both, so they are written out: an array of targets, `true` or `false`. `std.reflect.Annotation` is an annotation by definition, and is annotated so itself.
 - The literal is checked as any struct literal, and is made of constants, as the value of a `const` is (`E2032`). The compiler knows nothing else of an annotation: what it means is what the program that reads it does with it, through `std.reflect` (`field.annotation<json.Key>()`).
 - A struct that is not declared `@Annotation`, an annotation in a place its `on` does not list, or written twice when it is not `repeatable`, is an error (`E2048`).
 

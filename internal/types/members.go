@@ -217,9 +217,10 @@ func (c *Checker) methodTypeArgs(recv Type, member *ast.MemberExpr, e *ast.CallE
 // struct or trait, or a call of a function stored in a field.
 func (c *Checker) checkMethodCall(e *ast.CallExpr, member *ast.MemberExpr, expected Type) Type {
 	recv := c.checkExpr(member.Expr)
-	if recv != nil && !isUnknown(recv) && c.madeForEachType()[member.Name] {
-		// A method of that name is made again for each type it is used
-		// with: what it is called on says which, once it is known
+	if recv != nil && !isUnknown(recv) && ofStruct(recv) {
+		// The method may be one made again for each type it is used with
+		// (see monomorph/methods.go): what it is called on says which,
+		// once it is known
 		member.Receiver = TypeToAST(recv, member.BaseNode)
 	}
 
@@ -1423,19 +1424,12 @@ func itemOf(t Type) Type {
 	return t
 }
 
-// madeForEachType are the names of the methods of the program that are
-// made again for each type they are used with: a method of a generic
-// impl, or generic of its own, that casts to, or tests, one of those type
-// parameters. The library's are not.
-func (c *Checker) madeForEachType() map[string]bool {
-	if c.eachType != nil {
-		return c.eachType
+// ofStruct reports whether a type is a value of a struct, maybe null:
+// what a method made again for each type may be called on.
+func ofStruct(t Type) bool {
+	if union, ok := t.(*UnionType); ok {
+		t = withoutNull(union)
 	}
-	c.eachType = map[string]bool{}
-	for method, impl := range c.impls {
-		if ast.MadeForEachType(method, impl) {
-			c.eachType[method.Name] = true
-		}
-	}
-	return c.eachType
+	_, ok := t.(*StructType)
+	return ok
 }

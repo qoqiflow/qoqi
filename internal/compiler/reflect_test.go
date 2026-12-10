@@ -257,6 +257,46 @@ func TestTypesOnlyWhereAsked(t *testing.T) {
 	if want := "Err(inner: missing)\n"; out.String() != want {
 		t.Errorf("expected %q, got %q", want, out.String())
 	}
+	for code, decl := range chunk.Types {
+		if len(decl.Methods) != 0 || len(decl.Traits) != 0 {
+			t.Errorf("a program that asks for no method carries those of %s", code)
+		}
+	}
+
+	// The methods only where they are asked for, with what calls them
+	methods := compile(`
+		struct Point { x: Int = 0; }
+		impl Point { pub fn moved(by: Int) -> Point { return Point { x: self.x + by }; } }
+		fn main() { println(reflect.typeOf<Point>().methods()); }
+	`)
+	point := methods.Types["Point"]
+	if point == nil || len(point.Methods) != 1 || point.Methods[0].Call == "" || point.Methods[0].Params[0].Code != "Int" {
+		t.Fatalf("expected the method of Point with what calls it, got %+v", point)
+	}
+	if len(methods.Types) != 1 {
+		t.Errorf("expected only Point declared, got %d types", len(methods.Types))
+	}
+	data, err = vm.SerializeChunk(methods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err = vm.DeserializeChunk(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := back.Types["Point"]; got == nil || len(got.Methods) != 1 || got.Methods[0].Name != "moved" || got.Methods[0].Call != point.Methods[0].Call || got.Methods[0].Returns != "Point" {
+		t.Errorf("the methods of Point read back as %+v", got)
+	}
+
+	// Every type when the type of any value is asked
+	all := compile(`
+		struct Point { x: Int = 0; }
+		struct Unused { y: Int; }
+		fn main() { println(reflect.typeOfValue(Point {})); }
+	`)
+	if all.Types["Point"] == nil || all.Types["Unused"] == nil {
+		t.Errorf("expected every struct of the program declared")
+	}
 }
 
 // TestAnnotationErrors checks what is said of annotations that cannot be.
@@ -284,6 +324,8 @@ const PREFIX = "is";
 		{"a field it needs", "struct S { @Key x: Int; }", "E2018", "name", ""},
 		{"not a struct", "struct S { @PREFIX x: Int; }", "", "", ""},
 		{"before an import", "@Note\nimport std.math;", "E0001", "", ""},
+		{"targets not written", "const FIELDS = [Target.Field];\n@Annotation { on: FIELDS } pub struct Tag {}", "E2048", "the on of @Annotation is written as an array of targets", "on: [Target.Field"},
+		{"repeatable not written", "const TWICE = true;\n@Annotation { repeatable: TWICE } pub struct Tag {}", "E2048", "the repeatable of @Annotation is written as true or false", "repeatable: true"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -307,5 +349,175 @@ const PREFIX = "is";
 	Compile(prelude+"@Note { text: PREFIX + \"sue\" } @Note struct S { @Key { name: PREFIX } x: Int; }\nfn main() {}\n", "test.qi", errs)
 	for _, d := range errs.Diagnostics {
 		t.Errorf("unexpected diagnostic:\n%s", d.String())
+	}
+}
+
+// TestTypesInGenericMethods checks that a method of a generic struct that
+// asks what its type parameter is, reflect.typeOf<T>() or
+// json.decode<T>(), is made for each type it is called on, and knows it.
+func TestTypesInGenericMethods(t *testing.T) {
+	expectOutput(t, `
+		struct Box<T> { text: String; }
+		impl<T> Box<T> {
+			fn kind() -> String { return "${reflect.typeOf<T>()} ${self.text}"; }
+			fn read() -> String { return "${json.decode<T>(self.text)}"; }
+		}
+	`, `
+		println(Box<Int> { text: "2" }.kind(), Box<[String]> { text: "[]" }.kind());
+		println(Box<Int> { text: "2" }.read(), Box<[String]> { text: "[\"a\"]" }.read(), Box<Bool> { text: "2" }.read());
+	`, `Int 2 [String] []
+Ok(2) Ok(["a"]) Err(expected Bool, found Number)
+`)
+}
+
+// TestDecodeRefusals checks the structs decode cannot make, which it says
+// instead of making a value with a field left null, and the collections of
+// the library, read and written as JSON writes them.
+func TestDecodeRefusals(t *testing.T) {
+	expectOutput(t, `
+		import std.list.{List};
+		import std.set.{Set};
+		import std.map.{Map};
+
+		struct Skipped { @json.Skip n: Int; m: Int? ; }
+		struct SkippedOptional { @json.Skip n: Int?; }
+		struct Secret { name: String; priv code: Int; }
+		struct Bag {
+			names: List<String>;
+			tags: Set<String>;
+			counts: Map<String, Int>;
+			byId: Map<Int, String>;
+		}
+	`, `
+		println(json.decode<Skipped>("{\"n\": 1}"), json.decode<SkippedOptional>("{\"n\": 1}"));
+		println(json.decode<Secret>("{\"name\": \"a\", \"code\": 2}"));
+		let text = "{\"names\": [\"a\", \"b\"], \"tags\": [\"x\", \"x\", \"y\"], \"counts\": {\"a\": 1}, \"byId\": [[1, \"one\"], [2, \"two\"]]}";
+		let bag = json.decode<Bag>(text).value()!;
+		println(bag.names.len(), bag.tags.len(), bag.counts.get("a"), bag.byId.get(2));
+		println(json.encode(bag).stringify());
+		println(json.decode<Bag>(json.encode(bag).stringify()).value()!.byId.get(1));
+		println(json.decode<Bag>("{\"names\": {}, \"tags\": [], \"counts\": {}, \"byId\": []}"));
+		println(json.decode<Bag>("{\"names\": [], \"tags\": [], \"counts\": {}, \"byId\": [[1]]}"));
+	`, `Err(Skipped cannot be read: its field n is skipped and has no default value) Ok({n: null})
+Err(Secret cannot be read: its field code is priv and has no default value)
+2 2 1 two
+{"names":["a","b"],"tags":["x","y"],"counts":{"a":1},"byId":[[1,"one"],[2,"two"]]}
+one
+Err(names: expected Array, found Object)
+Err(byId[0]: expected [key, value], found Array)
+`)
+}
+
+// TestMethods checks the methods of a type as values: what they are, and
+// calling them, checked against their parameters.
+func TestMethods(t *testing.T) {
+	expectOutput(t, `
+		import std.ops.{Show};
+
+		struct Account { owner: String; balance: Int = 0; }
+
+		impl Account {
+			pub fn deposit(amount: Int) -> Int {
+				self.balance += amount;
+				return self.balance;
+			}
+			fn describe() -> String { return "${self.owner}: ${self.balance}"; }
+			fn reset() { self.balance = 0; }
+			static fn open(owner: String) -> Account { return Account { owner: owner }; }
+			fn pick<T>(x: T) -> T { return x; }
+		}
+
+		impl Show for Account {
+			fn show() -> String { return self.describe(); }
+		}
+
+		struct Box<T> { v: T; }
+		impl<U> Box<U> {
+			fn get() -> U { return self.v; }
+			fn put(v: U) { self.v = v; }
+			fn kind() -> String { return "${reflect.typeOf<U>()}"; }
+		}
+	`, `
+		let account = reflect.typeOf<Account>();
+		for method in account.methods() {
+			println(method, method.isPublic(), method.isStatic(), method.isGeneric(), method.fromTrait());
+		}
+		println(account.traits(), account.module(), reflect.typeOf<Dict<Int>>().module(), reflect.typeOf<Int>().module() == "");
+
+		let a = Account { owner: "ada" };
+		let deposit = account.method("deposit")!;
+		println(deposit.call(a, [100]), a.balance, deposit.params[0].name, deposit.returns);
+		println(deposit.call(a, ["x"]));
+		println(deposit.call(a, []));
+		println(deposit.call("not one", [1]));
+		println(account.method("reset")!.call(a, []), a.balance, account.method("nope"));
+		println(account.method("pick")!.call(a, [1]));
+		println(account.method("open")!.call(null, ["bob"]));
+
+		let box = Box<Int> { v: 1 };
+		let boxes = reflect.typeOf<Box<Int>>();
+		println(boxes.methods());
+		println(boxes.method("put")!.call(box, [5]), box.v, boxes.method("put")!.call(box, ["no"]));
+		println(boxes.method("kind")!.call(box, []), boxes.method("get")!.call(box, []));
+	`, `deposit(amount: Int) -> Int true false false null
+describe() -> String false false false null
+reset() false false false null
+pick(x: Any) -> Any false false true null
+show() -> String true false false std.ops.Show
+static open(owner: String) -> Account false true false null
+[std.ops.Show]  std.dict true
+Ok(100) 100 amount Int
+Err("Account.deposit: amount is Int, given String")
+Err("Account.deposit takes 1 arguments, given 0")
+Err("Account.deposit is called on Account, given String")
+Ok(null) 0 null
+Err("Account.pick has type parameters of its own, which nothing says here")
+Ok(bob: 0)
+[get() -> Int, put(v: Int), kind() -> String]
+Ok(null) 5 Err("Box<Int>.put: v is Int, given String")
+Ok("Int") Ok(5)
+`)
+}
+
+// TestTypeOfValue checks the type of a value known as Any.
+func TestTypeOfValue(t *testing.T) {
+	expectOutput(t, `
+		struct Point { x: Int; y: Int; }
+		struct Box<T> { v: T; }
+		enum Light { Red, Green }
+		impl Point {
+			fn sum() -> Int { return self.x + self.y; }
+		}
+	`, `
+		let values: [Any] = [Point { x: 1, y: 2 }, Box<String> { v: "a" }, Light.Green, [1], 2.5, 3, "s", true, null];
+		for value in values {
+			println(reflect.typeOfValue(value), reflect.typeOfValue(value).kind());
+		}
+		let point: Any = Point { x: 1, y: 2 };
+		let type = reflect.typeOfValue(point);
+		println(type.fields().map(f -> f.name), type.method("sum")!.call(point, []));
+	`, `Point Struct
+Box<Any> Struct
+Light Enum
+[Any] Array
+Float Float
+Int Int
+String String
+Bool Bool
+Null Null
+["x", "y"] Ok(3)
+`)
+}
+
+// TestEndlessTypes checks that a type made of ever larger types, looked at
+// as a value, is said and not told forever.
+func TestEndlessTypes(t *testing.T) {
+	errs := errors.NewHandler()
+	Compile(`
+struct Nest<T> { value: T; inner: Nest<[T]>?; }
+fn main() { println(reflect.typeOf<Nest<Int>>()); }
+`, "test.qi", errs)
+	if len(errs.Diagnostics) == 0 || errs.Diagnostics[0].Code != "E3002" || !strings.Contains(errs.Diagnostics[0].Message, "Nest<Int> is made of ever larger types") {
+		t.Fatalf("expected E3002 for Nest<Int>, got %v", errs.Diagnostics)
 	}
 }

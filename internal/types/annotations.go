@@ -77,6 +77,9 @@ func (c *Checker) checkAnnotations(list []ast.Expr, target string) {
 		if !ok {
 			continue // What is wrong with the literal was said
 		}
+		if st.Name == AnnotationStruct {
+			c.checkMetaAnnotation(literal)
+		}
 		decl := c.structs[st.Name]
 		meta, isAnnotation := c.annotationOf(decl)
 		if !isAnnotation {
@@ -105,6 +108,37 @@ func (c *Checker) checkAnnotations(list []ast.Expr, target string) {
 				"@%s is written twice here", shortName(st.Name))
 		}
 		seen[st.Name] = true
+	}
+}
+
+// checkMetaAnnotation checks that what @Annotation says is written so it
+// can be read here, before the program runs: on as an array of targets,
+// repeatable as true or false.
+func (c *Checker) checkMetaAnnotation(meta *ast.StructInitExpr) {
+	if on, ok := meta.Fields["on"]; ok {
+		literal, isArray := on.(*ast.ArrayLiteralExpr)
+		written := isArray
+		if isArray {
+			for _, elem := range literal.Elements {
+				switch elem.(type) {
+				case *ast.MemberExpr, *ast.Ident:
+				default:
+					written = false
+				}
+			}
+		}
+		if !written {
+			c.errorfWithSuggestion(on.Token(), ErrAnnotation,
+				"Write the targets themselves: on: [Target.Field, Target.Struct]",
+				"the on of @Annotation is written as an array of targets, which the compiler reads")
+		}
+	}
+	if repeatable, ok := meta.Fields["repeatable"]; ok {
+		if literal, isLiteral := repeatable.(*ast.Literal); !isLiteral || literal.Value != "true" && literal.Value != "false" {
+			c.errorfWithSuggestion(repeatable.Token(), ErrAnnotation,
+				"Write repeatable: true or repeatable: false",
+				"the repeatable of @Annotation is written as true or false, which the compiler reads")
+		}
 	}
 }
 

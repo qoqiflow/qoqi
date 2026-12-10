@@ -66,6 +66,9 @@ type Info struct {
 	// told of it (see reflect.go)
 	TypeCodes map[*ast.CallExpr][]string
 	Declared  map[string]*Declared
+	// Asks is what the program asks of its types beyond what they are
+	// made of: what a checker is then to be told (Checker.Reflect)
+	Asks Reflection
 }
 
 func NewInfo() *Info {

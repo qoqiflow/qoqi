@@ -3,6 +3,7 @@
 import std.dict;
 import std.dict.{Dict};
 import std.ops.{Show, Equal};
+import std.result.{Result};
 
 // Where an annotation may be written.
 pub enum Target {
@@ -72,6 +73,21 @@ pub struct Type {
 // The type T, as a value.
 pub fn typeOf<T>() -> Type {
     return Type { code: codeOf<T>() };
+}
+
+// The type of a value, as far as it is known when the program runs: a
+// value of a struct or an enum is of its type, a generic one for any type
+// arguments (Box<Any>); an array is [Any]; a number Int or Float.
+//
+//     fn describe(value: Any) -> String {
+//         let type = reflect.typeOfValue(value);
+//         return "${type.name()} with ${type.fields().len()} fields";
+//     }
+//
+// A program that calls it carries what reflection says of all its structs
+// and enums, whether it looks at them or not.
+pub fn typeOfValue(value: Any) -> Type {
+    return Type { code: valueCode(value) };
 }
 
 impl Type {
@@ -144,6 +160,101 @@ impl Type {
         }
 
         return args;
+    }
+
+    // The module a struct, an enum or a trait is declared in, as it is
+    // imported: "std.dict" for std.dict.Dict, "" for the program's own
+    // and for any other type.
+    pub fn module() -> String {
+        let kind = kindOf(self.code);
+
+        if kind != "Struct" && kind != "Enum" && kind != "Trait" {
+            return "";
+        }
+
+        let name = partsOf(self.code)[0];
+        let at = name.lastIndexOf(".");
+
+        if at == null {
+            return "";
+        }
+
+        return name.substring(0, at);
+    }
+
+    // The methods of a struct or an enum, and the functions of its type
+    // (static), in the order they are written, those of its traits after
+    // its own; none for any other type. Of a type of the library, only
+    // those the program calls: the others are not in it.
+    //
+    //     for method in reflect.typeOf<Account>().methods() {
+    //         println("${method}");  // deposit(amount: Int) -> Int
+    //     }
+    //
+    // A program that asks this carries, for each type it looks at, a
+    // function that calls each of its methods (see Method.call).
+    pub fn methods() -> [Method] {
+        let methods: [Method] = [];
+        let kind = kindOf(self.code);
+
+        if kind != "Struct" && kind != "Enum" {
+            return methods;
+        }
+
+        let all = methodsOf(self.code);
+
+        for i in 0..all.len() {
+            let parts = all[i] as [Any];
+            let params: [Param] = [];
+
+            for each in parts[1] as [Any] {
+                let param = each as [String];
+                params.push(Param { name: param[0], type: Type { code: param[1] } });
+            }
+
+            methods.push(Method {
+                name: parts[0] as String,
+                params: params,
+                returns: Type { code: parts[2] as String },
+                owner: self.code,
+                index: i,
+                alone: parts[3] as Bool,
+                public: parts[4] as Bool,
+                generic: parts[5] as Bool,
+                trait: parts[6] as String,
+                callable: parts[7] as Bool,
+            });
+        }
+
+        return methods;
+    }
+
+    // The method, or function of the type, of that name, or null.
+    pub fn method(name: String) -> Method? {
+        for method in self.methods() {
+            if method.name == name {
+                return method;
+            }
+        }
+
+        return null;
+    }
+
+    // The traits a struct or an enum implements, in the order their impls
+    // are written; none for any other type.
+    pub fn traits() -> [Type] {
+        let traits: [Type] = [];
+        let kind = kindOf(self.code);
+
+        if kind != "Struct" && kind != "Enum" {
+            return traits;
+        }
+
+        for name in traitsOf(self.code) {
+            traits.push(Type { code: "trait:${name}" });
+        }
+
+        return traits;
     }
 
     // The fields of a struct, in the order they are declared; none for
@@ -302,6 +413,93 @@ impl Field {
     }
 }
 
+// A method of a struct or an enum, or a function of its type: see
+// Type.methods().
+pub struct Method {
+    name: String;
+    params: [Param];
+    returns: Type;          // Null for one that returns nothing
+    priv owner: String;     // The code of the type
+    priv index: Int;        // Where it is among the methods
+    priv alone: Bool;       // Written static
+    priv public: Bool;      // pub, or of a trait
+    priv generic: Bool;     // With type parameters of its own
+    priv trait: String;     // The trait it is of, "" for one of the type's own
+    priv callable: Bool;    // What calls it was written
+}
+
+impl Method {
+    // Whether it is a function of the type, written static: called with
+    // no value, Type.name(...).
+    pub fn isStatic() -> Bool {
+        return self.alone;
+    }
+
+    // Whether other modules may call it: pub, or of a trait.
+    pub fn isPublic() -> Bool {
+        return self.public;
+    }
+
+    // Whether it has type parameters of its own, which nothing says when
+    // it is called through reflection: such a method is not called so.
+    pub fn isGeneric() -> Bool {
+        return self.generic;
+    }
+
+    // The trait the method is written for, null for one of the type's own.
+    pub fn fromTrait() -> Type? {
+        if self.trait == "" {
+            return null;
+        }
+
+        return Type { code: "trait:${self.trait}" };
+    }
+
+    // Calls the method on a value of its type, with its arguments in the
+    // order of its parameters; a function of the type is called with
+    // null for the value. What it returns, or why it was not called: a
+    // value or an argument of another type, the wrong number of them, a
+    // method that is generic, or not pub outside the program's own
+    // module. A method that fails, fails as it would called in the code.
+    //
+    //     let deposit = reflect.typeOf<Account>().method("deposit")!;
+    //     deposit.call(account, [100]);  // Ok(100)
+    pub fn call(value: Any, args: [Any]) -> Result<Any, String> {
+        let made = invoke(self.owner, self.index, value, args);
+
+        if made[0] != null {
+            return Err(made[0] as String);
+        }
+
+        return Ok(made[1]);
+    }
+}
+
+// Printed as it is written: deposit(amount: Int) -> Int
+impl Show for Method {
+    fn show() -> String {
+        let params: [String] = [];
+
+        for param in self.params {
+            params.push("${param.name}: ${param.type}");
+        }
+
+        let written = "${self.name}(${params.join(", ")})";
+
+        if self.returns.kind() != Kind.Null {
+            written = "${written} -> ${self.returns}";
+        }
+
+        return self.alone ? "static ${written}" : written;
+    }
+}
+
+// A parameter of a method.
+pub struct Param {
+    name: String;
+    type: Type;
+}
+
 // A variant of an enum, with the types of the values it holds.
 pub struct Variant {
     name: String;
@@ -370,3 +568,7 @@ extern fn make(code: String, values: [Any]) -> Any;
 extern fn variant(code: String, name: String, values: [Any]) -> Any;
 extern fn get(value: Any, field: String) -> Any;
 extern fn look(value: Any) -> [Any]?;
+extern fn methodsOf(code: String) -> [Any];
+extern fn traitsOf(code: String) -> [String];
+extern fn invoke(code: String, method: Int, value: Any, args: [Any]) -> [Any];
+extern fn valueCode(value: Any) -> String;

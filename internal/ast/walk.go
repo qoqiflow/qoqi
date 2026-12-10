@@ -159,9 +159,11 @@ func Walk(node Node, visitExpr func(Expr), visitStmt func(Stmt)) {
 }
 
 // CastsToParams says whether a method casts to, or tests, a type
-// parameter of its own or of its impl: what makes it one made again for
-// each type it is used with.
-func CastsToParams(method *FnDecl, implParams []string) bool {
+// parameter of its own or of its impl, or calls a function that needs to
+// know its types (needsTypes, by name: a generic extern function such as
+// reflect.codeOf<T>, or a generic function calling one) with types that
+// name one: what makes it one made again for each type it is used with.
+func CastsToParams(method *FnDecl, implParams []string, needsTypes map[string]bool) bool {
 	params := map[string]bool{}
 	for _, p := range implParams {
 		params[p] = true
@@ -173,12 +175,24 @@ func CastsToParams(method *FnDecl, implParams []string) bool {
 		return false
 	}
 	found := false
+	mentioned := func(types []*Type) bool {
+		for _, t := range types {
+			if Mentions(t, params) {
+				return true
+			}
+		}
+		return false
+	}
 	Walk(method.Body, func(e Expr) {
 		switch e := e.(type) {
 		case *CastExpr:
 			found = found || Mentions(e.Type, params)
 		case *TypeTestExpr:
 			found = found || Mentions(e.Type, params)
+		case *CallExpr:
+			if ident, ok := e.Func.(*Ident); ok && needsTypes[ident.Name] {
+				found = found || mentioned(ident.TypeArgs)
+			}
 		}
 	}, func(Stmt) {})
 	return found
@@ -186,16 +200,17 @@ func CastsToParams(method *FnDecl, implParams []string) bool {
 
 // MadeForEachType reports whether a method is made again for each type it
 // is called with (see monomorph/methods.go): it casts to, or tests for, a
-// type parameter, which is known only there. Of the standard library, only
-// the methods that cast to type parameters of their own, which are few and
-// called with few types (reflect.Field.annotation<A>): the casts to those
-// of a generic struct are many, and its values are checked where the
-// program takes them out.
-func MadeForEachType(method *FnDecl, impl *ImplDecl) bool {
+// type parameter, or asks what one is (reflect.typeOf<T>()), which is
+// known only there. Of the standard library, only the methods that do so
+// with type parameters of their own, which are few and called with few
+// types (reflect.Field.annotation<A>): the casts to those of a generic
+// struct are many, and its values are checked where the program takes
+// them out.
+func MadeForEachType(method *FnDecl, impl *ImplDecl, needsTypes map[string]bool) bool {
 	if method.Module == "std" || strings.HasPrefix(method.Module, "std.") {
-		return CastsToParams(method, nil)
+		return CastsToParams(method, nil, needsTypes)
 	}
-	return CastsToParams(method, impl.TypeParams)
+	return CastsToParams(method, impl.TypeParams, needsTypes)
 }
 
 // Mentions says whether a written type names one of the names given.

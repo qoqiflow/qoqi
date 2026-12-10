@@ -36,7 +36,7 @@ Whole programs built on it: a [report on a web server's log](../../../examples/l
 | [`std.log`](#stdlog) | Messages about what a program does, with levels and values, as text or JSON |
 | [`std.format`](#stdformat) | Numbers, sizes, durations and tables written for people |
 | [`std.json`](#stdjson) | Reading, searching and writing JSON; JSON read into structs and written from them |
-| [`std.reflect`](#stdreflect) | Types as values: their fields, default values and annotations |
+| [`std.reflect`](#stdreflect) | Types as values: their fields, methods, default values and annotations |
 | [`std.regex`](#stdregex) | Regular expressions |
 | [`std.csv`](#stdcsv) | Tables as text |
 | [`std.set`](#stdset) | `Set<T>`: values without repeats |
@@ -992,18 +992,18 @@ An object fills a struct by the names of its fields:
 - a field with a default value keeps it when its key is missing;
 - any other field has to be there: `key: missing`.
 
-`Int`, `Float`, `String` and `Bool` are read from their kind of JSON (an `Int` from a whole number only), `[T]` from an array, `Dict<V>` from an object, a union from the first of its types that fits, and a field of type `Json` or `Any` takes the document as it is. A field written `priv` keeps its default value. A variant of an enum that holds nothing is read from its name, `"High"`, one that holds values from `{"Circle": [1.5]}`, a tuple from an array: what `encode` writes of them.
+`Int`, `Float`, `String` and `Bool` are read from their kind of JSON (an `Int` from a whole number only), `[T]`, `List<T>` and `Set<T>` from an array, `Dict<V>` from an object, `Map<K, V>` from an object when `K` is `String` and from an array of `[key, value]` pairs otherwise, a union from the first of its types that fits, and a field of type `Json` or `Any` takes the document as it is. A field written `priv` keeps its default value; a struct with a `priv` field that has none cannot be read, which `decode` says. A variant of an enum that holds nothing is read from its name, `"High"`, one that holds values from `{"Circle": [1.5]}`, a tuple from an array: what `encode` writes of them.
 
 Two annotations change how a field is read and written:
 
 | Annotation | |
 |------------|--|
 | `@json.Key { name: "issue_key" }` | The key of the field in a document, when it is not its name |
-| `@json.Skip` | The field is neither read nor written: it keeps its default value, or `null` |
+| `@json.Skip` | The field is neither read nor written: it keeps its default value, or is `null` when it is optional. One that has neither cannot be skipped, which `decode` says |
 
 A `DecodeError` has `path` and `message`, and prints as both: `fields.status.name: expected String, found Number`, `labels[1]: expected String, found Number`. A text that is not JSON gives the error of `parse`, with an empty path.
 
-`encode` writes a struct as an object of its fields, in the order they are declared and without the `priv` ones. What is known only as `Any`, or by a trait, is written from what it is when the program runs: a struct then has its fields in the order of their names, and `@json.Key` and `@json.Skip` are not seen.
+`encode` writes a struct as an object of its fields, in the order they are declared and without the `priv` ones, and the collections of the library as `decode` reads them. What is known only as `Any`, or by a trait, is written from what it is when the program runs: a struct then has its fields in the order of their names, and `@json.Key` and `@json.Skip` are not seen.
 
 Both are written in Qoqi, on [`std.reflect`](#stdreflect): what a type is made of is asked once, then kept. Reading into a struct costs about one and a half times what the same reading written by hand costs (`test/bench/programs/decode.qi` and `decodechain.qi`).
 
@@ -1036,6 +1036,9 @@ for field in reflect.typeOf<Issue>().fields() {
 | `fields() -> [Field]` | The fields of a struct, in the order they are declared |
 | `variants() -> [Variant]` | The variants of an enum: `name`, and `values`, the types of what it holds |
 | `annotations() -> [Any]`, `annotation<A>() -> A?` | The annotations written before the struct or the enum |
+| `module() -> String` | The module a struct, an enum or a trait is declared in, as it is imported: `std.dict`; `""` for the program's own and any other type |
+| `methods() -> [Method]`, `method(name) -> Method?` | The methods of a struct or an enum, and the functions of its type (`static`), those of its traits after its own. Of a type of the library, only those the program calls |
+| `traits() -> [Type]` | The traits a struct or an enum implements |
 | `make(values: [Any]) -> Any` | A value of the struct, from the values of its fields in their order. A `priv` field has its default value whatever it is given. Nothing is checked: cast what is made, `as T`, before using it |
 | `variant(name, values) -> Any` | A value of the enum |
 | `code() -> String` | A text that names the type, the same for the same type |
@@ -1047,6 +1050,22 @@ for field in reflect.typeOf<Issue>().fields() {
 | `defaultValue() -> Any` | Made anew each time it is asked, `null` when there is none |
 | `annotations() -> [Any]`, `annotation<A>() -> A?` | The annotations written before the field: `field.annotation<json.Key>()?.name` |
 | `get(value) -> Any` | What the field holds in a value of the struct; `null` for a `priv` one |
+
+| `Method` | |
+|----------|--|
+| `name`, `params`, `returns` | `params` are `Param`s, with `name` and `type`; `returns` is `Null` for a method that returns nothing |
+| `isStatic()`, `isPublic()`, `isGeneric()` | `isPublic` is true of a `pub` method and of one of a trait |
+| `fromTrait() -> Type?` | The trait the method is written for, `null` for one of the type's own |
+| `call(value, args: [Any]) -> Result<Any, String>` | Calls it on a value of its type, `null` for a function of the type, with its arguments in order |
+
+A method prints as it is written, `deposit(amount: Int) -> Int`. `call` checks what it is given against the types of the method before calling it, and says why it did not: `Account.deposit: amount is Int, given String`, the wrong number of arguments, a value of another type. It does not call a method with type parameters of its own, which nothing would say, nor one that is not `pub` of a type of another module than the program's own. A method that fails, fails as it would called in the code.
+
+```rust
+let deposit = reflect.typeOf<Account>().method("deposit")!;
+println(deposit.call(account, [100]));  // Ok(100)
+```
+
+`reflect.typeOfValue(value: Any) -> Type` is the type of a value as far as it is known when the program runs: a value of a struct or an enum is of its type, a generic one for any type arguments, `Box<Any>`; an array is `[Any]`.
 
 `reflect.shapeOf(value: Any) -> Shape?` needs no type: it says what a value of a struct or an enum is made of when the program runs, `Shape.Struct(name, fields)` without the `priv` fields, or `Shape.Variant(enum, variant, values)`.
 
@@ -1063,9 +1082,11 @@ import std.reflect.{Annotation, Target};
 pub struct Label { text: String; }
 ```
 
-`Annotation` has `on`, where the annotation may be written (`Target.Struct`, `Target.Field`, `Target.Function`, `Target.Enum`; all of them by default), and `repeatable`, whether it may be written more than once on one declaration (`false`).
+`Annotation` has `on`, where the annotation may be written (`Target.Struct`, `Target.Field`, `Target.Function`, `Target.Enum`; all of them by default), and `repeatable`, whether it may be written more than once on one declaration (`false`). The compiler reads both: `on` is written as an array of targets and `repeatable` as `true` or `false`, not through a constant (`E2048`).
 
-**What it costs.** A program carries what it says of types only for the types it asks `typeOf` of, and the types they are made of: one that asks nothing carries nothing. The default values and the annotations are made by small functions of their own, run when they are asked for.
+**What it costs.** A program carries what it says of types only for the types it asks `typeOf` of, and the types they are made of: one that asks nothing carries nothing. The default values and the annotations are made by small functions of their own, run when they are asked for. The methods are told only to a program that asks for them (`methods()`, `method(name)`, `traits()`), with a small function for each that calls it, which keeps the method in the program. One that asks `typeOfValue` carries what is said of all its structs and enums.
+
+**Is it reflection?** It is less than the reflection of Java or Go. A type is asked for by its name in the code, `typeOf<T>()`, and only those types and what they are made of are known when the program runs; a value tells the type it is of only as far as the runtime knows it (`typeOfValue`), without the type arguments of a generic struct. Nothing can be added to a type, and a `priv` field is neither read nor written. What a program does with what it learns, `json.decode` for one, is Qoqi like any other.
 
 ---
 
