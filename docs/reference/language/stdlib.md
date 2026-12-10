@@ -1058,14 +1058,14 @@ for field in reflect.typeOf<Issue>().fields() {
 | `fromTrait() -> Type?` | The trait the method is written for, `null` for one of the type's own |
 | `call(value, args: [Any]) -> Result<Any, String>` | Calls it on a value of its type, `null` for a function of the type, with its arguments in order |
 
-A method prints as it is written, `deposit(amount: Int) -> Int`. `call` checks what it is given against the types of the method before calling it, and says why it did not: `Account.deposit: amount is Int, given String`, the wrong number of arguments, a value of another type. It does not call a method with type parameters of its own, which nothing would say, nor one that is not `pub` of a type of another module than the program's own. A method that fails, fails as it would called in the code.
+A method prints as it is written, `deposit(amount: Int) -> Int`. `call` checks what it is given against the types of the method before calling it, as `is` does: the type arguments of a generic struct, the parameters of a function, each type of a union. It says why it did not call it: `Account.deposit: amount is Int, given String`, the wrong number of arguments, a value of another type, a value given to a function of the type, which is called with `null`. It does not call a method with type parameters of its own, which nothing would say, nor one that is not `pub` of a type (struct or enum) of another module than the program's own. A method that fails, fails as it would called in the code.
 
 ```rust
 let deposit = reflect.typeOf<Account>().method("deposit")!;
 println(deposit.call(account, [100]));  // Ok(100)
 ```
 
-`reflect.typeOfValue(value: Any) -> Type` is the type of a value as far as it is known when the program runs: a value of a struct or an enum is of its type, a generic one for any type arguments, `Box<Any>`; an array is `[Any]`.
+`reflect.typeOfValue(value: Any) -> Type` is the type of a value as far as it is known when the program runs: a value of a struct or an enum is of its type, a generic one for any type arguments, `Box<Any>`; an array is `[Any]`. Its methods take what `Box<Any>` takes: `put` called through it puts a `String` in a `Box<Int>` as well, which the runtime does not know to be one.
 
 `reflect.shapeOf(value: Any) -> Shape?` needs no type: it says what a value of a struct or an enum is made of when the program runs, `Shape.Struct(name, fields)` without the `priv` fields, or `Shape.Variant(enum, variant, values)`.
 
@@ -1084,7 +1084,9 @@ pub struct Label { text: String; }
 
 `Annotation` has `on`, where the annotation may be written (`Target.Struct`, `Target.Field`, `Target.Function`, `Target.Enum`; all of them by default), and `repeatable`, whether it may be written more than once on one declaration (`false`). The compiler reads both: `on` is written as an array of targets and `repeatable` as `true` or `false`, not through a constant (`E2048`).
 
-**What it costs.** A program carries what it says of types only for the types it asks `typeOf` of, and the types they are made of: one that asks nothing carries nothing. The default values and the annotations are made by small functions of their own, run when they are asked for. The methods are told only to a program that asks for them (`methods()`, `method(name)`, `traits()`), with a small function for each that calls it, which keeps the method in the program. One that asks `typeOfValue` carries what is said of all its structs and enums.
+**In a generic method.** A method that asks what its type parameters are (`typeOf<T>()`, `json.decode<T>`, `value is T`) is made again for each type it is called with, and so is one that calls it on `self` or on a value whose type names them, a lambda inside it included. A method of a trait cannot be: it is called through the trait as well, on a value whose types are not known, and one that asks is an error (E2049). Ask it in a method of the type's own and call that where the types are known.
+
+**What it costs.** A program carries what it says of types only for the types it asks `typeOf` of, and the types they are made of: one that asks nothing carries nothing. The default values and the annotations are made by small functions of their own, run when they are asked for. The methods are told only to a program that asks for them (`methods()`, `method(name)`, `traits()`), with a small function for each that calls it, which keeps the method in the program. One that asks `typeOfValue` carries what is said of all its structs and enums. What is asked is what the program reaches from its own functions, not the names it writes: a method of its own named `method` asks nothing. The functions of the runtime say what they need with `@Needs { what: Need.Methods }` written before them in `std.reflect`, which the compiler reads.
 
 **Is it reflection?** It is less than the reflection of Java or Go. A type is asked for by its name in the code, `typeOf<T>()`, and only those types and what they are made of are known when the program runs; a value tells the type it is of only as far as the runtime knows it (`typeOfValue`), without the type arguments of a generic struct. Nothing can be added to a type, and a `priv` field is neither read nor written. What a program does with what it learns, `json.decode` for one, is Qoqi like any other.
 

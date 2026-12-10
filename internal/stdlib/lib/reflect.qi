@@ -31,6 +31,25 @@ pub struct Annotation {
     repeatable: Bool = false;
 }
 
+// What a function of the runtime needs the compiler to give the program,
+// written before it: the compiler reads it, of the functions declared
+// extern in the standard library. A program has no use for it.
+//
+//     @Needs { what: Need.Methods }
+//     extern fn methodsOf(code: String) -> [Any];
+pub enum Need {
+    Methods,      // The methods and traits of the types it describes
+    EveryType,    // A description of every type, to name that of any value
+    Defaults,     // It calls the functions that make the default values of fields
+    Annotations,  // It calls those that make the annotations of the types
+    Callers,      // It calls those that call the methods of the types
+}
+
+@Annotation { on: [Target.Function], repeatable: true }
+pub struct Needs {
+    what: Need;
+}
+
 // --- Types as values ---
 //
 // typeOf<T>() is the type T as a value, which says what T is made of:
@@ -562,13 +581,20 @@ extern fn writtenOf(code: String) -> String;
 extern fn partsOf(code: String) -> [String];
 extern fn fieldsOf(code: String) -> [Any];
 extern fn variantsOf(code: String) -> [Any];
+@Needs { what: Need.Defaults }
 extern fn defaultOf(code: String, field: Int) -> Any;
+@Needs { what: Need.Annotations }
 extern fn annotationsOf(code: String, field: Int) -> [Any];
+@Needs { what: Need.Defaults }
 extern fn make(code: String, values: [Any]) -> Any;
 extern fn variant(code: String, name: String, values: [Any]) -> Any;
 extern fn get(value: Any, field: String) -> Any;
 extern fn look(value: Any) -> [Any]?;
+@Needs { what: Need.Methods }
 extern fn methodsOf(code: String) -> [Any];
+@Needs { what: Need.Methods }
 extern fn traitsOf(code: String) -> [String];
+@Needs { what: Need.Callers }
 extern fn invoke(code: String, method: Int, value: Any, args: [Any]) -> [Any];
+@Needs { what: Need.EveryType }
 extern fn valueCode(value: Any) -> String;

@@ -1514,7 +1514,6 @@ func (c *Checker) checkCallExpr(e *ast.CallExpr) Type {
 			if fn := c.genericExtern(ident); fn != nil {
 				c.recordTypeCodes(e, ident, fn)
 			}
-			c.noteReflection(ident)
 		}
 		if c.isBuiltinCall(e, resolve.PushFunction) {
 			c.checkPush(e)

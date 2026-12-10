@@ -125,7 +125,7 @@ that detects the problem.
 | `E2031` | Constant defined in terms of itself |
 | `E2032` | Value of a constant, or of an annotation, that is not made of literals, operators and constants |
 | `E2048` | Annotation of a struct not declared `@Annotation`, in a place its `on` does not list, or written twice when it is not `repeatable`; `on` not written as an array of targets, `repeatable` not as `true` or `false` (`internal/types/annotations.go`) |
-| `E2049` | Call of an extern function with type parameters whose type arguments nothing says (`internal/types/reflect.go`) |
+| `E2049` | Call of an extern function with type parameters whose type arguments nothing says (`internal/types/reflect.go`); a method of a trait that asks what its type parameters are (`internal/monomorph/methods.go`) |
 
 ### E3xxx — Monomorphization (`internal/monomorph`)
 

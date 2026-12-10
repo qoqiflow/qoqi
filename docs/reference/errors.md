@@ -120,7 +120,7 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E2046` | A generic struct or enum written without its type arguments (`Box` for `Box<T>`), or with too many or too few |
 | `E2047` | A generic function taken as a value: nothing says what its type parameters are. Write a function that calls it, `(x: Int) -> id(x)` |
 | `E2048` | An annotation that cannot be: of a struct not declared `@Annotation`, in a place its `on` does not list, written twice when it is not `repeatable`; an `@Annotation` whose `on` or `repeatable` is not written out |
-| `E2049` | An extern function with type parameters called with nothing saying what they are |
+| `E2049` | An extern function with type parameters called with nothing saying what they are; a method of a trait that asks what its type parameters are |
 | `E3001` | A generic function or type whose type arguments cannot be worked out |
 | `E3002` | Generic types that would make each other forever, or a type looked at as a value (`reflect.typeOf`) that is made of ever larger types |
 | `E3003` | The wrong number of type arguments |

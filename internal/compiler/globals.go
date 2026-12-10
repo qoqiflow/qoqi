@@ -28,6 +28,10 @@ import (
 // the order they are written: what makes one is never run later than
 // the program starts, whatever the program does first. One that uses
 // another makes that one first, which ONCE then does not make again.
+// Those of the standard library are made where they are first used:
+// what makes them does nothing a program sees, and a program that does
+// not use them carries neither them nor what they are made of (the
+// pruning of the library starts from the program's own).
 func lowerGlobals(prog *ast.Program, info *types.Info) {
 	var main *ast.FnDecl
 	for _, decl := range prog.Decls {
@@ -60,6 +64,9 @@ func lowerGlobals(prog *ast.Program, info *types.Info) {
 		prog.Decls = append(prog.Decls, maker)
 		global.Type = declared
 		global.Value = PlaceOf(global.Name, at)
+		if inLibrary(global.Name) {
+			continue
+		}
 		made = append(made, &ast.ExprStmt{BaseNode: at, Expr: &ast.CallExpr{BaseNode: at, Func: &ast.Ident{BaseNode: at, Name: maker.Name}}})
 	}
 	if main != nil && len(made) > 0 {

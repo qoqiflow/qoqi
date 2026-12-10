@@ -229,6 +229,7 @@ func (r *rewriter) rewrite() {
 
 		case *ast.EnumDecl:
 			d.Name = r.m.qualify(d.Name)
+			d.Module = r.m.name
 			r.annotations(d.Annotations)
 			r.withTypeParams(d.TypeParams, func() {
 				r.bounds(d.Bounds)

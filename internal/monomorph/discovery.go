@@ -260,6 +260,8 @@ func (m *Monomorphizer) astTypeToType(astType *ast.Type) types.Type {
 			return types.Void
 		case "Any", "any":
 			return types.Any
+		case "Null", "null":
+			return types.Null
 		default:
 			// It's a named type (struct, enum, etc.)
 			// Look it up in the type environment first
@@ -298,6 +300,8 @@ func (m *Monomorphizer) astTypeToType(astType *ast.Type) types.Type {
 		return &types.ArrayType{ElementType: elemType}
 	case ast.TypeOption:
 		return types.NewUnion(m.astTypeToType(astType.ElemType), types.Null)
+	case ast.TypeUnion:
+		return types.NewUnion(m.convertASTTypesToTypes(astType.UnionTypes)...)
 	case ast.TypeFunction:
 		params := m.convertASTTypesToTypes(astType.ParamTypes)
 		returnType := m.astTypeToType(astType.ReturnType)

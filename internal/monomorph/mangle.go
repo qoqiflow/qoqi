@@ -15,12 +15,23 @@ func (m *Monomorphizer) mangleName(key InstantiationKey) string {
 		return string(key)
 	}
 
+	if name, ok := m.mangled[key]; ok {
+		return name
+	}
 	parts := []string{inst.BaseName}
 	for _, t := range inst.TypeArgs {
 		parts = append(parts, m.mangleType(t))
 	}
-
-	return strings.Join(parts, "_")
+	// Two keys may write the same: Int | String and (Int | String)?
+	name := strings.Join(parts, "_")
+	for n := 2; m.mangledBy[name] != "" && m.mangledBy[name] != key; n++ {
+		name = fmt.Sprintf("%s_%d", strings.Join(parts, "_"), n)
+	}
+	if m.mangled == nil {
+		m.mangled, m.mangledBy = map[InstantiationKey]string{}, map[string]InstantiationKey{}
+	}
+	m.mangled[key], m.mangledBy[name] = name, key
+	return name
 }
 
 // mangleType converts a type to its mangled string representation.

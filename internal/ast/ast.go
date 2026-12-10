@@ -421,6 +421,7 @@ type EnumDecl struct {
 	Bounds      map[string][]*Type // See FnDecl.Bounds
 	Variants    []*EnumVariant
 	Pub         bool
+	Module      string // The module that declares it; "" for the program
 }
 
 func (d *EnumDecl) declNode() {}

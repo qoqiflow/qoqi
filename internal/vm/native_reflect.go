@@ -199,63 +199,6 @@ func (vm *VM) hidden(structName, field string) bool {
 	return false
 }
 
-// matches reports whether a value is one of the type of a code, as far as
-// the runtime can tell: the values of an array are looked at, the type
-// arguments of a struct are not, and any value is one of a trait.
-func (vm *VM) matches(v Value, code string) bool {
-	switch {
-	case code == "Any" || code == "fn" && isFunction(v) || strings.HasPrefix(code, "trait:"):
-		return true
-	case code == "Null":
-		return v.IsNull()
-	case code == "Int":
-		return v.IsInt()
-	case code == "Float":
-		return v.IsNumber()
-	case code == "Bool":
-		return v.IsBool()
-	case code == "String":
-		t, ok := heapType(v)
-		return ok && t == ObjTypeString
-	case code == "fn":
-		return false
-	case strings.HasPrefix(code, "?"):
-		return v.IsNull() || vm.matches(v, code[1:])
-	case strings.HasPrefix(code, "[") && strings.HasSuffix(code, "]"):
-		t, ok := heapType(v)
-		if !ok || t != ObjTypeArray {
-			return false
-		}
-		items := (*ArrayObj)(unsafe.Pointer(v.AsHeapPtr()))
-		element := code[1 : len(code)-1]
-		for i := 0; i < items.Len(); i++ {
-			if !vm.matches(items.Get(i), element) {
-				return false
-			}
-		}
-		return true
-	case strings.HasPrefix(code, "(") && strings.HasSuffix(code, ")"):
-		for _, member := range splitCodes(code[1:len(code)-1], '|') {
-			if vm.matches(v, member) {
-				return true
-			}
-		}
-		return false
-	}
-	o := objectOf(v)
-	if o == nil {
-		return false
-	}
-	name := code
-	if at := strings.IndexByte(code, '<'); at > 0 {
-		name = code[:at]
-	}
-	if o.shape.variant {
-		return strings.HasPrefix(o.shape.typeName, name+".")
-	}
-	return o.shape.typeName == name
-}
-
 // valueCode is the code of the type of a value, as far as the runtime can
 // tell: a value of a generic struct is known by its name alone, and is
 // the one told for any type arguments (Box<Any>); an array is [Any].
@@ -305,7 +248,8 @@ func (vm *VM) valueCode(v Value) string {
 }
 
 // invoke calls a method of a type through the function the compiler wrote
-// for it, once what it is given is checked: [null, what it returns], or
+// for it (see compiler/reflect.go), which tests what it is given against
+// the types of the method before it calls it: [null, what it returns], or
 // [why it was not called, null].
 func (vm *VM) invoke(decl *TypeDecl, i int, target Value, given *ArrayObj) (Value, error) {
 	refuse := func(format string, args ...any) (Value, error) {
@@ -325,15 +269,10 @@ func (vm *VM) invoke(decl *TypeDecl, i int, target Value, given *ArrayObj) (Valu
 		return refuse("%s has type parameters of its own, which nothing says here", called)
 	case m.Call == "":
 		return refuse("%s is not pub", called)
+	case m.Static && !target.IsNull():
+		return refuse("%s is a function of the type: it is called with null, given %s", called, typeName(target))
 	case given.Len() != len(m.Params):
 		return refuse("%s takes %d arguments, given %d", called, len(m.Params), given.Len())
-	case !m.Static && !vm.matches(target, decl.Code):
-		return refuse("%s is called on %s, given %s", called, written(decl.Code), typeName(target))
-	}
-	for j, p := range m.Params {
-		if arg := given.Get(j); !vm.matches(arg, p.Code) {
-			return refuse("%s: %s is %s, given %s", called, p.Name, written(p.Code), typeName(arg))
-		}
 	}
 	proto := vm.prototypeOf(m.Call)
 	if proto < 0 {
@@ -347,7 +286,19 @@ func (vm *VM) invoke(decl *TypeDecl, i int, target Value, given *ArrayObj) (Valu
 	if err != nil {
 		return NewNull(), err
 	}
-	return vm.newArrayOf([]Value{NewNull(), vm.pin(result)})
+	answer, err := argArray([]Value{result}, 0)
+	if err != nil || answer.Len() != 2 {
+		return NewNull(), fmt.Errorf("%s gave no answer", m.Call)
+	}
+	if done := answer.Get(0); done.IsBool() && done.AsBool() {
+		return vm.newArrayOf([]Value{NewNull(), vm.pin(answer.Get(1))})
+	}
+	which := int(answer.Get(1).AsInt())
+	if which >= len(m.Params) {
+		return refuse("%s is called on %s, given %s", called, written(decl.Code), typeName(target))
+	}
+	p := m.Params[which]
+	return refuse("%s: %s is %s, given %s", called, p.Name, written(p.Code), typeName(given.Get(which)))
 }
 
 func init() {

@@ -34,12 +34,71 @@ import (
 // methods (see compiler/reflect.go). std.reflect calls them.
 const ReflectPrefix = "__reflect."
 
-// CallsReflected are the natives of std.reflect that call those functions.
-var CallsReflected = map[string]bool{
-	"std.reflect.defaultOf":     true,
-	"std.reflect.annotationsOf": true,
-	"std.reflect.make":          true,
-	"std.reflect.invoke":        true,
+// What each of those functions makes, which starts what it is said to be
+// (FnDecl.CopyOf): "the default value of Settings.count".
+const (
+	ReflectDefault    = "the default value of "
+	ReflectAnnotation = "an annotation of "
+	ReflectCaller     = "what calls "
+)
+
+// NeedsStruct is the annotation a function of the runtime is declared with
+// to say what it needs the compiler to give the program (std.reflect.Need).
+const NeedsStruct = "std.reflect.Needs"
+
+// The needs it may say.
+const (
+	NeedMethods     = "Methods"
+	NeedEveryType   = "EveryType"
+	NeedDefaults    = "Defaults"
+	NeedAnnotations = "Annotations"
+	NeedCallers     = "Callers"
+)
+
+// NeedsOf reads what a function says it needs with @Needs, by the name of
+// the variant: Methods for @Needs { what: Need.Methods }. Only the standard
+// library declares functions of the runtime: of another, nothing.
+func NeedsOf(fn *ast.FnDecl) map[string]bool {
+	if fn == nil || !fn.Extern || fn.Module != "std" && !strings.HasPrefix(fn.Module, "std.") {
+		return nil
+	}
+	var needs map[string]bool
+	for _, annotation := range fn.Annotations {
+		literal, ok := annotation.(*ast.StructInitExpr)
+		if !ok || literal.Name != NeedsStruct {
+			continue
+		}
+		var need string
+		switch what := literal.Fields["what"].(type) {
+		case *ast.MemberExpr:
+			need = what.Name
+		case *ast.Ident:
+			need = shortName(what.Name)
+		case *ast.VariantExpr:
+			need = what.Variant
+		}
+		if need != "" {
+			if needs == nil {
+				needs = map[string]bool{}
+			}
+			needs[need] = true
+		}
+	}
+	return needs
+}
+
+// MadeFor is the kind of function of the compiler's (ReflectPrefix) a need
+// has the runtime call: "" for a need that has it call none.
+func MadeFor(need string) string {
+	switch need {
+	case NeedDefaults:
+		return ReflectDefault
+	case NeedAnnotations:
+		return ReflectAnnotation
+	case NeedCallers:
+		return ReflectCaller
+	}
+	return ""
 }
 
 // ErrGenericExtern is a generic extern function used without being
@@ -75,8 +134,9 @@ type Declared struct {
 	// What the type parameters of the declaration stand for here, to
 	// write the default values of its fields for these types
 	Subst map[string]*ast.Type
-	// The type, written
-	Self *ast.Type
+	// The type, written, and whether a value can be tested against it
+	Self     *ast.Type
+	Testable bool
 }
 
 // DeclaredField is a field of a struct, with the code of its type for
@@ -112,6 +172,9 @@ type DeclaredMethod struct {
 type DeclaredParam struct {
 	Name string
 	Code string
+	// Whether a value can be tested against its type when the program
+	// runs: with `is`, or, for a union, against each of its types
+	Testable bool
 }
 
 // Reflection is what a program asks of its types beyond what they are
@@ -126,36 +189,28 @@ type Reflection struct {
 	AllTypes bool
 }
 
-// asksMethods and asksAllTypes are the natives of std.reflect a program
-// reaches when it asks for what Reflection says.
-var (
-	asksMethods  = map[string]bool{"std.reflect.methodsOf": true, "std.reflect.traitsOf": true}
-	asksAllTypes = map[string]bool{"std.reflect.valueCode": true}
-)
-
 // Reflect says what the program is known to ask of its types: the checker
 // tells the runtime that too.
 func (c *Checker) Reflect(r Reflection) {
 	c.reflection = r
 }
 
-// noteReflection records that a call reaches a native asking for more of
-// the types (Info.Asks).
-func (c *Checker) noteReflection(ident *ast.Ident) {
-	sym := c.table.Defs[ident]
-	if sym == nil {
-		return
+// testable reports whether a value can be tested against a type when the
+// program runs: with `is`, or, for a union, `is` each of its types.
+func (c *Checker) testable(t Type) bool {
+	if union, ok := t.(*UnionType); ok {
+		if _, ok := c.castDescriptor(t); ok {
+			return true
+		}
+		for _, member := range union.Types {
+			if _, ok := c.castDescriptor(member); !ok {
+				return false
+			}
+		}
+		return true
 	}
-	fn, ok := sym.Decl.(*ast.FnDecl)
-	if !ok || !fn.Extern {
-		return
-	}
-	if asksMethods[fn.Name] {
-		c.info.Asks.Methods = true
-	}
-	if asksAllTypes[fn.Name] {
-		c.info.Asks.AllTypes = true
-	}
+	_, ok := c.castDescriptor(t)
+	return ok
 }
 
 // declareAll tells the runtime of every struct and enum of the program:
@@ -212,7 +267,8 @@ func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, [
 		restore := c.bind(own)
 		for _, param := range fn.Params {
 			typ := c.resolveType(param.Type)
-			m.Params = append(m.Params, DeclaredParam{Name: param.Name, Code: c.TypeCode(typ)})
+			testable := c.testable(typ)
+			m.Params = append(m.Params, DeclaredParam{Name: param.Name, Code: c.TypeCode(typ), Testable: testable})
 			if !m.Generic {
 				named = append(named, typ)
 			}
@@ -250,17 +306,20 @@ func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, [
 			}
 		case *ast.FnDecl:
 			prefix := ast.StaticName(t.Name, "")
-			if !strings.HasPrefix(d.Name, prefix) || d.CopyOf != "" {
-				continue
+			name := strings.TrimPrefix(d.Name, prefix)
+			if name == d.Name || name == "" || strings.ContainsAny(name, ".:") || strings.HasPrefix(name, "__") || d.CopyOf != "" {
+				continue // Not a function of this type's own
 			}
 			describe(d, d.TypeParams[:min(len(d.TypeParams), len(params))], DeclaredMethod{
-				Name:   strings.TrimPrefix(d.Name, prefix),
+				Name:   name,
 				Static: true,
 				Public: d.Pub,
 				Callee: d.Name,
 			})
 		}
 	}
+	// Those of its traits after its own, as they are written
+	sort.SliceStable(methods, func(i, j int) bool { return methods[i].Trait == "" && methods[j].Trait != "" })
 	return methods, traits, named
 }
 
@@ -424,6 +483,7 @@ func (c *Checker) declare(t Type, inside []string) string {
 }
 func (c *Checker) declaredHead(code string, t *StructType, params []string, module string, annotations []ast.Expr) *Declared {
 	d := &Declared{Code: code, Name: t.Name, Module: module, Annotations: annotations, Self: TypeToAST(t, ast.BaseNode{})}
+	_, d.Testable = c.castDescriptor(t)
 	for i, arg := range t.TypeArgs {
 		d.Args = append(d.Args, c.TypeCode(arg))
 		if i < len(params) {
@@ -463,7 +523,7 @@ func (c *Checker) declareStruct(code string, t *StructType, decl *ast.StructDecl
 }
 
 func (c *Checker) declareEnum(code string, t *StructType, decl *ast.EnumDecl, inside []string) string {
-	d := c.declaredHead(code, t, decl.TypeParams, "", decl.Annotations)
+	d := c.declaredHead(code, t, decl.TypeParams, decl.Module, decl.Annotations)
 	d.Enum = true
 	var named []Type
 	if c.reflection.Methods {

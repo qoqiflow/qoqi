@@ -13,6 +13,7 @@ import (
 const (
 	ErrUnboundedGenerics     = "E3001" // Generic function/type used but type arguments cannot be inferred
 	ErrInfiniteInstantiation = "E3002" // Recursive generic types causing infinite instantiation
+	ErrTypesUnknown          = "E2049" // What a type parameter is, asked where it is not known
 	ErrTypeArgMismatch       = "E3003" // Number of type arguments doesn't match number of type parameters
 )
 
@@ -64,7 +65,17 @@ func typeKey(t types.Type) string {
 		for i, member := range t.Types {
 			members[i] = typeKey(member)
 		}
-		return strings.Join(members, " | ")
+		return "(" + strings.Join(members, " | ") + ")"
+	case *types.FunctionType:
+		params := make([]string, len(t.Params))
+		for i, param := range t.Params {
+			params[i] = typeKey(param)
+		}
+		variadic := ""
+		if t.IsVariadic {
+			variadic = "..."
+		}
+		return "fn(" + strings.Join(params, ", ") + variadic + ") -> " + typeKey(t.ReturnType)
 	}
 	return t.String()
 }
@@ -107,6 +118,12 @@ type Monomorphizer struct {
 	// names of those made, by what they were made for (see methods.go)
 	specialized map[string]map[string]*needed
 	madeMethods map[string]string
+	madeNames   map[string]bool
+
+	// The names made of the keys of instances, and the keys of the names:
+	// what tells apart two keys that would be written the same
+	mangled   map[InstantiationKey]string
+	mangledBy map[string]InstantiationKey
 }
 
 // NewMonomorphizer creates a new monomorphizer.

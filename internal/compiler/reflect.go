@@ -3,8 +3,10 @@ package compiler
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/ast"
+	"github.com/qoqiflow/qoqi/internal/resolve"
 	"github.com/qoqiflow/qoqi/internal/types"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
@@ -63,7 +65,7 @@ func declareTypes(prog *ast.Program, info *types.Info, callers *bool) map[string
 				continue
 			}
 			returns := &ast.Type{BaseNode: literal.BaseNode, Kind: ast.TypeBasic, Name: literal.Name, Generics: literal.TypeArgs}
-			names = append(names, write(module, "an annotation of "+of, returns, literal, &ast.Cloner{}))
+			names = append(names, write(module, types.ReflectAnnotation+of, returns, literal, &ast.Cloner{}))
 		}
 		return names
 	}
@@ -91,7 +93,7 @@ func declareTypes(prog *ast.Program, info *types.Info, callers *bool) map[string
 			}
 			if field.Default != nil && i < len(fields) {
 				// For a generic struct, written for the types of this one
-				f.Default = write(d.Module, "the default value of "+d.Name+"."+field.Name, fields[i].Type, field.Default, &ast.Cloner{Types: d.Subst})
+				f.Default = write(d.Module, types.ReflectDefault+d.Name+"."+field.Name, fields[i].Type, field.Default, &ast.Cloner{Types: d.Subst})
 			}
 			decl.Fields = append(decl.Fields, f)
 		}
@@ -127,54 +129,189 @@ func declareTypes(prog *ast.Program, info *types.Info, callers *bool) map[string
 	return decls
 }
 
+// askedOfTypes finds what the program asks of its types beyond what they
+// are made of: whether it reaches the natives that list methods, or that
+// name the type of any value. The functions it reaches are found from its
+// own, through the calls and the functions taken as values; a method
+// called on a value of a known struct is that struct's, one called through
+// a trait or on Any every method of that name. The library is pruned by
+// the names of methods alone (see prune.go), which keeps reflect.Type.
+// method in a program that writes request.method: that does not ask.
+func askedOfTypes(prog *ast.Program, table *resolve.Table, info *types.Info) types.Reflection {
+	methods := map[string]map[string][]*ast.FnDecl{} // by struct, then name
+	byName := map[string][]*ast.FnDecl{}
+	var roots []*ast.FnDecl
+	library := func(module string) bool { return module == "std" || strings.HasPrefix(module, "std.") }
+	for _, decl := range prog.Decls {
+		switch d := decl.(type) {
+		case *ast.FnDecl:
+			if !library(d.Module) {
+				roots = append(roots, d)
+			}
+		case *ast.ImplDecl:
+			if methods[d.StructName] == nil {
+				methods[d.StructName] = map[string][]*ast.FnDecl{}
+			}
+			for _, m := range d.Methods {
+				methods[d.StructName][m.Name] = append(methods[d.StructName][m.Name], m)
+				byName[m.Name] = append(byName[m.Name], m)
+				if !library(m.Module) {
+					roots = append(roots, m)
+				}
+			}
+		}
+	}
+
+	var asks types.Reflection
+	reached := map[*ast.FnDecl]bool{}
+	var queue []*ast.FnDecl
+	reach := func(fn *ast.FnDecl) {
+		if fn != nil && !reached[fn] {
+			reached[fn] = true
+			queue = append(queue, fn)
+		}
+	}
+	for _, root := range roots {
+		reach(root)
+	}
+	for len(queue) > 0 {
+		fn := queue[0]
+		queue = queue[1:]
+		if fn.Extern {
+			needs := types.NeedsOf(fn)
+			asks.Methods = asks.Methods || needs[types.NeedMethods]
+			asks.AllTypes = asks.AllTypes || needs[types.NeedEveryType]
+			continue
+		}
+		if fn.Body == nil {
+			continue
+		}
+		ast.Walk(fn.Body, func(e ast.Expr) {
+			switch e := e.(type) {
+			case *ast.Ident:
+				if sym := table.Defs[e]; sym != nil {
+					if decl, ok := sym.Decl.(*ast.FnDecl); ok {
+						reach(decl)
+					}
+				}
+			case *ast.MemberExpr:
+				if s := structOf(info.Types[e.Expr]); s != "" {
+					for _, m := range methods[s][e.Name] {
+						reach(m)
+					}
+					return
+				}
+				for _, m := range byName[e.Name] {
+					reach(m)
+				}
+			}
+		}, func(ast.Stmt) {})
+	}
+	return asks
+}
+
+// structOf is the name of the struct or enum a value is known to be of,
+// maybe null; "" when it is known by a trait, as Any, or not at all.
+func structOf(t types.Type) string {
+	if union, ok := t.(*types.UnionType); ok {
+		var others []types.Type
+		for _, member := range union.Types {
+			if !member.Equals(types.Null) {
+				others = append(others, member)
+			}
+		}
+		if len(others) != 1 {
+			return ""
+		}
+		t = others[0]
+	}
+	if s, ok := t.(*types.StructType); ok {
+		return s.Name
+	}
+	return ""
+}
+
 // methodCaller writes the function that calls a method of a type for
 // reflect.Method.call, given the value it is called on and its arguments,
-// which the runtime has checked against the types of its parameters:
+// as many as it has parameters (the runtime has counted them). It tests
+// each against its type, as `is` does, before it casts them: [true, what
+// the method returns], or [false, which it was not: the position of an
+// argument, or their number for the value].
 //
-//	fn __reflect.4(target: Any, arguments: [Any]) -> Any {
-//	    return (target as Box<Int>).put(arguments[0] as Int);
+//	fn __reflect.4(target: Any, arguments: [Any]) -> [Any] {
+//	    if !(target is Box<Int>) { return [false, 1]; }
+//	    if !(arguments[0] is Int) { return [false, 0]; }
+//	    return [true, (target as Box<Int>).put(arguments[0] as Int)];
 //	}
 func methodCaller(name string, d *types.Declared, m types.DeclaredMethod) *ast.FnDecl {
 	at := ast.BaseNode{Pos: m.Decl.Token().Pos, Tok: m.Decl.Token()}
 	basic := func(name string) *ast.Type { return &ast.Type{BaseNode: at, Kind: ast.TypeBasic, Name: name} }
 	ident := func(name string) *ast.Ident { return &ast.Ident{BaseNode: at, Name: name} }
-	cloner := &ast.Cloner{Types: m.Subst}
-
-	var args []ast.Expr
-	for i, param := range m.Decl.Params {
-		args = append(args, &ast.CastExpr{
+	number := func(n int) ast.Expr { return &ast.Literal{BaseNode: at, Value: fmt.Sprint(n), Kind: "int"} }
+	truth := func(b bool) ast.Expr { return &ast.Literal{BaseNode: at, Value: fmt.Sprint(b), Kind: "bool"} }
+	answer := func(values ...ast.Expr) ast.Stmt {
+		return &ast.ReturnStmt{BaseNode: at, Value: &ast.ArrayLiteralExpr{BaseNode: at, Elements: values}}
+	}
+	var body []ast.Stmt
+	check := func(value func() ast.Expr, typ *ast.Type, which int) {
+		var test ast.Expr = &ast.TypeTestExpr{BaseNode: at, Expr: value(), Type: typ}
+		if typ.Kind == ast.TypeUnion {
+			// A | B is tested as one or the other
+			test = nil
+			for _, member := range typ.UnionTypes {
+				one := &ast.TypeTestExpr{BaseNode: at, Expr: value(), Type: member}
+				if test == nil {
+					test = one
+				} else {
+					test = &ast.BinaryExpr{BaseNode: at, Left: test, Op: "||", Right: one}
+				}
+			}
+		}
+		body = append(body, &ast.IfStmt{
 			BaseNode: at,
-			Expr:     &ast.IndexExpr{BaseNode: at, Expr: ident("arguments"), Index: &ast.Literal{BaseNode: at, Value: fmt.Sprint(i), Kind: "int"}},
-			Type:     cloner.Type(param.Type),
+			Cond:     &ast.UnaryExpr{BaseNode: at, Op: "!", Expr: test},
+			Then:     &ast.BlockStmt{BaseNode: at, Stmts: []ast.Stmt{answer(truth(false), number(which))}},
 		})
 	}
+	argument := func(i int) ast.Expr {
+		return &ast.IndexExpr{BaseNode: at, Expr: ident("arguments"), Index: number(i)}
+	}
+	cloner := &ast.Cloner{Types: m.Subst}
+
 	var callee ast.Expr
 	if m.Static {
 		callee = &ast.Ident{BaseNode: at, Name: m.Callee, TypeArgs: m.TypeArgs}
 	} else {
-		self := (&ast.Cloner{}).Type(d.Self)
-		callee = &ast.MemberExpr{BaseNode: at, Expr: &ast.CastExpr{BaseNode: at, Expr: ident("target"), Type: self}, Name: m.Name}
+		if d.Testable {
+			check(func() ast.Expr { return ident("target") }, (&ast.Cloner{}).Type(d.Self), len(m.Decl.Params))
+		}
+		callee = &ast.MemberExpr{BaseNode: at, Expr: &ast.CastExpr{BaseNode: at, Expr: ident("target"), Type: (&ast.Cloner{}).Type(d.Self)}, Name: m.Name}
+	}
+	var args []ast.Expr
+	for i, param := range m.Decl.Params {
+		if m.Params[i].Testable {
+			check(func() ast.Expr { return argument(i) }, cloner.Type(param.Type), i)
+		}
+		args = append(args, &ast.CastExpr{BaseNode: at, Expr: argument(i), Type: cloner.Type(param.Type)})
 	}
 	call := &ast.CallExpr{BaseNode: at, Func: callee, Args: args}
 
-	var body []ast.Stmt
 	if returns := m.Decl.ReturnType; returns == nil || returns.Kind == ast.TypeBasic && (returns.Name == "Void" || returns.Name == "void") {
-		body = []ast.Stmt{
+		body = append(body,
 			&ast.ExprStmt{BaseNode: at, Expr: call},
-			&ast.ReturnStmt{BaseNode: at, Value: &ast.Literal{BaseNode: at, Value: "null", Kind: "null"}},
-		}
+			answer(truth(true), &ast.Literal{BaseNode: at, Value: "null", Kind: "null"}))
 	} else {
-		body = []ast.Stmt{&ast.ReturnStmt{BaseNode: at, Value: call}}
+		body = append(body, answer(truth(true), call))
 	}
 	return &ast.FnDecl{
 		BaseNode: at,
 		Name:     name,
-		CopyOf:   "what calls " + d.Name + "." + m.Name,
+		CopyOf:   types.ReflectCaller + d.Name + "." + m.Name,
 		Params: []*ast.Param{
 			{BaseNode: at, Name: "target", Type: basic("Any")},
 			{BaseNode: at, Name: "arguments", Type: &ast.Type{BaseNode: at, Kind: ast.TypeArray, ElemType: basic("Any")}},
 		},
-		ReturnType: basic("Any"),
+		ReturnType: &ast.Type{BaseNode: at, Kind: ast.TypeArray, ElemType: basic("Any")},
 		Module:     d.Module,
 		Kept:       true,
 		Body:       &ast.BlockStmt{BaseNode: at, Stmts: body},
