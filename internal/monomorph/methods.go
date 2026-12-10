@@ -39,10 +39,7 @@ func (m *Monomorphizer) collectSpecialized() {
 			continue
 		}
 		for _, method := range impl.Methods {
-			if method.Module == "std" || strings.HasPrefix(method.Module, "std.") {
-				continue
-			}
-			if !ast.CastsToParams(method, impl.TypeParams) {
+			if !ast.MadeForEachType(method, impl) {
 				continue
 			}
 			if m.specialized[impl.StructName] == nil {

@@ -17,7 +17,7 @@ const (
 	// 5: debug information is written as tables, each text once
 	// 6: the priv fields of each struct
 	// 7: prototypes say whether they are steps of a flow
-	bytecodeVersion uint32 = 11
+	bytecodeVersion uint32 = 12
 
 	// Bytes per instruction in a file: opcode, then three 16-bit operands
 	instrSize = 1 + 3*2
@@ -169,7 +169,117 @@ func writeCode(chunk *Chunk) (*byteWriter, error) {
 		}
 	}
 
+	writeTypes(w, chunk.Types)
 	return w, nil
+}
+
+// The structs and enums the program looks at as values, in the order of
+// their codes.
+func writeTypes(w *byteWriter, decls map[string]*TypeDecl) {
+	codes := make([]string, 0, len(decls))
+	for code := range decls {
+		codes = append(codes, code)
+	}
+	sort.Strings(codes)
+	strings := func(list []string) {
+		w.uint32(len(list))
+		for _, s := range list {
+			w.string(s)
+		}
+	}
+	flag := func(b bool) {
+		if b {
+			w.uint32(1)
+		} else {
+			w.uint32(0)
+		}
+	}
+	w.uint32(len(codes))
+	for _, code := range codes {
+		d := decls[code]
+		w.string(d.Code)
+		w.string(d.Name)
+		strings(d.Args)
+		flag(d.Enum)
+		strings(d.Annotations)
+		w.uint32(len(d.Fields))
+		for _, f := range d.Fields {
+			w.string(f.Name)
+			w.string(f.Code)
+			flag(f.Private)
+			w.string(f.Default)
+			strings(f.Annotations)
+		}
+		w.uint32(len(d.Variants))
+		for _, v := range d.Variants {
+			w.string(v.Name)
+			strings(v.Values)
+		}
+	}
+}
+
+func readTypes(r *byteReader, chunk *Chunk) error {
+	var err error
+	text := func(what string) string {
+		if err != nil {
+			return ""
+		}
+		var s string
+		s, err = r.string(what)
+		return s
+	}
+	count := func(what string, size int) int {
+		if err != nil {
+			return 0
+		}
+		var n int
+		n, err = r.count(what, size)
+		return n
+	}
+	texts := func(what string) []string {
+		n := count(what, 4)
+		var list []string
+		for i := 0; i < n && err == nil; i++ {
+			list = append(list, text(what))
+		}
+		return list
+	}
+	flag := func(what string) bool {
+		if err != nil {
+			return false
+		}
+		var n uint32
+		n, err = r.uint32(what)
+		return n != 0
+	}
+	n := count("types", 24)
+	for i := 0; i < n && err == nil; i++ {
+		d := &TypeDecl{Code: text("type code"), Name: text("type name")}
+		d.Args = texts("type arguments")
+		d.Enum = flag("enum")
+		d.Annotations = texts("annotations")
+		fields := count("fields", 20)
+		for j := 0; j < fields && err == nil; j++ {
+			f := FieldDecl{Name: text("field name"), Code: text("field type")}
+			f.Private = flag("priv")
+			f.Default = text("default")
+			f.Annotations = texts("annotations")
+			d.Fields = append(d.Fields, f)
+		}
+		variants := count("variants", 8)
+		for j := 0; j < variants && err == nil; j++ {
+			v := VariantDecl{Name: text("variant name")}
+			v.Values = texts("variant values")
+			d.Variants = append(d.Variants, v)
+		}
+		if err == nil {
+			if chunk.Types == nil {
+				chunk.Types = make(map[string]*TypeDecl)
+			}
+			chunk.Types[d.Code] = d
+		}
+	}
+	return err
 }
 
 // Debug information says, for an instruction, where in the source it comes
@@ -572,6 +682,10 @@ func DeserializeChunk(data []byte) (*Chunk, error) {
 			}
 			chunk.Private[owner] = append(chunk.Private[owner], field)
 		}
+	}
+
+	if err := readTypes(r, chunk); err != nil {
+		return nil, err
 	}
 
 	if err := readDebugInfo(r, chunk); err != nil {

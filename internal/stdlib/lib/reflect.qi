@@ -1,0 +1,372 @@
+// Reflection: what a program knows of its types, as values.
+
+import std.dict;
+import std.dict.{Dict};
+import std.ops.{Show, Equal};
+
+// Where an annotation may be written.
+pub enum Target {
+    Struct,
+    Field,
+    Function,
+    Enum,
+}
+
+// What makes a struct an annotation: written before it, it says where its
+// values may be written, and whether more than once on one declaration.
+//
+//     @Annotation { on: [Target.Field] }
+//     pub struct Key { name: String; }
+//
+//     struct Issue {
+//         @Key { name: "issue_key" }
+//         key: String;
+//     }
+//
+// An annotation is made of constants, as the value of a const is.
+@Annotation { on: [Target.Struct] }
+pub struct Annotation {
+    on: [Target] = [Target.Struct, Target.Field, Target.Function, Target.Enum];
+    repeatable: Bool = false;
+}
+
+// --- Types as values ---
+//
+// typeOf<T>() is the type T as a value, which says what T is made of:
+//
+//     struct Issue {
+//         key: String;
+//         labels: [String] = [];
+//     }
+//
+//     for field in reflect.typeOf<Issue>().fields() {
+//         println("${field.name}: ${field.type}");  // key: String, labels: [String]
+//     }
+//
+// The program carries what it says only of the types it asks this of, and
+// of the types these are made of: one that asks nothing carries nothing.
+
+// What kind of type a type is.
+pub enum Kind {
+    Int,
+    Float,
+    String,
+    Bool,
+    Null,
+    Any,
+    Array,     // [T]: element() is T
+    Optional,  // T?: element() is T
+    Union,     // A | B: args() are A and B
+    Function,
+    Trait,     // A value known by the trait it implements: name() is the trait
+    Struct,    // name() is the struct, args() its type arguments
+    Enum,      // name() is the enum, args() its type arguments
+}
+
+// A type, as a value: typeOf<T>().
+pub struct Type {
+    priv code: String;
+    priv known: String = "";  // kindOf(code), once asked
+}
+
+// The type T, as a value.
+pub fn typeOf<T>() -> Type {
+    return Type { code: codeOf<T>() };
+}
+
+impl Type {
+    // The code of the type (see internal/types/reflect.go): a text that
+    // names it, the same for the same type, std.dict.Dict<Int>, ?String.
+    pub fn code() -> String {
+        return self.code;
+    }
+
+    pub fn kind() -> Kind {
+        if self.known == "" {
+            self.known = kindOf(self.code);
+        }
+
+        return match self.known {
+            case "Int": Kind.Int;
+            case "Float": Kind.Float;
+            case "String": Kind.String;
+            case "Bool": Kind.Bool;
+            case "Null": Kind.Null;
+            case "Array": Kind.Array;
+            case "Optional": Kind.Optional;
+            case "Union": Kind.Union;
+            case "Function": Kind.Function;
+            case "Trait": Kind.Trait;
+            case "Struct": Kind.Struct;
+            case "Enum": Kind.Enum;
+            default: Kind.Any;
+        };
+    }
+
+    // The name of a struct, an enum or a trait, without its type
+    // arguments: "std.dict.Dict". For any other type, how it is written:
+    // "Int", "[String]", "Int?".
+    pub fn name() -> String {
+        let kind = kindOf(self.code);
+
+        if kind == "Struct" || kind == "Enum" || kind == "Trait" {
+            return partsOf(self.code)[0];
+        }
+
+        return writtenOf(self.code);
+    }
+
+    // What an array holds, or what an optional value is when it is not
+    // null; null for any other type.
+    pub fn element() -> Type? {
+        let kind = kindOf(self.code);
+
+        if kind == "Array" || kind == "Optional" {
+            return Type { code: partsOf(self.code)[0] };
+        }
+
+        return null;
+    }
+
+    // The type arguments of a struct or an enum, the members of a union.
+    pub fn args() -> [Type] {
+        let kind = kindOf(self.code);
+        let parts = partsOf(self.code);
+        let from = kind == "Struct" || kind == "Enum" ? 1 : 0;
+        let args: [Type] = [];
+
+        if kind != "Struct" && kind != "Enum" && kind != "Union" {
+            return args;
+        }
+
+        for i in from..parts.len() {
+            args.push(Type { code: parts[i] });
+        }
+
+        return args;
+    }
+
+    // The fields of a struct, in the order they are declared; none for
+    // any other type.
+    pub fn fields() -> [Field] {
+        let fields: [Field] = [];
+
+        if kindOf(self.code) != "Struct" {
+            return fields;
+        }
+
+        let all = fieldsOf(self.code);
+
+        for i in 0..all.len() {
+            let parts = all[i] as [Any];
+
+            fields.push(Field {
+                name: parts[0] as String,
+                type: Type { code: parts[1] as String },
+                owner: self.code,
+                index: i,
+                hidden: parts[2] as Bool,
+                defaulted: parts[3] as Bool,
+            });
+        }
+
+        return fields;
+    }
+
+    // The variants of an enum, in the order they are declared; none for
+    // any other type.
+    pub fn variants() -> [Variant] {
+        let variants: [Variant] = [];
+
+        if kindOf(self.code) != "Enum" {
+            return variants;
+        }
+
+        for each in variantsOf(self.code) {
+            let parts = each as [Any];
+            let values: [Type] = [];
+
+            for code in parts[1] as [String] {
+                values.push(Type { code: code });
+            }
+
+            variants.push(Variant { name: parts[0] as String, values: values });
+        }
+
+        return variants;
+    }
+
+    // The annotations written before the struct or the enum.
+    pub fn annotations() -> [Any] {
+        let kind = kindOf(self.code);
+
+        if kind != "Struct" && kind != "Enum" {
+            return [];
+        }
+
+        return annotationsOf(self.code, -1);
+    }
+
+    // The annotation of struct A written before the struct or the enum,
+    // or null.
+    pub fn annotation<A>() -> A? {
+        for each in self.annotations() {
+            if each is A {
+                return each as A;
+            }
+        }
+
+        return null;
+    }
+
+    // A value of the struct, from the values of its fields in the order
+    // they are declared. A priv field has its default value, whatever it
+    // is given: only the module of the struct says what it holds. The
+    // values are not checked against the types of the fields: what is
+    // made is to be checked with `as` before it is used.
+    pub fn make(values: [Any]) -> Any {
+        return make(self.code, values);
+    }
+
+    // A value of the enum: its variant of that name, holding the values.
+    pub fn variant(name: String, values: [Any]) -> Any {
+        return variant(self.code, name, values);
+    }
+}
+
+// Printed as it is written: std.dict.Dict<Int>, [String], Int?
+impl Show for Type {
+    fn show() -> String {
+        return writtenOf(self.code);
+    }
+}
+
+impl Equal for Type {
+    fn equals(other: Type) -> Bool {
+        return self.code == other.code;
+    }
+}
+
+// A field of a struct.
+pub struct Field {
+    name: String;
+    type: Type;
+    priv owner: String;    // The code of the struct
+    priv index: Int;       // Where it is among the fields
+    priv hidden: Bool;     // Written priv
+    priv defaulted: Bool;  // Has a default value
+}
+
+impl Field {
+    // Whether the field is written priv: reflection neither reads nor
+    // writes it, outside its module as in it.
+    pub fn isPrivate() -> Bool {
+        return self.hidden;
+    }
+
+    pub fn hasDefault() -> Bool {
+        return self.defaulted;
+    }
+
+    // The default value of the field, made anew each time: null when it
+    // has none (see hasDefault).
+    pub fn defaultValue() -> Any {
+        if !self.defaulted {
+            return null;
+        }
+
+        return defaultOf(self.owner, self.index);
+    }
+
+    // The annotations written before the field.
+    pub fn annotations() -> [Any] {
+        return annotationsOf(self.owner, self.index);
+    }
+
+    // The annotation of struct A written before the field, or null.
+    //
+    //     let key = field.annotation<json.Key>()?.name ?? field.name;
+    pub fn annotation<A>() -> A? {
+        for each in self.annotations() {
+            if each is A {
+                return each as A;
+            }
+        }
+
+        return null;
+    }
+
+    // What the field holds in a value of its struct: null for a priv one.
+    pub fn get(value: Any) -> Any {
+        return get(value, self.name);
+    }
+}
+
+// A variant of an enum, with the types of the values it holds.
+pub struct Variant {
+    name: String;
+    values: [Type];
+}
+
+// What a value of a struct or an enum is made of, whatever the type it is
+// known by: see shapeOf.
+pub enum Shape {
+    // The name of the struct, and its fields but the priv ones, in the
+    // order of their names
+    Struct(String, Dict<Any>),
+    // The name of the enum, of the variant, and the values it holds
+    Variant(String, String, [Any]),
+}
+
+// What a value of a struct or an enum is made of, null for any other
+// value. It needs no type: it is for a value known as Any.
+pub fn shapeOf(value: Any) -> Shape? {
+    let parts = look(value);
+
+    if parts == null {
+        return null;
+    }
+
+    let name = parts[1] as String;
+
+    if parts[0] as String == "variant" {
+        let at = name.lastIndexOf(".") ?? 0;
+        return Shape.Variant(name.substring(0, at), name.from(at + 1), parts.drop(2));
+    }
+
+    let fields = dict.empty<Any>();
+    let i = 2;
+
+    while i < parts.len() {
+        fields.set(parts[i] as String, parts[i + 1]);
+        i += 2;
+    }
+
+    return Shape.Struct(name, fields);
+}
+
+// Whether two values are the one value, not two that are equal: an array
+// changed through one name is changed through the other.
+//
+//     let a = [1];
+//     let b = a;
+//     reflect.identical(a, b)    // true
+//     reflect.identical(a, [1])  // false, though a == [1]
+//
+// Numbers and truths that are equal are the one value; so may two texts.
+pub extern fn identical(a: Any, b: Any) -> Bool;
+
+// Provided by the runtime (see internal/vm/native_reflect.go). A type is
+// the text of its code there: "Int", "[Point]", "std.dict.Dict<Int>".
+extern fn codeOf<T>() -> String;
+extern fn kindOf(code: String) -> String;
+extern fn writtenOf(code: String) -> String;
+extern fn partsOf(code: String) -> [String];
+extern fn fieldsOf(code: String) -> [Any];
+extern fn variantsOf(code: String) -> [Any];
+extern fn defaultOf(code: String, field: Int) -> Any;
+extern fn annotationsOf(code: String, field: Int) -> [Any];
+extern fn make(code: String, values: [Any]) -> Any;
+extern fn variant(code: String, name: String, values: [Any]) -> Any;
+extern fn get(value: Any, field: String) -> Any;
+extern fn look(value: Any) -> [Any]?;

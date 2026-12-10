@@ -266,8 +266,13 @@ func (p *Parser) parseTopLevel(prog *ast.Program) {
 		}
 	}()
 
+	annotations := p.parseAnnotations()
 	pubTok, pub := p.cur(), p.accept(token.PUB)
 	if p.at(token.IMPORT) {
+		if len(annotations) > 0 {
+			p.errs.ReportErrorWithSuggestion(ErrUnexpectedToken, "an import has no annotations",
+				"Put the annotation before a struct, a field, a function or an enum", annotations[0].Token(), p.sourceLines)
+		}
 		imp := p.parseImport()
 		imp.Pub = pub
 		prog.Imports = append(prog.Imports, imp)
@@ -277,7 +282,53 @@ func (p *Parser) parseTopLevel(prog *ast.Program) {
 	if pub {
 		p.markPub(decl, pubTok)
 	}
+	p.annotate(decl, annotations)
 	prog.Decls = append(prog.Decls, decl)
+}
+
+// parseAnnotations parses the annotations before a declaration or a
+// field: `@Key { name: "issue_key" }`, a struct literal after an @, or
+// `@Skip`, the name alone, for `Skip {}`. Each is a value: what may be
+// written there, and on what, the type checker says.
+func (p *Parser) parseAnnotations() []ast.Expr {
+	var list []ast.Expr
+	for p.at(token.AT) {
+		p.next()
+		name := p.expect(token.IDENT, "the name of an annotation, a struct")
+		if p.at(token.DOT) && p.peekAt(1).Type == token.IDENT {
+			// @json.Key { ... }: a struct of another module
+			p.next()
+			member := p.next()
+			name.Literal += "." + member.Literal
+			name.EndPos = member.EndPos
+		}
+		typeArgs := p.tryTypeArgs()
+		if p.at(token.LBRACE) && p.structLitFollows() {
+			list = append(list, p.parseStructInit(name, typeArgs))
+			continue
+		}
+		list = append(list, &ast.StructInitExpr{BaseNode: base(name), Name: name.Literal, TypeArgs: typeArgs, Fields: map[string]ast.Expr{}})
+	}
+	return list
+}
+
+// annotate gives a declaration the annotations written before it: a
+// struct, an enum or a function may have them.
+func (p *Parser) annotate(decl ast.Decl, annotations []ast.Expr) {
+	if len(annotations) == 0 {
+		return
+	}
+	switch d := decl.(type) {
+	case *ast.FnDecl:
+		d.Annotations = annotations
+	case *ast.StructDecl:
+		d.Annotations = annotations
+	case *ast.EnumDecl:
+		d.Annotations = annotations
+	default:
+		p.errs.ReportErrorWithSuggestion(ErrUnexpectedToken, "only a struct, a field, a function or an enum has annotations",
+			"Remove the annotation, or move it before one of those", annotations[0].Token(), p.sourceLines)
+	}
 }
 
 // atStmt says whether what comes next at the top level is a statement,
@@ -288,7 +339,7 @@ func (p *Parser) atStmt() bool {
 		return false
 	}
 	switch p.cur().Type {
-	case token.PUB, token.IMPORT, token.CONST, token.EXTERN, token.STRUCT, token.ENUM, token.TRAIT, token.IMPL:
+	case token.PUB, token.IMPORT, token.CONST, token.EXTERN, token.STRUCT, token.ENUM, token.TRAIT, token.IMPL, token.AT:
 		return false
 	case token.FN:
 		return p.peekAt(1).Type != token.IDENT
@@ -321,6 +372,11 @@ func (p *Parser) synchronize() {
 		switch p.cur().Type {
 		case token.EOF, token.STRUCT, token.ENUM, token.TRAIT, token.IMPL, token.IMPORT, token.PUB, token.EXTERN:
 			return
+		case token.AT:
+			// An annotation that starts a line is that of a declaration
+			if p.cur().Pos.Col == 1 {
+				return
+			}
 		case token.CONST:
 			// A constant of a function body is indented; one that starts a
 			// line is a declaration
@@ -459,10 +515,9 @@ func (p *Parser) parseExternDecl() ast.Decl {
 	nameTok := p.expect(token.IDENT, "function name")
 	decl.Name = nameTok.Literal
 	decl.BaseNode = base(nameTok)
-	if p.at(token.LT) {
-		p.failWith(ErrUnexpectedToken, "Give the parameters concrete types, or 'Any'",
-			"an extern function cannot have type parameters")
-	}
+	// The runtime is given the types the call is for: what each type
+	// parameter stands for comes before the arguments (see std.reflect)
+	decl.TypeParams = p.parseTypeParams()
 	decl.Params = p.parseParams()
 	if p.accept(token.ARROW) {
 		decl.ReturnType = p.parseType()
@@ -694,6 +749,7 @@ func (p *Parser) parseStructDecl() *ast.StructDecl {
 
 	p.expect(token.LBRACE, "'{'")
 	for !p.at(token.RBRACE) {
+		annotations := p.parseAnnotations()
 		// priv keys: [String]; the word is a name anywhere else
 		private := false
 		if p.at(token.IDENT) && p.cur().Literal == "priv" && p.peekAt(1).Type == token.IDENT {
@@ -701,7 +757,7 @@ func (p *Parser) parseStructDecl() *ast.StructDecl {
 			private = true
 		}
 		nameTok := p.expect(token.IDENT, "field name")
-		field := &ast.Field{BaseNode: base(nameTok), Name: nameTok.Literal, Private: private}
+		field := &ast.Field{BaseNode: base(nameTok), Name: nameTok.Literal, Private: private, Annotations: annotations}
 		p.expect(token.COLON, "':'")
 		field.Type = p.parseType()
 		if p.accept(token.ASSIGN) {
@@ -859,6 +915,7 @@ func (p *Parser) arrayImplTarget(decl *ast.ImplDecl) string {
 func (p *Parser) parseImplBody(decl *ast.ImplDecl) *ast.ImplDecl {
 	p.expect(token.LBRACE, "'{'")
 	for !p.at(token.RBRACE) {
+		annotations := p.parseAnnotations()
 		pub := p.accept(token.PUB)
 		// static fn origin(): a function of the type. The word is a name
 		// anywhere else
@@ -877,6 +934,7 @@ func (p *Parser) parseImplBody(decl *ast.ImplDecl) *ast.ImplDecl {
 		method.Pub = pub
 		method.Static = static
 		method.Migrate = migrate
+		method.Annotations = annotations
 		decl.Methods = append(decl.Methods, method)
 	}
 	p.expect(token.RBRACE, "'}'")

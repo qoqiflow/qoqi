@@ -201,6 +201,7 @@ func (r *rewriter) rewrite() {
 			}
 			d.Name = r.m.qualify(d.Name)
 			d.Module = r.m.name
+			r.annotations(d.Annotations)
 			r.fn(d)
 
 		case *ast.ConstDecl:
@@ -212,6 +213,10 @@ func (r *rewriter) rewrite() {
 		case *ast.StructDecl:
 			d.Name = r.m.qualify(d.Name)
 			d.Module = r.m.name
+			r.annotations(d.Annotations)
+			for _, field := range d.Fields {
+				r.annotations(field.Annotations)
+			}
 			r.withTypeParams(d.TypeParams, func() {
 				r.bounds(d.Bounds)
 				for _, field := range d.Fields {
@@ -224,6 +229,7 @@ func (r *rewriter) rewrite() {
 
 		case *ast.EnumDecl:
 			d.Name = r.m.qualify(d.Name)
+			r.annotations(d.Annotations)
 			r.withTypeParams(d.TypeParams, func() {
 				r.bounds(d.Bounds)
 				for _, variant := range d.Variants {
@@ -283,6 +289,7 @@ func (r *rewriter) rewrite() {
 					if d.TraitName != "" {
 						method.Pub = true
 					}
+					r.annotations(method.Annotations)
 					r.method(method)
 				}
 			})
@@ -290,6 +297,14 @@ func (r *rewriter) rewrite() {
 	}
 	r.imports = r.m.prog.Imports
 	r.m.prog.Imports = nil
+}
+
+// annotations names in full what the annotations of a declaration name:
+// they are values, made of constants, outside any function.
+func (r *rewriter) annotations(list []ast.Expr) {
+	for i := range list {
+		r.scoped(func() { list[i] = r.expr(list[i]) })
+	}
 }
 
 // --- Scopes ---

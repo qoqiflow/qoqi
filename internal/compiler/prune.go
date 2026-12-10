@@ -288,12 +288,15 @@ func (p *pruner) drain() {
 					p.typ(bound)
 				}
 			}
+			p.exprs(d.Annotations)
 			for _, field := range d.Fields {
 				p.typ(field.Type)
 				p.expr(field.Default)
+				p.exprs(field.Annotations)
 			}
 		case *ast.EnumDecl:
 			p.types[d.Name] = true
+			p.exprs(d.Annotations)
 			for _, bounds := range d.Bounds {
 				for _, bound := range bounds {
 					p.typ(bound)
@@ -318,6 +321,7 @@ func (p *pruner) function(fn *ast.FnDecl) {
 		return
 	}
 	p.kept[fn] = true
+	p.exprs(fn.Annotations)
 	for _, param := range fn.Params {
 		p.typ(param.Type)
 		p.expr(param.Default)
@@ -417,5 +421,13 @@ func (p *pruner) visitStmt(stmt ast.Stmt) {
 				p.pattern(pattern)
 			}
 		}
+	}
+}
+
+// exprs marks what each of the expressions names: the annotations of a
+// declaration, whose values the runtime may make.
+func (p *pruner) exprs(list []ast.Expr) {
+	for _, expr := range list {
+		p.expr(expr)
 	}
 }
