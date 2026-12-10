@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/ast"
+	"github.com/qoqiflow/qoqi/internal/resolve"
 	"github.com/qoqiflow/qoqi/internal/stdlib"
 	"github.com/qoqiflow/qoqi/internal/types"
 )
@@ -40,18 +41,25 @@ var alwaysCalled = map[string]bool{"stop": true, "describe": true}
 // pruneLibrary returns the program without the declarations of the
 // standard library that nothing reaches. The program it is given is left
 // as it was: it is what the compilation hands back as the program read.
-func pruneLibrary(prog *ast.Program) *ast.Program {
-	return prune(prog, false)
+func pruneLibrary(prog *ast.Program, info *types.Info) *ast.Program {
+	return prune(prog, false, info)
 }
 
 // emptyLibrary returns the program with the functions of the standard
 // library that nothing reaches left without their bodies.
 func emptyLibrary(prog *ast.Program) *ast.Program {
-	return prune(prog, true)
+	return prune(prog, true, nil)
 }
 
-func prune(prog *ast.Program, onlyBodies bool) *ast.Program {
-	inLibrary := func(name string) bool { return strings.HasPrefix(name, stdlib.Package+".") }
+// inLibrary says whether a name is declared by the standard library.
+func inLibrary(name string) bool { return strings.HasPrefix(name, stdlib.Package+".") }
+
+// Once the program is checked (info), a method called on a value of a
+// known struct keeps that struct's method of the name alone: a program
+// that writes request.method keeps no other method called method. One
+// called on a value known by a trait, as Any, or not known keeps every
+// method of the name.
+func prune(prog *ast.Program, onlyBodies bool, info *types.Info) *ast.Program {
 	libraryImpl := func(impl *ast.ImplDecl) bool {
 		if len(impl.Methods) == 0 {
 			return inLibrary(impl.StructName)
@@ -65,6 +73,9 @@ func prune(prog *ast.Program, onlyBodies bool) *ast.Program {
 		kept:    make(map[*ast.FnDecl]bool),
 		types:   make(map[string]bool),
 		members: make(map[string]bool),
+		untyped: make(map[string]bool),
+		typedOn: make(map[string]map[string]bool),
+		info:    info,
 	}
 	library := false
 	for _, decl := range prog.Decls {
@@ -90,17 +101,33 @@ func prune(prog *ast.Program, onlyBodies bool) *ast.Program {
 	if !library {
 		return prog
 	}
+	// A variable of the library is reached by its name: what makes it, and
+	// its type, with it (see lowerGlobals)
+	makers := make(map[string]*ast.FnDecl)
+	for _, decl := range prog.Decls {
+		if fn, ok := decl.(*ast.FnDecl); ok && strings.HasPrefix(fn.Name, resolve.VariablePrefix) {
+			makers[strings.TrimPrefix(fn.Name, resolve.VariablePrefix)] = fn
+		}
+	}
+	for _, global := range prog.Globals {
+		if maker := makers[global.Name]; maker != nil && inLibrary(global.Name) {
+			p.named[global.Name] = append(p.named[global.Name], maker)
+		}
+	}
 
 	// Everything the program itself declares is where it starts from,
 	// what makes its variables outside functions included
 	for _, global := range prog.Globals {
+		if inLibrary(global.Name) && !onlyBodies {
+			continue // Made where it is used (see lowerGlobals)
+		}
 		p.typ(global.Type)
 		p.expr(global.Value)
 	}
 	for _, decl := range prog.Decls {
 		switch d := decl.(type) {
 		case *ast.FnDecl:
-			if !inLibrary(d.Name) {
+			if !inLibrary(strings.TrimPrefix(d.Name, resolve.VariablePrefix)) {
 				p.reach(d)
 			}
 		case *ast.ConstDecl:
@@ -156,7 +183,7 @@ func prune(prog *ast.Program, onlyBodies bool) *ast.Program {
 				if p.kept[method] {
 					continue
 				}
-				if forTrait || p.members[method.Name] || alwaysCalled[method.Name] {
+				if forTrait || p.untyped[method.Name] || p.typedOn[method.Name][impl.StructName] || alwaysCalled[method.Name] {
 					p.name(impl.TraitName)
 					for _, arg := range impl.TraitArgs {
 						p.typ(arg)
@@ -240,6 +267,12 @@ type pruner struct {
 	types   map[string]bool      // The structs and enums that are named
 	members map[string]bool      // The names written after a dot
 	pending []ast.Decl
+
+	// Of those, the ones written after a value of no known struct, and
+	// the structs of the others, by name (see prune)
+	untyped map[string]bool
+	typedOn map[string]map[string]bool
+	info    *types.Info
 }
 
 // reachedName reports whether something a name declares was reached.
@@ -389,6 +422,18 @@ func (p *pruner) visitExpr(expr ast.Expr) {
 		}
 	case *ast.MemberExpr:
 		p.members[e.Name] = true
+		var known string
+		if p.info != nil {
+			known = structOf(p.info.Types[e.Expr])
+		}
+		if known == "" {
+			p.untyped[e.Name] = true
+		} else {
+			if p.typedOn[e.Name] == nil {
+				p.typedOn[e.Name] = make(map[string]bool)
+			}
+			p.typedOn[e.Name][known] = true
+		}
 		for _, arg := range e.TypeArgs {
 			p.typ(arg)
 		}

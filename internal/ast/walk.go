@@ -158,11 +158,25 @@ func Walk(node Node, visitExpr func(Expr), visitStmt func(Stmt)) {
 	}
 }
 
+// ParamsOf are the type parameters a method's body may name: its own and
+// its impl's, or, of the standard library, its own alone (see
+// MadeForEachType).
+func ParamsOf(method *FnDecl, impl *ImplDecl) map[string]bool {
+	params := map[string]bool{}
+	if method.Module != "std" && !strings.HasPrefix(method.Module, "std.") {
+		for _, p := range impl.TypeParams {
+			params[p] = true
+		}
+	}
+	for _, p := range method.TypeParams {
+		params[p] = true
+	}
+	return params
+}
+
 // CastsToParams says whether a method casts to, or tests, a type
-// parameter of its own or of its impl, or calls a function that needs to
-// know its types (needsTypes, by name: a generic extern function such as
-// reflect.codeOf<T>, or a generic function calling one) with types that
-// name one: what makes it one made again for each type it is used with.
+// parameter of its own or of its impl, or asks what one is (AsksTypes):
+// what makes it one made again for each type it is used with.
 func CastsToParams(method *FnDecl, implParams []string, needsTypes map[string]bool) bool {
 	params := map[string]bool{}
 	for _, p := range implParams {
@@ -175,23 +189,34 @@ func CastsToParams(method *FnDecl, implParams []string, needsTypes map[string]bo
 		return false
 	}
 	found := false
-	mentioned := func(types []*Type) bool {
-		for _, t := range types {
-			if Mentions(t, params) {
-				return true
-			}
-		}
-		return false
-	}
 	Walk(method.Body, func(e Expr) {
 		switch e := e.(type) {
 		case *CastExpr:
 			found = found || Mentions(e.Type, params)
 		case *TypeTestExpr:
 			found = found || Mentions(e.Type, params)
-		case *CallExpr:
-			if ident, ok := e.Func.(*Ident); ok && needsTypes[ident.Name] {
-				found = found || mentioned(ident.TypeArgs)
+		}
+	}, func(Stmt) {})
+	return found || AsksTypes(method, params, needsTypes)
+}
+
+// AsksTypes says whether a method calls a function that needs to know its
+// types (needsTypes, by name: a generic extern function such as
+// reflect.codeOf<T>, or a generic function calling one) with types that
+// name one of the type parameters given.
+func AsksTypes(method *FnDecl, params map[string]bool, needsTypes map[string]bool) bool {
+	if len(params) == 0 || method.Body == nil {
+		return false
+	}
+	found := false
+	Walk(method.Body, func(e Expr) {
+		call, ok := e.(*CallExpr)
+		if !ok || found {
+			return
+		}
+		if ident, ok := call.Func.(*Ident); ok && needsTypes[ident.Name] {
+			for _, t := range ident.TypeArgs {
+				found = found || Mentions(t, params)
 			}
 		}
 	}, func(Stmt) {})

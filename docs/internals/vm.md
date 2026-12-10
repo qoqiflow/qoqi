@@ -354,9 +354,13 @@ Each then lists its methods and the traits it implements, which are written
 only when the program asks for them (`reflect.Type.methods()`): for each
 method its name, its parameters (name and code), the code of its result,
 whether it is `static`, `pub` and generic, its trait, and the function that
-calls it, `__reflect.N(target: Any, arguments: [Any]) -> Any`, "" for one
-not called through reflection. `std.reflect` checks the arguments against
-the codes before it calls that function.
+calls it, `__reflect.N(target: Any, arguments: [Any]) -> [Any]`, "" for one
+not called through reflection. The machine counts the arguments; that
+function tests each, and the value it is called on, against its type as
+`is` does, and answers `[true, result]` or `[false, which]`: the position
+of the argument that is not of its type, or their number for the value.
+The functions of the runtime that need these are declared with
+`@Needs { what: Need.X }` in `std.reflect`, which the compiler reads.
 
 A call of an extern function with type parameters, `codeOf<T>()`, is given
 the codes of the types as texts before its arguments: this is the one way

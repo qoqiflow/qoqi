@@ -297,6 +297,127 @@ func TestTypesOnlyWhereAsked(t *testing.T) {
 	if all.Types["Point"] == nil || all.Types["Unused"] == nil {
 		t.Errorf("expected every struct of the program declared")
 	}
+
+	// A method of the program named as one of reflection's asks nothing:
+	// what is asked is what the program reaches, not the names it writes
+	named := compile(`
+		struct Req { verb: String = "GET"; }
+		impl Req { fn method(name: String) -> String { return self.verb + name; } }
+		struct Tool { n: Int = 0; }
+		fn main() { println(reflect.typeOf<Tool>().fields().len(), Req {}.method("x")); }
+	`)
+	if tool := named.Types["Tool"]; tool == nil || len(tool.Methods) != 0 {
+		t.Errorf("a program that writes .method carries the methods of Tool: %+v", tool)
+	}
+	for _, proto := range named.Prototypes {
+		if strings.HasPrefix(proto.Name, "std.reflect.Method") {
+			t.Errorf("a program that lists no method carries %s", proto.Name)
+		}
+	}
+
+	// A variable of the library is carried by the programs that use it
+	parsing := compile(`fn main() { println(json.parse("[1]")); }`)
+	for _, proto := range parsing.Prototypes {
+		if strings.Contains(proto.Name, "Slot") || strings.Contains(proto.Name, "std.reflect") {
+			t.Errorf("a program that only parses carries %s", proto.Name)
+		}
+	}
+}
+
+// TestMadeForTypesThroughCalls checks that a method that calls one made
+// for its types, on itself or in a function of its own, is made for them
+// too; and that one of a trait asking them is an error.
+func TestMadeForTypesThroughCalls(t *testing.T) {
+	expectOutput(t, `
+		struct Box<T> { item: T; }
+		impl<T> Box<T> {
+			fn what() -> String { return "${reflect.typeOf<T>()}"; }
+			fn describe() -> String { return "a box of " + self.what(); }
+			fn deep() -> String { return self.describe() + "!"; }
+			fn viaLambda() -> String { let f = () -> self.what(); return f(); }
+		}
+		struct W {}
+		impl W {
+			fn name<T>() -> String { return "${reflect.typeOf<T>()}"; }
+			fn twice<T>() -> String { return self.name<T>() + self.name<[T]>(); }
+		}
+	`, `
+		let b = Box<Int> { item: 1 };
+		let s = Box<String> { item: "a" };
+		println(b.deep(), s.deep());
+		println(b.viaLambda(), s.viaLambda());
+		let w = W {};
+		println(w.twice<Int>(), w.twice<String>(), w.name<[Int]?>(), w.name<[Int?]>());
+	`, `a box of Int! a box of String!
+Int String
+Int[Int] String[String] [Int]? [Int?]
+`)
+
+	errs := errors.NewHandler()
+	Compile(`
+		import std.ops.{Show};
+		struct Box<T> { item: T; }
+		impl<T> Box<T> { fn what() -> String { return "${reflect.typeOf<T>()}"; } }
+		impl<T> Show for Box<T> { fn show() -> String { return self.what(); } }
+		fn main() { println(Box<Int> { item: 1 }); }
+	`, "test.qi", errs)
+	if len(errs.Diagnostics) == 0 || errs.Diagnostics[0].Code != "E2049" || !strings.Contains(errs.Diagnostics[0].Message, "Box.show, of the trait std.ops.Show") {
+		t.Fatalf("expected E2049 for Box.show, got %v", errs.Diagnostics)
+	}
+}
+
+// TestUnionsAsTypeArguments checks that a union given as a type argument
+// stays one, and that copies whose names would be the same are two.
+func TestUnionsAsTypeArguments(t *testing.T) {
+	expectOutput(t, `
+		struct Box<T> { item: T; }
+		impl<T> Box<T> { fn size() -> Int { return 0; } }
+		fn isIt<T>(v: Any) -> Bool { return v is T; }
+	`, `
+		println(reflect.typeOf<Int | String>(), reflect.typeOf<Int | String>().kind());
+		println(json.decode<Int | String>("5"), Box<Int | String> { item: 1 }.size());
+		let f: Any = (s: String) -> 1;
+		println(isIt<fn(Int) -> Int>(f), isIt<fn(String) -> Int>(f));
+	`, `Int | String Union
+Ok(5) 0
+false true
+`)
+}
+
+// TestCallRefusals checks that a method called through reflection with
+// what it does not take says so, and is not called.
+func TestCallRefusals(t *testing.T) {
+	expectOutput(t, `
+		struct Box<T> { item: T; }
+		struct Acc { total: Int = 0; }
+		impl Acc {
+			pub fn uni(c: Int | String) -> String { return "${c}"; }
+			pub fn f(g: fn(Int) -> Int) -> Int { return g(1); }
+			pub fn box(b: Box<Int>) -> Int { return b.item + 1; }
+			pub static fn mk(n: Int) -> Acc { return Acc { total: n }; }
+		}
+		fn call(name: String, target: Any, args: [Any]) {
+			println(reflect.typeOf<Acc>().method(name)!.call(target, args));
+		}
+	`, `
+		let a = Acc {};
+		call("uni", a, ["a"]);
+		call("uni", a, [1.5]);
+		call("f", a, [(x: Int) -> x + 1]);
+		call("f", a, [(x: String) -> x.len()]);
+		call("box", a, [Box<Int> { item: 1 }]);
+		call("box", a, [Box<String> { item: "a" }]);
+		call("mk", null, [3]);
+		call("mk", a, [3]);
+	`, `Ok("a")
+Err("Acc.uni: c is Int | String, given Float")
+Ok(2)
+Err("Acc.f: g is fn, given function")
+Ok(2)
+Err("Acc.box: b is Box<Int>, given Box")
+Ok({total: 3})
+Err("Acc.mk is a function of the type: it is called with null, given Acc")
+`)
 }
 
 // TestAnnotationErrors checks what is said of annotations that cannot be.
@@ -463,8 +584,8 @@ func TestMethods(t *testing.T) {
 describe() -> String false false false null
 reset() false false false null
 pick(x: Any) -> Any false false true null
-show() -> String true false false std.ops.Show
 static open(owner: String) -> Account false true false null
+show() -> String true false false std.ops.Show
 [std.ops.Show]  std.dict true
 Ok(100) 100 amount Int
 Err("Account.deposit: amount is Int, given String")

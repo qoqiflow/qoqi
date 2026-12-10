@@ -212,7 +212,7 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	// What nothing reaches of the standard library goes no further: the
 	// stages below are most of the work, and would do it for all of it
 	if !opts.WholeLibrary {
-		prog = pruneLibrary(prog)
+		prog = pruneLibrary(prog, typeInfo)
 	}
 
 	// 4. Monomorphization. It adds declarations and rewrites call sites, so
@@ -230,7 +230,7 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 
 	// The types the program looks at as values, with the functions that
 	// make the default values of their fields and their annotations
-	if asks := typeInfo.Asks; asks != (types.Reflection{}) {
+	if asks := askedOfTypes(prog, table, typeInfo); asks != (types.Reflection{}) {
 		// The program asks more of its types: the checker is told
 		table, typeInfo = reanalyzeReflecting(prog, asks)
 	}

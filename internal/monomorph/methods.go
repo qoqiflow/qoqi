@@ -1,6 +1,7 @@
 package monomorph
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/ast"
@@ -27,28 +28,107 @@ type needed struct {
 	pristine *ast.FnDecl
 }
 
-// collectSpecialized finds the methods made again for each type.
+// collectSpecialized finds the methods made again for each type: those
+// that cast to, test or ask what a type parameter is (ast.MadeForEachType),
+// and those that call one of these on a value whose type names one, as
+// `self.what()` does, which are made for the types too to call the right
+// one. A method of a trait is not one made for its types: it is called
+// through the trait too, on a value whose types are not known; one that
+// asks what they are is an error.
 func (m *Monomorphizer) collectSpecialized() {
 	m.specialized = map[string]map[string]*needed{}
 	m.madeMethods = map[string]string{}
+	m.madeNames = map[string]bool{}
 	needsTypes := m.needingTypes()
+
+	add := func(impl *ast.ImplDecl, method *ast.FnDecl) {
+		if m.specialized[impl.StructName] == nil {
+			m.specialized[impl.StructName] = map[string]*needed{}
+		}
+		m.specialized[impl.StructName][method.Name] = &needed{impl: impl, method: method, pristine: (&ast.Cloner{}).Fn(method)}
+	}
+	var impls []*ast.ImplDecl
 	for _, decl := range m.prog.Decls {
-		impl, ok := decl.(*ast.ImplDecl)
-		if !ok || impl.TraitName != "" {
-			// A method of a trait is called through the trait too, on a
-			// value whose types are not known: it cannot be one made for them
+		if impl, ok := decl.(*ast.ImplDecl); ok {
+			impls = append(impls, impl)
+		}
+	}
+	for _, impl := range impls {
+		if impl.TraitName != "" {
 			continue
 		}
 		for _, method := range impl.Methods {
-			if !ast.MadeForEachType(method, impl, needsTypes) {
-				continue
+			if ast.MadeForEachType(method, impl, needsTypes) {
+				add(impl, method)
 			}
-			if m.specialized[impl.StructName] == nil {
-				m.specialized[impl.StructName] = map[string]*needed{}
-			}
-			m.specialized[impl.StructName][method.Name] = &needed{impl: impl, method: method, pristine: (&ast.Cloner{}).Fn(method)}
 		}
 	}
+	// What calls them, until none is found
+	for changed := true; changed; {
+		changed = false
+		for _, impl := range impls {
+			if impl.TraitName != "" {
+				continue
+			}
+			for _, method := range impl.Methods {
+				if m.specialized[impl.StructName][method.Name] == nil && m.callsSpecialized(method, ast.ParamsOf(method, impl)) != nil {
+					add(impl, method)
+					changed = true
+				}
+			}
+		}
+	}
+	for _, impl := range impls {
+		if impl.TraitName == "" {
+			continue
+		}
+		for _, method := range impl.Methods {
+			params := ast.ParamsOf(method, impl)
+			at := ast.Node(nil)
+			if ast.AsksTypes(method, params, needsTypes) {
+				at = method
+			} else if call := m.callsSpecialized(method, params); call != nil {
+				at = call
+			}
+			if at != nil {
+				m.errs.ReportErrorWithSuggestion(ErrTypesUnknown,
+					fmt.Sprintf("%s.%s, of the trait %s, asks what its type parameters are, which a value called through the trait does not carry", impl.StructName, method.Name, impl.TraitName),
+					"Ask it in a method of the type's own, impl<T> "+impl.StructName+"<T> { ... }, and call that where the types are known",
+					at.Token(), m.sourceLines)
+			}
+		}
+	}
+}
+
+// callsSpecialized returns a call, in a method, of a method made for its
+// types, on a value or with types that name one of the type parameters
+// given; nil if there is none.
+func (m *Monomorphizer) callsSpecialized(method *ast.FnDecl, params map[string]bool) *ast.MemberExpr {
+	if len(params) == 0 || method.Body == nil {
+		return nil
+	}
+	var found *ast.MemberExpr
+	ast.Walk(method.Body, func(e ast.Expr) {
+		member, ok := e.(*ast.MemberExpr)
+		if !ok || found != nil || member.Receiver == nil {
+			return
+		}
+		recv := member.Receiver
+		for recv.Kind == ast.TypeOption && recv.ElemType != nil {
+			recv = recv.ElemType
+		}
+		if m.specialized[recv.Name][member.Name] == nil {
+			return
+		}
+		mentions := ast.Mentions(member.Receiver, params)
+		for _, arg := range member.TypeArgs {
+			mentions = mentions || ast.Mentions(arg, params)
+		}
+		if mentions {
+			found = member
+		}
+	}, func(ast.Stmt) {})
+	return found
 }
 
 // needingTypes are the names of the functions that need to know what
@@ -165,6 +245,11 @@ func (m *Monomorphizer) specializedCall(member *ast.MemberExpr) (name string, fr
 		return made, false
 	}
 	name = member.Name + "$" + mangleTypes(said)
+	for n, base := 2, name; m.madeNames[name]; n++ {
+		// Two lists of types may be written the same: [Int]? and [Int?]
+		name = fmt.Sprintf("%s_%d", base, n)
+	}
+	m.madeNames[name] = true
 	cloner := &ast.Cloner{Types: subst}
 	copy := cloner.Fn(n.pristine)
 	copy.Name, copy.TypeParams, copy.CopyOf = name, nil, n.method.Name

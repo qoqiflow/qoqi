@@ -1069,7 +1069,9 @@ func (c *Checker) describeStructCast(t *StructType, visiting map[string]bool) (s
 		return "any", true
 	}
 	key := describe(t)
-	if decl == nil || len(decl.TypeParams) == 0 || len(t.TypeArgs) == 0 || visiting[key] {
+	if decl == nil || len(decl.TypeParams) == 0 || len(t.TypeArgs) == 0 || visiting[key] || nestedIn(visiting, t.Name) >= castDepth {
+		// Of a struct made of ever larger ones of itself (Nest<T> with an
+		// inner: Nest<[T]>?), the test goes this deep and no deeper
 		return "{" + t.Name + "}", true
 	}
 
@@ -1093,6 +1095,22 @@ func (c *Checker) describeStructCast(t *StructType, visiting map[string]bool) (s
 		return "{" + t.Name + "}", true
 	}
 	return "{" + t.Name + ":" + strings.Join(fields, ",") + "}", true
+}
+
+// castDepth is how many structs of one name, one inside the other, a test
+// of a value goes through.
+const castDepth = 4
+
+// nestedIn counts the structs of a name being described, one inside the
+// other: Nest<Int> and Nest<[Int]> are two.
+func nestedIn(visiting map[string]bool, name string) int {
+	n := 0
+	for key := range visiting {
+		if strings.HasPrefix(key, name+"<") {
+			n++
+		}
+	}
+	return n
 }
 
 // mentionsAny reports whether a type annotation uses one of the names.

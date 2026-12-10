@@ -470,6 +470,8 @@ func typeToAST(t Type, at ast.BaseNode) *ast.Type {
 			return basic("Any")
 		case PrimitiveVoid:
 			return basic("Void")
+		case PrimitiveNull:
+			return basic("Null")
 		}
 
 	case *TypeParam:
@@ -504,15 +506,22 @@ func typeToAST(t Type, at ast.BaseNode) *ast.Type {
 
 	case *UnionType:
 		value := withoutNull(t)
-		if !hasNull(t) || value == nil {
+		if _, nested := value.(*UnionType); hasNull(t) && value != nil && !nested {
+			if elem := typeToAST(value, at); elem != nil {
+				return &ast.Type{BaseNode: at, Kind: ast.TypeOption, ElemType: elem}
+			}
 			return nil
 		}
-		if _, nested := value.(*UnionType); nested {
-			return nil
+		// Any other union, A | B, members and all
+		result := &ast.Type{BaseNode: at, Kind: ast.TypeUnion}
+		for _, member := range t.Types {
+			written := typeToAST(member, at)
+			if written == nil {
+				return nil
+			}
+			result.UnionTypes = append(result.UnionTypes, written)
 		}
-		if elem := typeToAST(value, at); elem != nil {
-			return &ast.Type{BaseNode: at, Kind: ast.TypeOption, ElemType: elem}
-		}
+		return result
 
 	case *FunctionType:
 		if t.IsVariadic {

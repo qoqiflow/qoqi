@@ -18,9 +18,10 @@
 //   - what the machine calls of itself, the show, equals and compare of a
 //     type, when it formats, compares or sorts a value that holds one, is
 //     reached from every flow;
-//   - a native of std.reflect calls every function the compiler wrote for
-//     the types the program looks at as values: the default values of
-//     their fields, their annotations, what calls their methods;
+//   - a native of std.reflect calls the functions the compiler wrote for
+//     the types the program looks at as values that it is for: every
+//     default value of their fields, every annotation, or every function
+//     that calls one of their methods;
 //   - a function written inside another is part of it;
 //   - a step is where the walk stops.
 //
@@ -384,9 +385,12 @@ func (c *checker) scanCall(f *fn, e *ast.CallExpr) {
 			if reachesWorld(decl) {
 				f.world = append(f.world, call{at: at, native: decl.Name})
 			}
-			if types.CallsReflected[decl.Name] {
+			for need := range types.NeedsOf(decl) {
+				kind := types.MadeFor(need)
 				for _, made := range c.reflected {
-					f.calls = append(f.calls, call{at: at, target: made})
+					if kind != "" && strings.HasPrefix(made.decl.CopyOf, kind) {
+						f.calls = append(f.calls, call{at: at, target: made})
+					}
 				}
 			}
 			if suspends(decl) {
