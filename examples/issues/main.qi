@@ -1,0 +1,120 @@
+// A report on an export of issues, read from JSON into structs.
+//
+//     qoqi run examples/issues                    the sample next to this file
+//     qoqi run examples/issues export.json        an export of your own
+//
+// json.decode<Export>(text) fills the structs below by the names of their
+// fields: a key the struct does not have is passed over, an optional
+// field is null when its key is missing, a field with a value of its own
+// keeps it, and @json.Key names a key that is not the name of its field.
+// What is wrong in the document is said with where it is.
+
+struct Export {
+    total: Int;
+    issues: [Issue];
+}
+
+struct Issue {
+    @json.Key { name: "issue_key" }
+    key: String;
+
+    fields: Fields;
+}
+
+struct Fields {
+    summary: String;
+    status: Status?;  // null for an issue nobody triaged
+    priority: Priority;
+    points: Int = 0;  // not estimated yet
+    labels: [String] = [];
+}
+
+struct Status {
+    name: String;
+}
+
+// A variant that holds nothing is read from its name: "High"
+enum Priority { High, Medium, Low }
+
+impl Priority {
+    fn rank() -> Int {
+        return match self {
+            case Priority.High: 0;
+            case Priority.Medium: 1;
+            case Priority.Low: 2;
+        };
+    }
+}
+
+// What the report writes back, as JSON.
+struct Summary {
+    @json.Key { name: "open_points" }
+    openPoints: Int;
+
+    @json.Key { name: "by_label" }
+    byLabel: Dict<Int>;
+
+    untriaged: [String];
+}
+
+fn main() -> Int {
+    let file = os.args().first() ?? path.inside(path.dir(os.program()), "issues.json");
+
+    let text = match io.readFile(file) {
+        case Ok(text): text;
+
+        case Err(error): {
+            io.printError(error.describe() + "\n");
+            return 1;
+        }
+    };
+
+    let export = match json.decode<Export>(text) {
+        case Ok(export): export;
+
+        case Err(error): {
+            io.printError("${file}: ${error}\n");
+            return 1;
+        }
+    };
+
+    println("${export.issues.len()} of ${export.total} issues");
+
+    // Short functions that say the types of their parameters need nothing
+    // else to say them
+    let isOpen = (issue: Issue) -> (issue.fields.status?.name ?? "Open") != "Done";
+
+    let line = (issue: Issue) -> "${issue.key.padRight(8)} ${issue.fields.priority}".padRight(18)
+        + issue.fields.summary;
+
+    let open = export.issues.filter(isOpen).sortedBy(issue -> issue.fields.priority.rank());
+
+    for issue in open {
+        println(line(issue));
+    }
+
+    let byLabel = dict.empty<Int>();
+
+    for issue in open {
+        for label in issue.fields.labels {
+            byLabel.set(label, (byLabel.get(label) ?? 0) + 1);
+        }
+    }
+
+    let summary = Summary {
+        openPoints: open.fold(0, (total, issue: Issue) -> total + issue.fields.points),
+        byLabel: byLabel,
+        untriaged: export.issues.filter(issue -> issue.fields.status == null).map(
+            issue -> issue.key,
+        ),
+    };
+
+    println(json.encode(summary).stringify());
+
+    // A mistake in the document, and where it is
+    println(
+        json.decode<Export>("{\"total\": 1, \"issues\": [{\"issue_key\": \"X-1\", \"fields\": {\"summary\": \"s\", \"priority\": \"Urgent\"}}]}"),
+    );
+
+    return 0;
+}

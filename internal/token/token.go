@@ -132,6 +132,7 @@ const (
 	ELLIPSIS  // ...
 	DOTDOT    // ..
 	DOTDOT_EQ // ..=
+	AT        // @, before an annotation
 	delimiter_end
 )
 
@@ -380,6 +381,8 @@ func (typ TokenType) String() string {
 		return "ARROW"
 	case ELLIPSIS:
 		return "ELLIPSIS"
+	case AT:
+		return "AT"
 	case DOTDOT:
 		return "DOTDOT"
 	case DOTDOT_EQ:

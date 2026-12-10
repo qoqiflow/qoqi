@@ -1433,10 +1433,7 @@ func (c *Checker) madeForEachType() map[string]bool {
 	}
 	c.eachType = map[string]bool{}
 	for method, impl := range c.impls {
-		if method.Module == "std" || strings.HasPrefix(method.Module, "std.") {
-			continue
-		}
-		if ast.CastsToParams(method, impl.TypeParams) {
+		if ast.MadeForEachType(method, impl) {
 			c.eachType[method.Name] = true
 		}
 	}

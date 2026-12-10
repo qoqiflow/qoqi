@@ -248,8 +248,13 @@ func (t *Type) String() string {
 // --- Declarations ---
 type FnDecl struct {
 	BaseNode
-	Name       string
-	TypeParams []string
+	Name string
+
+	// Annotations are the values written before the declaration with an
+	// @: struct literals, of structs declared with @Annotation, made of
+	// constants (see docs/reference/language/spec.md).
+	Annotations []Expr
+	TypeParams  []string
 	// What each type parameter is required to implement: for
 	// `fn largest<T: Ordered + Show>`, Bounds["T"] is [Ordered, Show]
 	Bounds        map[string][]*Type
@@ -302,6 +307,11 @@ type FnDecl struct {
 	// Script marks the main made of the statements a file has outside any
 	// function (see Program.Stmts)
 	Script bool
+
+	// Kept marks a function the compiler wrote for the runtime to call,
+	// which the program never names: the default value of a field, or an
+	// annotation, of a type the program looks at as a value
+	Kept bool
 }
 
 func (d *FnDecl) declNode() {}
@@ -369,12 +379,17 @@ func (p *Param) String() string {
 
 type StructDecl struct {
 	BaseNode
-	Name       string
-	TypeParams []string
-	Bounds     map[string][]*Type // See FnDecl.Bounds
-	Fields     []*Field
-	Pub        bool
-	Module     string // The module that declares it, whose fields are its
+	Name string
+
+	// Annotations are the values written before the declaration with an
+	// @: struct literals, of structs declared with @Annotation, made of
+	// constants (see docs/reference/language/spec.md).
+	Annotations []Expr
+	TypeParams  []string
+	Bounds      map[string][]*Type // See FnDecl.Bounds
+	Fields      []*Field
+	Pub         bool
+	Module      string // The module that declares it, whose fields are its
 }
 
 func (d *StructDecl) declNode() {}
@@ -396,11 +411,16 @@ func (d *StructDecl) String() string {
 
 type EnumDecl struct {
 	BaseNode
-	Name       string
-	TypeParams []string
-	Bounds     map[string][]*Type // See FnDecl.Bounds
-	Variants   []*EnumVariant
-	Pub        bool
+	Name string
+
+	// Annotations are the values written before the declaration with an
+	// @: struct literals, of structs declared with @Annotation, made of
+	// constants (see docs/reference/language/spec.md).
+	Annotations []Expr
+	TypeParams  []string
+	Bounds      map[string][]*Type // See FnDecl.Bounds
+	Variants    []*EnumVariant
+	Pub         bool
 }
 
 func (d *EnumDecl) declNode() {}
@@ -453,7 +473,12 @@ func (v *EnumVariant) String() string {
 type Field struct {
 	BaseNode
 	Name string
-	Type *Type
+
+	// Annotations are the values written before the declaration with an
+	// @: struct literals, of structs declared with @Annotation, made of
+	// constants (see docs/reference/language/spec.md).
+	Annotations []Expr
+	Type        *Type
 
 	// Private marks a field written `priv`: only its module reads it,
 	// writes it and gives it in a literal. Any other field is as visible

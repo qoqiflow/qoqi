@@ -1,0 +1,7 @@
+6 of 6 issues
+WEB-101  High     Login page times out
+API-9    High     Orders endpoint returns 500 on empty cart
+API-7    Medium   Rate limit headers missing
+WEB-110  Low      Dark mode contrast
+{"open_points":16,"by_label":{"auth":1,"web":2,"api":2,"orders":1,"design":1},"untriaged":["WEB-110"]}
+Err(issues[0].fields.priority: Priority has no variant Urgent that holds nothing)

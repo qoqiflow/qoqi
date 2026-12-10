@@ -80,6 +80,10 @@ type Chunk struct {
 	// Private lists the fields written priv, by the name of their
 	// struct: what shows a value by its fields leaves them out.
 	Private map[string][]string
+
+	// Types are the structs and enums the program looks at as values,
+	// by the code of their type (see types.go)
+	Types map[string]*TypeDecl
 	// NOTE: RegisterCount and ArgCount removed - now per-function in Prototypes
 
 	// Compiled holds, by prototype, the functions compiled to Go, nil for

@@ -59,6 +59,13 @@ type Info struct {
 	// Signatures maps each function declaration and function expression to
 	// the description of its type, in the same form as Casts.
 	Signatures map[ast.Node]string
+
+	// TypeCodes maps each call of an extern function with type
+	// parameters to the codes of the types it is for, and Declared the
+	// code of each struct and enum these name to what the runtime is
+	// told of it (see reflect.go)
+	TypeCodes map[*ast.CallExpr][]string
+	Declared  map[string]*Declared
 }
 
 func NewInfo() *Info {
@@ -82,5 +89,7 @@ func NewInfo() *Info {
 		IndexWrites:     make(map[*ast.BinaryExpr]bool),
 		MethodValues:    make(map[*ast.MemberExpr]*FunctionType),
 		NarrowedNames:   make(map[*ast.BindingPattern]Type),
+		TypeCodes:       make(map[*ast.CallExpr][]string),
+		Declared:        make(map[string]*Declared),
 	}
 }

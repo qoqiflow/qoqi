@@ -1,5 +1,7 @@
 package ast
 
+import "strings"
+
 // Walk calls the visitors for every expression and statement under a node,
 // the node itself included, and the bodies of nested function expressions.
 //
@@ -180,6 +182,20 @@ func CastsToParams(method *FnDecl, implParams []string) bool {
 		}
 	}, func(Stmt) {})
 	return found
+}
+
+// MadeForEachType reports whether a method is made again for each type it
+// is called with (see monomorph/methods.go): it casts to, or tests for, a
+// type parameter, which is known only there. Of the standard library, only
+// the methods that cast to type parameters of their own, which are few and
+// called with few types (reflect.Field.annotation<A>): the casts to those
+// of a generic struct are many, and its values are checked where the
+// program takes them out.
+func MadeForEachType(method *FnDecl, impl *ImplDecl) bool {
+	if method.Module == "std" || strings.HasPrefix(method.Module, "std.") {
+		return CastsToParams(method, nil)
+	}
+	return CastsToParams(method, impl.TypeParams)
 }
 
 // Mentions says whether a written type names one of the names given.

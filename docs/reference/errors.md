@@ -103,7 +103,7 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E2029` | A pattern that cannot match the value |
 | `E2030` | An unknown variant, the wrong number of values, an enum used as a value |
 | `E2031` | A constant defined in terms of itself |
-| `E2032` | A constant whose value is not made of constants |
+| `E2032` | A constant, or an annotation, whose value is not made of constants |
 | `E2033` | `.length` on an array or a text: it is `.len()` |
 | `E2034` | `value?` where there is no failure to pass on, or nowhere to pass it |
 | `E2035` | `value?.member` on a value that cannot be `null` |
@@ -119,6 +119,8 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E2045` | A method that takes `Self` called on a value known only by its trait: any other implementor would be taken. Call it where the type is known, or on a type parameter, `fn f<T: Trait>(a: T, b: T)` |
 | `E2046` | A generic struct or enum written without its type arguments (`Box` for `Box<T>`), or with too many or too few |
 | `E2047` | A generic function taken as a value: nothing says what its type parameters are. Write a function that calls it, `(x: Int) -> id(x)` |
+| `E2048` | An annotation that cannot be: of a struct not declared `@Annotation`, in a place its `on` does not list, written twice when it is not `repeatable` |
+| `E2049` | An extern function with type parameters called with nothing saying what they are |
 | `E3001` | A generic function or type whose type arguments cannot be worked out |
 | `E3002` | Generic types that would make each other forever |
 | `E3003` | The wrong number of type arguments |

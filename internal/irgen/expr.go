@@ -640,9 +640,16 @@ func (fc *FunctionCompiler) lookUpMethod(receiver *ir.Register, name string) *ir
 func (fc *FunctionCompiler) compileArgs(expr *ast.CallExpr) []ir.Value {
 	decl := fc.calleeDecl(expr.Func)
 	if decl == nil || !isVariadic(decl) {
-		args := make([]ir.Value, len(expr.Args))
-		for i, arg := range expr.Args {
-			args[i] = fc.compileExpr(arg)
+		// An extern function with type parameters is given the codes of
+		// the types the call is for before its arguments (see
+		// types/reflect.go)
+		codes := fc.gen.typeInfo.TypeCodes[expr]
+		args := make([]ir.Value, 0, len(codes)+len(expr.Args))
+		for _, code := range codes {
+			args = append(args, fc.builder.CreateMov(ir.Constant{Val: code, Type: "String"}))
+		}
+		for _, arg := range expr.Args {
+			args = append(args, fc.compileExpr(arg))
 		}
 		return args
 	}

@@ -58,6 +58,9 @@ const (
 )
 
 type Checker struct {
+	// annotating is set while the value of an annotation is checked
+	annotating bool
+
 	// The statements after the one being checked, in its block, and the
 	// let without a type whose value is a call being checked: what a
 	// generic call says nothing of may be said by how its variable is
@@ -240,6 +243,7 @@ func (c *Checker) checkDecl(decl ast.Decl) {
 	case *ast.ImplDecl:
 		c.checkImplDecl(d)
 	}
+	c.checkDeclAnnotations(decl)
 }
 
 func (c *Checker) checkFnDecl(d *ast.FnDecl) {
@@ -1503,6 +1507,11 @@ func (c *Checker) checkCallExpr(e *ast.CallExpr) Type {
 		callee := c.checkExpr(e.Func)
 		c.callee = nil
 		result = c.callValue(e, callee)
+		if ident, ok := e.Func.(*ast.Ident); ok {
+			if fn := c.genericExtern(ident); fn != nil {
+				c.recordTypeCodes(e, ident, fn)
+			}
+		}
 		if c.isBuiltinCall(e, resolve.PushFunction) {
 			c.checkPush(e)
 		}

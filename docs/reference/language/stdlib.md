@@ -15,7 +15,7 @@ fn main() -> Int {
 }
 ```
 
-Whole programs built on it: a [report on a web server's log](../../../examples/logs/main.qi), a [sales report](../../../examples/sales/main.qi) from a CSV file, [invoices](../../../examples/invoices/main.qi) from packages, and the [flows](../../../examples/flows) of a shop and of subscriptions.
+Whole programs built on it: a [report on a web server's log](../../../examples/logs/main.qi), a [sales report](../../../examples/sales/main.qi) from a CSV file, a [report on issues](../../../examples/issues/main.qi) read from JSON into structs, [invoices](../../../examples/invoices/main.qi) from packages, and the [flows](../../../examples/flows) of a shop and of subscriptions.
 
 | Module | For |
 |--------|-----|
@@ -35,7 +35,8 @@ Whole programs built on it: a [report on a web server's log](../../../examples/l
 | [`std.os`](#stdos) | Program arguments, exit, running other programs |
 | [`std.log`](#stdlog) | Messages about what a program does, with levels and values, as text or JSON |
 | [`std.format`](#stdformat) | Numbers, sizes, durations and tables written for people |
-| [`std.json`](#stdjson) | Reading, searching and writing JSON |
+| [`std.json`](#stdjson) | Reading, searching and writing JSON; JSON read into structs and written from them |
+| [`std.reflect`](#stdreflect) | Types as values: their fields, default values and annotations |
 | [`std.regex`](#stdregex) | Regular expressions |
 | [`std.csv`](#stdcsv) | Tables as text |
 | [`std.set`](#stdset) | `Set<T>`: values without repeats |
@@ -961,6 +962,111 @@ println(reply.stringify());         // {"name":"ada","visits":3,"tags":["a","b"]
 
 The keys of an object stay in the order they were written. Numbers are `Float`s; `int()` gives one that is whole and that an `Int` holds, up to 140737488355327 either side of 0, and `null` for `1e15`.
 
+### Into structs, and back
+
+| Function | Result |
+|----------|--------|
+| `json.decode<T>(text) -> Result<T, DecodeError>` | The value of type `T` the text describes |
+| `json.decodeValue<T>(document: Json) -> Result<T, DecodeError>` | The same, from a document already read |
+| `json.encode(value) -> Json` | A value as a document |
+
+```rust
+struct Issue {
+    @json.Key { name: "issue_key" }
+    key: String;
+    fields: Fields;
+    labels: [String] = [];
+}
+struct Fields { summary: String; status: Status?; }
+struct Status { name: String; }
+
+let issue = json.decode<Issue>(text)?;
+println(issue.fields.status?.name ?? "none");
+println(json.encode(issue).stringify());  // {"issue_key":"MC-1","fields":{...},"labels":[]}
+```
+
+An object fills a struct by the names of its fields:
+
+- a key the struct does not have is passed over;
+- a field that is optional, `T?`, is `null` when its key is missing or `null`;
+- a field with a default value keeps it when its key is missing;
+- any other field has to be there: `key: missing`.
+
+`Int`, `Float`, `String` and `Bool` are read from their kind of JSON (an `Int` from a whole number only), `[T]` from an array, `Dict<V>` from an object, a union from the first of its types that fits, and a field of type `Json` or `Any` takes the document as it is. A field written `priv` keeps its default value. A variant of an enum that holds nothing is read from its name, `"High"`, one that holds values from `{"Circle": [1.5]}`, a tuple from an array: what `encode` writes of them.
+
+Two annotations change how a field is read and written:
+
+| Annotation | |
+|------------|--|
+| `@json.Key { name: "issue_key" }` | The key of the field in a document, when it is not its name |
+| `@json.Skip` | The field is neither read nor written: it keeps its default value, or `null` |
+
+A `DecodeError` has `path` and `message`, and prints as both: `fields.status.name: expected String, found Number`, `labels[1]: expected String, found Number`. A text that is not JSON gives the error of `parse`, with an empty path.
+
+`encode` writes a struct as an object of its fields, in the order they are declared and without the `priv` ones. What is known only as `Any`, or by a trait, is written from what it is when the program runs: a struct then has its fields in the order of their names, and `@json.Key` and `@json.Skip` are not seen.
+
+Both are written in Qoqi, on [`std.reflect`](#stdreflect): what a type is made of is asked once, then kept. Reading into a struct costs about one and a half times what the same reading written by hand costs (`test/bench/programs/decode.qi` and `decodechain.qi`).
+
+---
+
+## `std.reflect`
+
+A type, as a value. `reflect.typeOf<T>()` says what `T` is made of:
+
+```rust
+import std.reflect;
+
+struct Issue {
+    @Label { text: "the key" }
+    key: String;
+    labels: [String] = [];
+}
+
+for field in reflect.typeOf<Issue>().fields() {
+    println(field.name, field.type, field.hasDefault());  // key String false, labels [String] true
+}
+```
+
+| `Type` | |
+|--------|--|
+| `kind() -> Kind` | `Int`, `Float`, `String`, `Bool`, `Null`, `Any`, `Array`, `Optional`, `Union`, `Function`, `Trait`, `Struct` or `Enum` |
+| `name() -> String` | A struct, an enum or a trait without its type arguments, `std.dict.Dict`; any other type as it is written, `Int?` |
+| `element() -> Type?` | What an array holds, what an optional value is when it is not `null` |
+| `args() -> [Type]` | The type arguments of a struct or an enum, the members of a union |
+| `fields() -> [Field]` | The fields of a struct, in the order they are declared |
+| `variants() -> [Variant]` | The variants of an enum: `name`, and `values`, the types of what it holds |
+| `annotations() -> [Any]`, `annotation<A>() -> A?` | The annotations written before the struct or the enum |
+| `make(values: [Any]) -> Any` | A value of the struct, from the values of its fields in their order. A `priv` field has its default value whatever it is given. Nothing is checked: cast what is made, `as T`, before using it |
+| `variant(name, values) -> Any` | A value of the enum |
+| `code() -> String` | A text that names the type, the same for the same type |
+
+| `Field` | |
+|---------|--|
+| `name`, `type` | |
+| `isPrivate()`, `hasDefault()` | |
+| `defaultValue() -> Any` | Made anew each time it is asked, `null` when there is none |
+| `annotations() -> [Any]`, `annotation<A>() -> A?` | The annotations written before the field: `field.annotation<json.Key>()?.name` |
+| `get(value) -> Any` | What the field holds in a value of the struct; `null` for a `priv` one |
+
+`reflect.shapeOf(value: Any) -> Shape?` needs no type: it says what a value of a struct or an enum is made of when the program runs, `Shape.Struct(name, fields)` without the `priv` fields, or `Shape.Variant(enum, variant, values)`.
+
+`reflect.identical(a, b)` asks whether two names are of the one value, not two that are equal: an array changed through one is changed through the other.
+
+Reflection reads and writes no `priv` field, in the module of the struct as elsewhere.
+
+**Annotations** are structs declared with `@Annotation`, written before a declaration with `@` and a struct literal of constants ([spec.md](spec.md#annotations)):
+
+```rust
+import std.reflect.{Annotation, Target};
+
+@Annotation { on: [Target.Field] }
+pub struct Label { text: String; }
+```
+
+`Annotation` has `on`, where the annotation may be written (`Target.Struct`, `Target.Field`, `Target.Function`, `Target.Enum`; all of them by default), and `repeatable`, whether it may be written more than once on one declaration (`false`).
+
+**What it costs.** A program carries what it says of types only for the types it asks `typeOf` of, and the types they are made of: one that asks nothing carries nothing. The default values and the annotations are made by small functions of their own, run when they are asked for.
+
 ---
 
 ## `std.regex`
@@ -1536,11 +1642,11 @@ The library has two halves.
 pub extern fn sqrt(x: Float) -> Float;
 ```
 
-and provided by a Go function in the virtual machine (`internal/vm/native_*.go`) registered under the function's full name, `std.math.sqrt`. See [`extern fn`](modules.md#functions-the-runtime-provides).
+and provided by a Go function in the virtual machine (`internal/vm/native_*.go`) registered under the function's full name, `std.math.sqrt`. See [`extern fn`](modules.md#functions-the-runtime-provides). One with type parameters, `extern fn codeOf<T>() -> String`, is given what they stand for before its arguments: this is how `std.reflect` has types as values.
 
 The package `std` is found like any [package](../configuration.md#packages-modules-from-somewhere-else); the only difference is that its folder is inside the binary. In messages its files appear as `<std>/strings.qi`. A project that lists a package named `std` in its `qoqi.json` gets that one instead, whole.
 
-**Natives hand back simple things.** A native function cannot make a struct or a value of an enum: those are made by compiled code, which knows what each must hold. So a native returns a number, a text, or arrays of them, and the Qoqi half of the module builds the types the program sees. `json.parse` is the clearest case: Go checks the text and lists its tokens, and thirty lines of Qoqi build the tree of `Json` values from them. An operation that fails gives `null` and keeps the reason, which the Qoqi half fetches to build its error value.
+**Natives hand back simple things.** A native function does not make a struct or a value of an enum: those are made by compiled code, which knows what each must hold. The one exception is `std.reflect`, whose `make` follows what the program says of the struct. So a native returns a number, a text, or arrays of them, and the Qoqi half of the module builds the types the program sees. `json.parse` is the clearest case: Go checks the text and lists its tokens, and thirty lines of Qoqi build the tree of `Json` values from them. An operation that fails gives `null` and keeps the reason, which the Qoqi half fetches to build its error value.
 
 **The web server** is split the same way, for another reason: only one task of a program runs at a time. Go accepts connections and reads requests, each in its own goroutine, and queues them; the program takes them one at a time, works out each answer in Qoqi, in a task of its own if it wants several in progress, and hands it back under the number of its request.
 

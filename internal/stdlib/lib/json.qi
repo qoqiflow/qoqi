@@ -17,6 +17,8 @@ import std.strings;
 import std.math;
 import std.ops.{Equal, Show};
 import std.arrays;
+import std.reflect;
+import std.reflect.{Annotation, Target, Type, Kind, Field, Variant, Shape};
 
 // The largest whole number an Int holds, as a Float.
 const largestInt = 140737488355327.0;
@@ -540,6 +542,586 @@ pub fn boolOf(value: Json) -> Bool? {
 
 pub fn itemsOf(value: Json) -> [Json]? {
     return value.items();
+}
+
+// --- Reading a document into data ---
+//
+//     struct Issue { key: String; fields: Fields; labels: [String] = []; }
+//     struct Fields { summary: String; status: Status?; }
+//     struct Status { name: String; }
+//
+//     let issue = json.decode<Issue>(text)?;
+//     println(issue.fields.status?.name ?? "none");
+//
+// An object fills a struct by the names of its fields. A key the struct
+// does not have is passed over; a field that is optional is null when its
+// key is missing or null, one with a value of its own keeps it when its
+// key is missing, and any other has to be there. Int, Float, String and
+// Bool are read from their kind of JSON, [T] from an array, Dict<V> from
+// an object, T? from null or what T is read from, and a field of type
+// Json takes whatever is there. A field written priv keeps its default
+// value. A variant of an enum is read from what encode writes of it.
+//
+// What a type is made of is asked of std.reflect, once for each type.
+
+// The key of a field in a document, when it is not the name of the field.
+//
+//     struct Issue {
+//         @json.Key { name: "issue_key" }
+//         key: String;
+//     }
+@Annotation { on: [Target.Field] }
+pub struct Key {
+    name: String;
+}
+
+// A field that is neither read from a document nor written to one: it
+// keeps its default value, or null.
+@Annotation { on: [Target.Field] }
+pub struct Skip {}
+
+// Why a document could not be read into data, and where: the path of
+// keys and positions to what was wrong, "" for the whole document.
+pub struct DecodeError {
+    path: String;
+    message: String;
+}
+
+impl DecodeError {
+    // fields.status.name: expected String, found Number
+    pub fn describe() -> String {
+        if self.path == "" {
+            return self.message;
+        }
+
+        return "${self.path}: ${self.message}";
+    }
+}
+
+impl Show for DecodeError {
+    fn show() -> String {
+        return self.describe();
+    }
+}
+
+// The data a text of JSON describes: json.decode<Config>(text).
+pub fn decode<T>(text: String) -> Result<T, DecodeError> {
+    match parse(text) {
+        case Ok(document): {
+            return decodeValue<T>(document);
+        }
+
+        case Err(problem): {
+            return Err(DecodeError { path: "", message: problem.describe() });
+        }
+    }
+}
+
+// The data a document already read describes.
+pub fn decodeValue<T>(document: Json) -> Result<T, DecodeError> {
+    let made = read(reflect.typeOf<T>(), document, "")?;
+    return Ok(made as T);
+}
+
+// A value of a type, read from a document.
+fn read(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
+    match type.kind() {
+        case Kind.Int: {
+            return Ok(readInt(value, path)?);
+        }
+
+        case Kind.Float: {
+            let x = value.number();
+
+            if x == null {
+                return Err(expected("Float", value, path));
+            }
+
+            return Ok(x);
+        }
+
+        case Kind.String: {
+            let text = value.text();
+
+            if text == null {
+                return Err(expected("String", value, path));
+            }
+
+            return Ok(text);
+        }
+
+        case Kind.Bool: {
+            let b = value.bool();
+
+            if b == null {
+                return Err(expected("Bool", value, path));
+            }
+
+            return Ok(b);
+        }
+
+        case Kind.Any: {
+            return Ok(value);
+        }
+
+        case Kind.Null: {
+            if !value.isNull() {
+                return Err(expected("null", value, path));
+            }
+
+            return Ok(null);
+        }
+
+        case Kind.Optional: {
+            if value.isNull() {
+                return Ok(null);
+            }
+
+            return read(type.element()!, value, path);
+        }
+
+        case Kind.Array: {
+            let items = value.items();
+
+            if items == null {
+                return Err(expected("Array", value, path));
+            }
+
+            let element = type.element()!;
+            let made: [Any] = [];
+
+            for at, item in items {
+                made.push(read(element, item, "${path}[${at}]")?);
+            }
+
+            return Ok(made);
+        }
+
+        case Kind.Struct: {
+            if type.name() == "std.dict.Dict" {
+                let fields = readFields(value, path)?;
+                let element = type.args()[0];
+                let made = dict.empty<Any>();
+
+                for (key, item) in fields.entries() {
+                    made.set(key, read(element, item, keyPath(path, key))?);
+                }
+
+                return Ok(made);
+            }
+
+            return readStruct(type, value, path);
+        }
+
+        case Kind.Enum: {
+            if type.name() == "std.json.Json" {
+                return Ok(value);
+            }
+
+            return readVariant(type, value, path);
+        }
+
+        case Kind.Union: {
+            // The first of its types the value can be read as
+            for member in type.args() {
+                let made = read(member, value, path);
+
+                if made is Ok {
+                    return made;
+                }
+            }
+
+            return Err(expected("${type}", value, path));
+        }
+
+        default: {
+            return Err(DecodeError { path: path, message: "${type} cannot be read from JSON" });
+        }
+    }
+}
+
+// How the fields of a struct are read: for each, its key in a document,
+// and whether it is read at all.
+struct Slot {
+    field: Field;
+    key: String;
+    read: Bool;  // Not priv, not @Skip
+    optional: Bool;
+}
+
+// The slots of each struct read so far, by its type.
+let slots = dict.empty<[Slot]>();
+
+fn slotsOf(type: Type) -> [Slot] {
+    let name = type.code();
+    let known = slots.get(name);
+
+    if known != null {
+        return known;
+    }
+
+    let made: [Slot] = [];
+
+    for field in type.fields() {
+        made.push(Slot {
+            field: field,
+            key: field.annotation<Key>()?.name ?? field.name,
+            read: !field.isPrivate() && field.annotation<Skip>() == null,
+            optional: field.type.kind() == Kind.Optional || field.type.kind() == Kind.Any,
+        });
+    }
+
+    slots.set(name, made);
+    return made;
+}
+
+fn readStruct(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
+    let fields = readFields(value, path)?;
+    let values: [Any] = [];
+
+    for slot in slotsOf(type) {
+        let found = slot.read ? fields.get(slot.key) : null;
+
+        if found != null {
+            values.push(read(slot.field.type, found, keyPath(path, slot.key))?);
+        } else if slot.field.hasDefault() {
+            values.push(slot.field.defaultValue());
+        } else if slot.optional || !slot.read {
+            values.push(null);
+        } else {
+            return Err(DecodeError { path: keyPath(path, slot.key), message: "missing" });
+        }
+    }
+
+    return Ok(type.make(values));
+}
+
+// A value of an enum, from what encode writes of it: the name of a
+// variant that holds nothing, {"Name": [values]} for one that holds some,
+// an array for a tuple.
+fn readVariant(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
+    let variants = type.variants();
+
+    if type.name().startsWith("__Tuple") && variants.len() == 1 {
+        let items = value.items();
+
+        if items == null {
+            return Err(expected("Array", value, path));
+        }
+
+        return readValues(type, variants[0], items, path);
+    }
+
+    let name = value.text();
+
+    if name != null {
+        for variant in variants {
+            if variant.name == name && variant.values.isEmpty() {
+                return Ok(type.variant(name, []));
+            }
+        }
+
+        return Err(DecodeError {
+            path: path,
+            message: "${type} has no variant ${name} that holds nothing",
+        });
+    }
+
+    let fields = value.fields();
+
+    if fields == null || fields.len() != 1 {
+        return Err(expected("a variant of ${type}", value, path));
+    }
+
+    for (key, held) in fields.entries() {
+        for variant in variants {
+            if variant.name == key {
+                let items = held.items();
+
+                if items == null {
+                    return Err(expected("Array", held, keyPath(path, key)));
+                }
+
+                return readValues(type, variant, items, keyPath(path, key));
+            }
+        }
+
+        return Err(DecodeError { path: path, message: "${type} has no variant ${key}" });
+    }
+
+    return Err(expected("a variant of ${type}", value, path));
+}
+
+fn readValues(
+    type: Type,
+    variant: Variant,
+    items: [Json],
+    path: String,
+) -> Result<Any, DecodeError> {
+    if items.len() != variant.values.len() {
+        return Err(DecodeError {
+            path: path,
+            message: "expected ${variant.values.len()} values, found ${items.len()}",
+        });
+    }
+
+    let values: [Any] = [];
+
+    for at, item in items {
+        values.push(read(variant.values[at], item, "${path}[${at}]")?);
+    }
+
+    return Ok(type.variant(variant.name, values));
+}
+
+fn readInt(value: Json, path: String) -> Result<Int, DecodeError> {
+    let n = value.int();
+
+    if n != null {
+        return Ok(n);
+    }
+
+    if value.number() != null {
+        return Err(DecodeError { path: path, message: "expected Int, found ${value.stringify()}" });
+    }
+
+    return Err(expected("Int", value, path));
+}
+
+fn readFields(value: Json, path: String) -> Result<Dict<Json>, DecodeError> {
+    let fields = value.fields();
+
+    if fields == null {
+        return Err(expected("Object", value, path));
+    }
+
+    return Ok(fields);
+}
+
+// fields.status, or status at the top
+fn keyPath(path: String, key: String) -> String {
+    if path == "" {
+        return key;
+    }
+
+    return "${path}.${key}";
+}
+
+fn expected(kind: String, value: Json, path: String) -> DecodeError {
+    return DecodeError { path: path, message: "expected ${kind}, found ${kindOf(value)}" };
+}
+
+// The kind of a value, as an error names it.
+fn kindOf(value: Json) -> String {
+    return match value {
+        case Json.Null: "null";
+        case Json.Bool(_): "Bool";
+        case Json.Number(_): "Number";
+        case Json.String(_): "String";
+        case Json.Array(_): "Array";
+        case Json.Object(_): "Object";
+    };
+}
+
+// --- Writing data as a document ---
+
+// A value as JSON: a number, a text, a truth, null; an array as an
+// array, a Dict as an object, a struct as an object of its fields in the
+// order they are declared, and a Json as it is. A field written priv or
+// @Skip is left out, one written @Key has that key. A variant of an enum
+// that holds nothing is its name, one that holds values
+// {"Name": [values]}; a tuple is an array. A function is null.
+//
+// What is known only as Any, or by a trait, is written from what it is
+// when the program runs: a struct then has its fields in the order of
+// their names, without what @Key and @Skip say.
+pub fn encode<T>(value: T) -> Json {
+    return write(reflect.typeOf<T>(), value);
+}
+
+fn write(type: Type, value: Any) -> Json {
+    if value == null {
+        return Json.Null;
+    }
+
+    match type.kind() {
+        case Kind.Int: {
+            return Json.Number((value as Int).toFloat());
+        }
+
+        case Kind.Float: {
+            return Json.Number(value as Float);
+        }
+
+        case Kind.String: {
+            return Json.String(value as String);
+        }
+
+        case Kind.Bool: {
+            return Json.Bool(value as Bool);
+        }
+
+        case Kind.Optional: {
+            return write(type.element()!, value);
+        }
+
+        case Kind.Array: {
+            let element = type.element()!;
+            let items: [Json] = [];
+
+            for item in value as [Any] {
+                items.push(write(element, item));
+            }
+
+            return Json.Array(items);
+        }
+
+        case Kind.Struct: {
+            if type.name() == "std.dict.Dict" {
+                let element = type.args()[0];
+                let fields = dict.empty<Json>();
+
+                for (key, item) in (value as Dict<Any>).entries() {
+                    fields.set(key, write(element, item));
+                }
+
+                return Json.Object(fields);
+            }
+
+            let fields = dict.empty<Json>();
+
+            for slot in slotsOf(type) {
+                if slot.read {
+                    fields.set(slot.key, write(slot.field.type, slot.field.get(value)));
+                }
+            }
+
+            return Json.Object(fields);
+        }
+
+        case Kind.Enum: {
+            if type.name() == "std.json.Json" {
+                return value as Json;
+            }
+
+            match reflect.shapeOf(value) {
+                case Shape.Variant(_, name, held): {
+                    for variant in type.variants() {
+                        if variant.name == name {
+                            let values: [Json] = [];
+
+                            for at, item in held {
+                                values.push(write(variant.values[at], item));
+                            }
+
+                            return variantJson(type.name(), name, values);
+                        }
+                    }
+                }
+
+                default: {}
+            }
+
+            return writeAny(value);
+        }
+
+        default: {
+            return writeAny(value);
+        }
+    }
+}
+
+// A value written from what it is when the program runs.
+fn writeAny(value: Any) -> Json {
+    if value == null {
+        return Json.Null;
+    }
+
+    match value {
+        case Json: {
+            return value;
+        }
+
+        case Int: {
+            return Json.Number(value.toFloat());
+        }
+
+        case Float: {
+            return Json.Number(value);
+        }
+
+        case String: {
+            return Json.String(value);
+        }
+
+        case Bool: {
+            return Json.Bool(value);
+        }
+
+        case [Any]: {
+            let items: [Json] = [];
+
+            for item in value {
+                items.push(writeAny(item));
+            }
+
+            return Json.Array(items);
+        }
+
+        case Dict<Any>: {
+            let fields = dict.empty<Json>();
+
+            for (key, item) in value.entries() {
+                fields.set(key, writeAny(item));
+            }
+
+            return Json.Object(fields);
+        }
+
+        default: {}
+    }
+
+    match reflect.shapeOf(value) {
+        case Shape.Variant(enum, name, held): {
+            let values: [Json] = [];
+
+            for item in held {
+                values.push(writeAny(item));
+            }
+
+            return variantJson(enum, name, values);
+        }
+
+        case Shape.Struct(_, fields): {
+            let written = dict.empty<Json>();
+
+            for (key, item) in fields.entries() {
+                written.set(key, writeAny(item));
+            }
+
+            return Json.Object(written);
+        }
+
+        default: {
+            return Json.Null;
+        }
+    }
+}
+
+// A variant of an enum: its name, {"Name": [values]}, or an array for a
+// tuple.
+fn variantJson(enum: String, name: String, values: [Json]) -> Json {
+    if enum.startsWith("__Tuple") {
+        return Json.Array(values);
+    }
+
+    if values.isEmpty() {
+        return Json.String(name);
+    }
+
+    let fields = dict.empty<Json>();
+    fields.set(name, Json.Array(values));
+    return Json.Object(fields);
 }
 
 extern fn tokens(text: String) -> [String]?;

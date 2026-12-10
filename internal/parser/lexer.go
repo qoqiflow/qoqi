@@ -551,6 +551,7 @@ var singleCharOps = map[rune]token.TokenType{
 	';': token.SEMICOLON,
 	':': token.COLON,
 	'.': token.DOT,
+	'@': token.AT,
 }
 
 func isLetter(ch rune) bool {

@@ -225,6 +225,13 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	}
 	table, typeInfo = reanalyze(prog)
 
+	// The types the program looks at as values, with the functions that
+	// make the default values of their fields and their annotations
+	declared := declareTypes(prog, typeInfo)
+	if declared != nil {
+		table, typeInfo = reanalyze(prog)
+	}
+
 	// 5. Desugaring
 	prog, _ = desugar.NewDesugarer(prog, typeInfo, table, errs, lines).Desugar()
 	result.Lowered = prog
@@ -263,6 +270,7 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 		return result
 	}
 
+	chunk.Types = declared
 	result.Chunk = chunk
 	return result
 }

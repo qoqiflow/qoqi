@@ -331,11 +331,28 @@ runtime, and exists so that `value as fn(Int) -> Int` and
 
 ### Bytecode file version
 
-Serialized bytecode starts with a format version, currently **6** (1 predates the
+Serialized bytecode starts with a format version, currently **12** (1 predates the
 48-bit value payload, 2 the tag of null, 3 had one-byte operands, 4 wrote
 debug information once per instruction;
 5 did not list the `priv` fields of each struct, which `std.reflect` leaves
-out).
+out; 11 and before did not carry the declarations of types described below).
+
+### Types the program looks at
+
+After the `priv` fields comes `Chunk.Types`: the structs and enums a program
+reaches through `std.reflect` (`reflect.typeOf<T>()`, `json.decode<T>`), and
+the types these are made of, by the code of their type (`Point`,
+`std.dict.Dict<Int>`; see `internal/types/reflect.go`). Each says its name,
+its type arguments, whether it is an enum, its fields (name, code of the
+type, `priv`, default) or its variants (name, codes of the values), and its
+annotations. A default value or an annotation is the name of a function the
+compiler wrote for it, `__reflect.N`, which takes nothing and is kept in the
+bytecode though nothing calls it; `std.reflect` calls it when the value is
+asked for. A program that looks at no type writes an empty table.
+
+A call of an extern function with type parameters, `codeOf<T>()`, is given
+the codes of the types as texts before its arguments: this is the one way
+a type reaches the machine.
 The same chunk is always written as the same bytes. A file of
 another version
 is refused with `unsupported bytecode version` rather than misread; rebuild it

@@ -946,6 +946,30 @@ fn main() -> Int {
 
 A function that may have no answer returns an optional, so the checker makes sure the program handles "none": `indexOf` returns `Int?`, `list.first()` returns `T?`. All functions are described in [stdlib.md](stdlib.md).
 
+### JSON into structs, annotations
+
+`json.decode<T>(text)` fills a struct from JSON by the names of its fields, and says where a document does not fit. `json.encode(value)` writes one back. An annotation, written with `@` before a field, changes what its key is:
+
+```rust
+struct Issue {
+    @json.Key { name: "issue_key" }
+    key: String;
+    status: Status?;          // null when the key is missing or null
+    labels: [String] = [];    // [] when the key is missing
+}
+struct Status { name: String; }
+
+fn main() -> Int {
+    match json.decode<Issue>("{\"issue_key\": \"MC-1\", \"status\": {\"name\": 4}}") {
+        case Ok(issue): println(issue.key);
+        case Err(error): println(error);    // status.name: expected String, found Number
+    }
+    return 0;
+}
+```
+
+An annotation is a struct declared `@Annotation`, written as a struct literal of constants. Programs read them, and anything else a type is made of, with [`std.reflect`](stdlib.md#stdreflect): `reflect.typeOf<Issue>().fields()`, `field.annotation<json.Key>()`. `json.decode` is written that way, in Qoqi.
+
 ## Reading Errors
 
 ### Compile errors

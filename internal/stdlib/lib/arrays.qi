@@ -758,10 +758,10 @@ fn textBefore(a: String, b: String) -> Bool {
     return a < b;
 }
 
-// Provided by the runtime, which is what can make an array shorter. An
-// extern function cannot have type parameters, so these take an array of
-// any type, and return nothing: pop and removeAt read the item themselves
-// before it is cut out, which gives it its type without a cast.
+// Provided by the runtime, which is what can make an array shorter. These
+// take an array of any type, and return nothing: pop and removeAt read the
+// item themselves before it is cut out, which gives it its type without a
+// cast.
 extern fn cutLast(items: Any);
 extern fn cutAt(items: Any, index: Int);
 extern fn putAt(items: Any, index: Int, value: Any);

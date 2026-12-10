@@ -63,6 +63,12 @@ Full description: [enums.md](enums.md).
 - A constant cannot be assigned (`E2022`). A local variable or a parameter of the same name hides it.
 - A constant can also be a struct, an array or a value of an enum made of constants: it is made once, the first time it is used, and is read-only with all it holds. A variable outside functions is a `let` (see Variables outside functions).
 
+### Annotations
+- An annotation is written before a struct, a field, a function (a method too) or an enum: `@` and a struct literal, `@json.Key { name: "issue_key" }`. `@Skip` alone is `Skip {}`. A declaration may have several, each usually on a line of its own.
+- Its struct is declared with the annotation `@Annotation` of `std.reflect`, which says where it may be written (`on: [Target.Field]`, every place by default) and whether more than once on one declaration (`repeatable: true`, `false` by default). `std.reflect.Annotation` is an annotation by definition, and is annotated so itself.
+- The literal is checked as any struct literal, and is made of constants, as the value of a `const` is (`E2032`). The compiler knows nothing else of an annotation: what it means is what the program that reads it does with it, through `std.reflect` (`field.annotation<json.Key>()`).
+- A struct that is not declared `@Annotation`, an annotation in a place its `on` does not list, or written twice when it is not `repeatable`, is an error (`E2048`).
+
 ### Behaviors (Traits)
 - Definition:
   ```
@@ -244,20 +250,23 @@ Values print as `42`, `2.5`, `true`, `null`, the text of a string, `[1, 2]` for 
 
 ## 12. Grammar (EBNF sketch)
 ```
-Program      = { Import | [ "pub" ] Decl } EOF ;
+Program      = { Import | { Annotation } [ "pub" ] Decl } EOF ;
+Annotation   = "@" TypeName [TypeArgs] [ "{" [ Ident ":" Expr { "," Ident ":" Expr } [ "," ] ] "}" ] ;
+                                 (* also before a field and a method; "@Name" alone is "Name {}" *)
 Import       = [ "pub" ] "import" ModulePath [ "." "{" Ident { "," Ident } "}" | "as" Ident ] ";" ;
 ModulePath   = Ident { "." Ident } ;
 Decl         = FnDecl | ExternDecl | ConstDecl | StructDecl | EnumDecl | TraitDecl | ImplDecl ;   (* "pub" not allowed before ImplDecl *)
 ConstDecl    = "const" Ident [ ":" Type ] "=" Expr ";" ;      (* Expr of literals, operators and constants *)
 EnumDecl     = "enum" Ident [BoundedParams] "{" [ Variant { "," Variant } [ "," ] ] "}" ;
-StructDecl   = "struct" Ident [BoundedParams] "{" { Ident ":" Type [ "=" Expr ] ( ";" | "," ) } "}" ;
+StructDecl   = "struct" Ident [BoundedParams] "{" { { Annotation } [ "priv" ] Ident ":" Type [ "=" Expr ] ( ";" | "," ) } "}" ;
 TraitDecl    = "trait" Ident [TypeParams] "{" { FnSignature ( ";" | Block ) } "}" ;
 ImplDecl     = "impl" [BoundedParams] [ TypeName [TypeArgs] "for" ] TypeName [TypeParams] "{" { [ "pub" ] FnDecl } "}" ;
 BoundedParams = "<" BoundedParam { "," BoundedParam } ">" ;   (* also after the name of a function *)
 BoundedParam = Ident [ ":" TraitRef { "+" TraitRef } ] ;
 TraitRef     = TypeName [TypeArgs] ;
 Variant      = Ident [ "(" Type { "," Type } ")" ] ;
-ExternDecl   = "extern" "fn" Ident "(" [ParamList] ")" [ "->" Type ] ";" ;
+ExternDecl   = "extern" "fn" Ident [TypeParams] "(" [ParamList] ")" [ "->" Type ] ";" ;
+                                 (* the runtime is given the types its type parameters stand for *)
 TypeName     = Ident [ "." Ident ] ;                          (* a type of an imported module *)
 
 TraitDecl    = "trait" Ident "{" { TraitMethod } "}" ;

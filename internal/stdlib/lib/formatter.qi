@@ -165,7 +165,7 @@ fn isBuiltinType(word: String) -> Bool {
     };
 }
 
-const symbols = "+-*/%<>!?=&|^~(){}[],;:.";
+const symbols = "+-*/%<>!?=&|^~(){}[],;:.@";
 
 fn isLongSymbol(text: String) -> Bool {
     return match text {
@@ -972,6 +972,7 @@ impl Parser {
     fn atDeclaration() -> Bool {
         return match self.word() {
             case "pub" | "import" | "const" | "extern" | "struct" | "enum" | "trait" | "impl": true;
+            case "@": true;
             case "fn": self.ahead(1).kind == Kind.Name;
             case "step": self.ahead(1).text == "fn" && self.ahead(2).kind == Kind.Name;
             default: false;
@@ -998,7 +999,7 @@ impl Parser {
     }
 
     fn declaration() -> Doc {
-        let parts: [Doc] = [];
+        let parts = [self.annotations()];
 
         if self.is("pub") {
             parts.push(self.take());
@@ -1197,6 +1198,20 @@ impl Parser {
         return list(open, parameters, self.expect(")"));
     }
 
+    // @Key { name: "issue_key" }, each on a line of its own, before what
+    // it is written on.
+    fn annotations() -> Doc {
+        let parts: [Doc] = [];
+
+        while self.is("@") {
+            parts.push(self.take());
+            parts.push(self.expression());
+            parts.push(Doc.Hard);
+        }
+
+        return layout.concat(parts);
+    }
+
     fn structDeclaration() -> Doc {
         let parts = [self.expect("struct"), space(), self.name("a struct name")];
 
@@ -1210,7 +1225,7 @@ impl Parser {
 
         while !self.is("}") {
             let lead = self.lead();
-            let field: [Doc] = [];
+            let field = [self.annotations()];
 
             if self.is("priv") && self.ahead(1).kind == Kind.Name {
                 // priv keys: [String]; hidden from other modules
@@ -1346,7 +1361,7 @@ impl Parser {
 
         while !self.is("}") {
             let lead = self.lead();
-            let method: [Doc] = [];
+            let method = [self.annotations()];
 
             if self.is("pub") {
                 method.push(self.take());

@@ -1,0 +1,49 @@
+// JSON read into structs with json.decode, which asks std.reflect what
+// they are made of. decodechain.qi reads the same documents by hand: the
+// two measure what decode costs.
+
+struct Status {
+    name: String;
+}
+
+struct Fields {
+    summary: String;
+    status: Status?;
+    points: Float = 0.0;
+}
+
+struct Issue {
+    key: String;
+    fields: Fields;
+    labels: [String] = [];
+}
+
+fn document(i: Int) -> String {
+    let status = i % 3 == 0 ? "null" : "{\"name\": \"open ${i % 5}\"}";
+    return "{\"key\": \"MC-${i}\", \"fields\": {\"summary\": \"issue ${i}\", \"status\": ${status}, \"points\": ${i % 8}}, \"labels\": [\"a\", \"b${i % 4}\"], \"extra\": true}";
+}
+
+fn main() {
+    let read = 0;
+    let points = 0.0;
+    let open = 0;
+    let labels = 0;
+
+    for i in 0..3000 {
+        match json.decode<Issue>(document(i)) {
+            case Ok(issue): {
+                read += 1;
+                points += issue.fields.points;
+                labels += issue.labels.len();
+
+                if issue.fields.status != null {
+                    open += 1;
+                }
+            }
+
+            case Err(problem): println(problem);
+        }
+    }
+
+    println(read, points, open, labels);
+}

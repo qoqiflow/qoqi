@@ -122,7 +122,7 @@ func (g *IRGenerator) compileFunction(fn *ast.FnDecl, name string, isMethod bool
 	// A step of the application is in the bytecode whether the program
 	// calls it or not: its shape, from its signature, is what the
 	// application is written against (qoqi gen, the flow.lock)
-	fc.builder.Func.Entry = fn.Queue != ""
+	fc.builder.Func.Entry = fn.Queue != "" || fn.Kept
 	fc.builder.Func.Once = fn.Step && fn.ReturnType != nil && fn.ReturnType.Name == SettledEnum
 	if isMethod {
 		fc.declare("self", fc.builder.AddParam())

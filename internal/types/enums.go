@@ -1113,6 +1113,12 @@ func (c *Checker) checkConstantExpr(expr ast.Expr) {
 		}
 		return
 	}
+	if c.annotating {
+		c.errorfWithSuggestion(expr.Token(), ErrNotConstant,
+			"Use literals, operators, constants, and structs, arrays and values of enums made of those",
+			"an annotation is made of constants: its value has to be known when the program is compiled")
+		return
+	}
 	c.errorfWithSuggestion(expr.Token(), ErrNotConstant,
 		"Use literals, operators, other constants, and structs, arrays and values of enums made of those; for anything else, write a function that returns the value",
 		"the value of a constant has to be known when the program is compiled")

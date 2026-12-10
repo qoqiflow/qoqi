@@ -167,7 +167,7 @@ pub extern fn sqrt(x: Float) -> Float;
 extern fn readLine() -> String?;
 ```
 
-It is called, passed around and exported like any function, and calls to it are type checked against the declaration. It cannot have type parameters.
+It is called, passed around and exported like any function, and calls to it are type checked against the declaration. One with type parameters, `extern fn codeOf<T>() -> String`, is given the type each stands for, as a text, before its arguments; it is called with them known: `codeOf<Config>()`, or inside a generic function, whose copies each know them (`E2049` when nothing says them). [`std.reflect`](stdlib.md#stdreflect) is built on it.
 
 Which function it is depends on its full name: `extern fn sqrt` in the module `std.math` is the native function `std.math.sqrt` of the virtual machine. This is how the [standard library](stdlib.md) reaches the machine. The runtime has no functions other than the library's, so an `extern fn` anywhere else is rejected when the program is compiled (`E7002`), not when it runs. Declaring `extern fn sqrt` in a module of your own does not give you the library's: the name would be `yourmodule.sqrt`.
 

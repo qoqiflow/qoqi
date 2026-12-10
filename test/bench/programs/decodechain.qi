@@ -1,0 +1,92 @@
+// JSON read into structs by hand, each field asked of the document: what
+// json.decode does for decode.qi, written out.
+import std.json.{Json};
+
+struct Status {
+    name: String;
+}
+
+struct Fields {
+    summary: String;
+    status: Status?;
+    points: Float = 0.0;
+}
+
+struct Issue {
+    key: String;
+    fields: Fields;
+    labels: [String] = [];
+}
+
+fn document(i: Int) -> String {
+    let status = i % 3 == 0 ? "null" : "{\"name\": \"open ${i % 5}\"}";
+    return "{\"key\": \"MC-${i}\", \"fields\": {\"summary\": \"issue ${i}\", \"status\": ${status}, \"points\": ${i % 8}}, \"labels\": [\"a\", \"b${i % 4}\"], \"extra\": true}";
+}
+
+fn issueOf(document: Json) -> Issue? {
+    let key = document.get("key")?.text();
+    let fields = document.get("fields");
+    let summary = fields?.get("summary")?.text();
+
+    if key == null || fields == null || summary == null {
+        return null;
+    }
+
+    let status: Status? = null;
+    let name = fields.get("status")?.get("name")?.text();
+
+    if name != null {
+        status = Status { name: name };
+    }
+
+    let labels: [String] = [];
+
+    for item in document.get("labels")?.items() ?? [] {
+        let label = item.text();
+
+        if label == null {
+            return null;
+        }
+
+        labels.push(label);
+    }
+
+    return Issue {
+        key: key,
+        fields: Fields {
+            summary: summary,
+            status: status,
+            points: fields.get("points")?.number() ?? 0.0,
+        },
+        labels: labels,
+    };
+}
+
+fn main() {
+    let read = 0;
+    let points = 0.0;
+    let open = 0;
+    let labels = 0;
+
+    for i in 0..3000 {
+        match json.parse(document(i)) {
+            case Ok(parsed): {
+                let issue = issueOf(parsed);
+
+                if issue != null {
+                    read += 1;
+                    points += issue.fields.points;
+                    labels += issue.labels.len();
+
+                    if issue.fields.status != null {
+                        open += 1;
+                    }
+                }
+            }
+
+            case Err(problem): println(problem);
+        }
+    }
+
+    println(read, points, open, labels);
+}
