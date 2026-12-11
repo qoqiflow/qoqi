@@ -226,6 +226,12 @@ type Runtime struct {
 	// A store that stops as a process does, in a test, is RunDue's always
 	Problem func(id string, err error)
 
+	// Shapes, when set, gives the stages of a version whose bytecode this
+	// qoqi cannot read, as the lock of its deploy keeps them. An instance
+	// on that version cannot run there, but it moves to the newest from
+	// them, played again from its last stage
+	Shapes func(version string) (Shapes, bool)
+
 	// dry, in a dry run of a resume, is told what the instance would do
 	dry *DryRun
 
@@ -234,8 +240,10 @@ type Runtime struct {
 	taken   map[string]bool
 	working int
 	failure error
-	// The instances put aside after a fault, and until when
-	aside map[string]setAside
+	// The instances put aside after a fault, and until when; those set
+	// aside on a version this qoqi cannot read, and why
+	aside  map[string]setAside
+	unread map[string]string
 
 	// swap keeps a new version out while an instance runs on the one
 	// before: each run, and each call from outside, holds it to read
@@ -338,7 +346,8 @@ func (r *Runtime) chunkOf(inst *Instance) (*vm.Chunk, error) {
 	}
 	chunk, err := vm.DeserializeChunk(bytecode)
 	if err != nil {
-		return nil, err
+		format, _ := vm.FormatOf(bytecode)
+		return nil, &Unreadable{Version: inst.Version, ID: inst.ID, Format: format, Err: err}
 	}
 	if r.chunks == nil {
 		r.chunks = map[string]*vm.Chunk{}
@@ -347,15 +356,78 @@ func (r *Runtime) chunkOf(inst *Instance) (*vm.Chunk, error) {
 	return chunk, nil
 }
 
-// sameShape says whether a stage of a flow has the same variables, of
-// the same types, the flow's fields with them, in two versions: an
-// instance there may move from one to the other without a migration.
-func sameShape(old, newer *vm.Chunk, flow, stage string) bool {
-	a, b := stageOf(old, flow, stage), stageOf(newer, flow, stage)
-	if a == nil || b == nil || len(a.Shape) != len(b.Shape) {
+// Unreadable is a version whose bytecode this qoqi cannot read: one kept
+// by a qoqi whose bytecode is of another format. An instance on it never
+// runs there again; it goes on in a newer version, once it moves.
+type Unreadable struct {
+	Version string
+	ID      string // the instance that runs it
+	Format  uint32 // the format of its bytecode, 0 when not known
+	Err     error
+}
+
+func (u *Unreadable) Error() string {
+	return fmt.Sprintf("%s, which %s runs", u.Said(), u.ID)
+}
+
+// Said is what the version is, as a person reads it.
+func (u *Unreadable) Said() string {
+	version := strings.TrimPrefix(u.Version, "sha256:")
+	version = version[:min(8, len(version))]
+	if u.Format != 0 && u.Format != vm.Format {
+		return fmt.Sprintf("version %s was deployed with bytecode format %d, which this qoqi does not read", version, u.Format)
+	}
+	return fmt.Sprintf("the bytecode of version %s cannot be read: %v", version, u.Err)
+}
+
+// stageShape is the shape of a stage of an instance's flow in its own
+// version, and whether the version has the stage: read from its bytecode,
+// or, when this qoqi cannot read it, from the lock of its deploy.
+func (r *Runtime) stageShape(inst *Instance, stage string) (map[string]string, bool, error) {
+	chunk, err := r.chunkOf(inst)
+	if err == nil {
+		at := stageOf(chunk, inst.Flow, stage)
+		if at == nil {
+			return nil, false, nil
+		}
+		return at.Shape, true, nil
+	}
+	var unreadable *Unreadable
+	if !errors.As(err, &unreadable) {
+		return nil, false, err
+	}
+	var shapes Shapes
+	ok := false
+	if r.Shapes != nil {
+		shapes, ok = r.Shapes(inst.Version)
+	}
+	if !ok {
+		return nil, false, fmt.Errorf("no deploy kept in the store says what the stages of its version were")
+	}
+	shape, ok := shapes[inst.Flow][stage]
+	return shape, ok, nil
+}
+
+// shapeOf is the shape of a stage of a flow in a version, and whether the
+// version has the stage.
+func shapeOf(chunk *vm.Chunk, flow, stage string) (map[string]string, bool) {
+	at := stageOf(chunk, flow, stage)
+	if at == nil {
+		return nil, false
+	}
+	return at.Shape, true
+}
+
+// sameShape says whether a stage of a flow, of the shape it has in an
+// older version, has the same variables, of the same types, the flow's
+// fields with them, in a newer one: an instance there may move from one
+// to the other without a migration.
+func sameShape(old map[string]string, newer *vm.Chunk, flow, stage string) bool {
+	b := stageOf(newer, flow, stage)
+	if b == nil || len(old) != len(b.Shape) {
 		return false
 	}
-	for name, t := range a.Shape {
+	for name, t := range old {
 		if other, ok := b.Shape[name]; !ok || !flowlock.SameType(t, other) {
 			return false
 		}
@@ -376,21 +448,20 @@ func stageOf(chunk *vm.Chunk, flow, stage string) *vm.Stage {
 	return nil
 }
 
-// migrate takes an instance at a stage of an older version to the newest.
-// Its fields first: changed, they go through the newest's migrate fn
-// fields. Then the stage: as it was, or through the newest's migration
-// for it, which gives the stage to go on from and its variables; what a
-// loop keeps for itself is carried over as it was. Nil when a migration
-// the instance needs is not there, or cannot take it: it stays on its
-// version.
-func (r *Runtime) migrate(old *vm.Chunk, flow string, at *AtStage) (*AtStage, error) {
-	from := stageOf(old, flow, at.Name)
+// migrate takes an instance at a stage of an older version, of the shape
+// given, to the newest. Its fields first: changed, they go through the
+// newest's migrate fn fields. Then the stage: as it was, or through the
+// newest's migration for it, which gives the stage to go on from and its
+// variables; what a loop keeps for itself is carried over as it was. Nil
+// when a migration the instance needs is not there, or cannot take it:
+// it stays on its version.
+func (r *Runtime) migrate(from map[string]string, flow string, at *AtStage) (*AtStage, error) {
 	fields := fieldsOf(r.Chunk, flow)
-	if from == nil || fields == nil {
+	if fields == nil {
 		return nil, nil
 	}
 	self := at.Vars["self"]
-	if !sameFields(from.Shape, fields) {
+	if !sameFields(from, fields) {
 		migrated, err := r.migrateFields(flow, self)
 		if err != nil || migrated == nil {
 			return nil, err
@@ -398,7 +469,7 @@ func (r *Runtime) migrate(old *vm.Chunk, flow string, at *AtStage) (*AtStage, er
 		self = migrated
 	}
 
-	if to := stageOf(r.Chunk, flow, at.Name); to != nil && sameVariables(from.Shape, to.Shape) {
+	if to := stageOf(r.Chunk, flow, at.Name); to != nil && sameVariables(from, to.Shape) {
 		vars := map[string]json.RawMessage{}
 		for name, value := range at.Vars {
 			vars[name] = value
@@ -454,7 +525,7 @@ func (r *Runtime) migrate(old *vm.Chunk, flow string, at *AtStage) (*AtStage, er
 			continue
 		}
 		// What a loop keeps for itself, as it was
-		if !flowlock.SameType(from.Shape[name], t) || at.Vars[name] == nil {
+		if !flowlock.SameType(from[name], t) || at.Vars[name] == nil {
 			return nil, nil
 		}
 		vars[name] = at.Vars[name]
@@ -798,7 +869,7 @@ func (r *Runtime) RunDue() (int, error) {
 	if r.Workers <= 1 {
 		ran := 0
 		for _, id := range ids {
-			if r.isAside(id) || !r.hold(id) {
+			if r.isAside(id) || r.Aside(id) != "" || !r.hold(id) {
 				// Put aside, or held by a move
 				continue
 			}
@@ -822,7 +893,7 @@ func (r *Runtime) RunDue() (int, error) {
 	}
 	started := 0
 	for _, id := range ids {
-		if r.taken[id] || r.working >= r.Workers || r.asideLocked(id) {
+		if r.taken[id] || r.working >= r.Workers || r.asideLocked(id) || r.unread[id] != "" {
 			continue
 		}
 		r.taken[id] = true
@@ -880,6 +951,26 @@ func (r *Runtime) faulted(id string, err error) error {
 	r.aside[id] = a
 	r.Problem(id, fmt.Errorf("%w; taken up again in %v", err, min(pause, 5*time.Minute)))
 	return nil
+}
+
+// setAside sets an instance on a version this qoqi cannot read aside, and
+// says why: it is neither run nor failed, and a version it moves to takes
+// it up. Why it did not move is said with it.
+func (r *Runtime) setAside(id string, unreadable *Unreadable, why string) {
+	r.claims.Lock()
+	defer r.claims.Unlock()
+	if r.unread == nil {
+		r.unread = map[string]string{}
+	}
+	r.unread[id] = fmt.Sprintf("%s; it did not move to the newest version: %s", unreadable.Said(), why)
+}
+
+// Aside is why an instance is set aside, on a version whose bytecode this
+// qoqi cannot read: "" for one that is not.
+func (r *Runtime) Aside(id string) string {
+	r.claims.Lock()
+	defer r.claims.Unlock()
+	return r.unread[id]
 }
 
 func (r *Runtime) isAside(id string) bool {
@@ -1060,6 +1151,19 @@ func (r *Runtime) takeHeld(id string) error {
 		// due, took care of it
 		return nil
 	}
+	chunk, err := r.chunkOf(inst)
+	var unreadable *Unreadable
+	if errors.As(err, &unreadable) {
+		// Its version never runs here, and it did not move as it was
+		// taken up: it is set aside, as it is, until a version it moves
+		// to is deployed
+		_, why, err := r.movable(inst)
+		if err != nil {
+			why = err.Error()
+		}
+		r.setAside(inst.ID, unreadable, why)
+		return nil
+	}
 	switch {
 	case inst.Phase == Finish:
 		return r.finish(inst)
@@ -1068,7 +1172,6 @@ func (r *Runtime) takeHeld(id string) error {
 			return r.ending(inst, nil)
 		}
 	}
-	chunk, err := r.chunkOf(inst)
 	if err != nil {
 		stopped := inst.copy()
 		stopped.Status, stopped.Stopped = Stopped, err.Error()
@@ -1183,10 +1286,13 @@ func (r *Runtime) takeHeld(id string) error {
 		// A newer version that has this stage as it is here: the instance
 		// goes on there, from it. One that changed it, with a migration
 		// for it: the instance goes on from the stage the migration gives
+		shape, ok := shapeOf(chunk, inst.Flow, name)
 		switch {
-		case sameShape(chunk, r.Chunk, inst.Flow, name):
+		case !ok:
+			return nil
+		case sameShape(shape, r.Chunk, inst.Flow, name):
 		default:
-			moved, err := r.migrate(chunk, inst.Flow, atStage)
+			moved, err := r.migrate(shape, inst.Flow, atStage)
 			if err != nil {
 				return err
 			}

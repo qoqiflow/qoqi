@@ -1,0 +1,44 @@
+import std.flow;
+import std.flow.{Flow, Inbox};
+import wabot.messages.{Message};
+import wabot.text;
+
+struct Conversation {
+    phone: String;
+    inbox: Inbox<Message> = flow.inbox<Message>(16);
+}
+
+impl Flow<Int> for Conversation {
+    fn run() -> Int {
+        let turns = 0;
+
+        while true {
+            stage listening;
+
+            let m = wait self.inbox.receive();
+
+            if m.said() == "bye" {
+                return turns;
+            }
+
+            turns = turns + 1;
+
+            if m.text == "ask" {
+                relay(self.phone, m.text);
+            } else {
+                reply(self.phone, text.shout(m.text));
+            }
+        }
+
+        return turns;
+    }
+}
+
+step fn reply(phone: String, text: String) -> Int {
+    println("reply ${phone} ${text}");
+    return 1;
+}
+
+step fn relay(phone: String, text: String) -> Result<Int, String> by bot;
+
+fn main() {}

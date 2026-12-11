@@ -45,6 +45,11 @@ vendor/
 *.db.daemon
 *.db.token
 
+# The stores qoqi v0.2.6 wrote, which the daemon's tests take up, and the
+# packages of their projects
+!internal/flowd/testdata/v0.2.6/*.db
+!internal/flowd/testdata/v0.2.6/*/vendor/
+
 # Local state of coding agents
 .claude/worktrees/
 .claude/settings.local.json
