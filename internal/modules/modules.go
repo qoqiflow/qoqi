@@ -401,17 +401,16 @@ func (l *loader) path(dotted string) string {
 	return joinPath(base, strings.Split(rest, ".")...) + Extension
 }
 
-// joinPath joins a folder and names. Under an absolute folder the path is
-// written as the system writes paths, the name of a file on its disk.
-// Under a relative one, or a folder kept in the binary (<std>, <pkg>), it
-// is written with / on every system: Windows opens it as well, it is how
-// a program names its modules in its messages, and how the libraries
-// kept in the binary find their files.
+// joinPath joins a folder and names, the path written as the folder is:
+// with \ under a folder Windows wrote (C:\Users\ada, test\cases), with /
+// under any other, a folder kept in the binary (<std>, <pkg>) or the
+// programs held in memory whose files are named with /. On Unix it is
+// path.Join either way.
 func joinPath(base string, names ...string) string {
-	if filepath.IsAbs(base) {
+	if strings.Contains(base, `\`) {
 		return filepath.Join(append([]string{base}, names...)...)
 	}
-	return path.Join(append([]string{filepath.ToSlash(base)}, names...)...)
+	return path.Join(append([]string{base}, names...)...)
 }
 
 // sameFile reports whether two paths name one file.

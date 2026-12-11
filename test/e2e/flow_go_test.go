@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -32,7 +31,7 @@ func TestTheGoOfTheShopIsWrittenFromItsFlow(t *testing.T) {
 // the shop's application in Go, built from the example.
 func TestTheShopInGo(t *testing.T) {
 	dir := t.TempDir()
-	app := filepath.Join(dir, "shop")
+	app := filepath.Join(dir, "shop"+exeSuffix())
 	build := exec.Command("go", "build", "-o", app, "./examples/shop/app-go")
 	build.Dir = repoRoot
 	if out, err := build.CombinedOutput(); err != nil {
@@ -50,6 +49,10 @@ func TestTheShopInGo(t *testing.T) {
 func TestTheShopInPHP(t *testing.T) {
 	if _, err := exec.LookPath("php"); err != nil {
 		t.Skip("php is not installed")
+	}
+	// The shop keeps its data with PDO in SQLite, an extension a PHP may leave out
+	if modules, err := exec.Command("php", "-m").Output(); err != nil || !strings.Contains(string(modules), "pdo_sqlite") {
+		t.Skip("this php has no pdo_sqlite")
 	}
 	dir := t.TempDir()
 	app, err := filepath.Abs(filepath.Join(repoRoot, "examples/shop/app-php"))
@@ -163,7 +166,7 @@ func theShop(t *testing.T, dir string, start func(address string) *exec.Cmd) {
 		t.Fatal(err)
 	}
 	defer func() {
-		shop.Process.Signal(syscall.SIGTERM)
+		terminate(shop)
 		shop.Wait()
 	}()
 
@@ -171,7 +174,7 @@ func theShop(t *testing.T, dir string, start func(address string) *exec.Cmd) {
 	daemon := serveIn(t, dir, out, "SHOP_SECRET=dev",
 		"WAREHOUSE_URL=http://"+address+"/warehouse", "PAYMENTS_URL=http://"+address+"/payments")
 	defer func() {
-		daemon.Process.Signal(syscall.SIGTERM)
+		terminate(daemon)
 		daemon.Wait()
 	}()
 	deployIn(t, dir, "orders.qi", out)

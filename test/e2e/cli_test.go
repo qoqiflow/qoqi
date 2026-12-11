@@ -147,6 +147,9 @@ fn main() -> Int {
 `
 
 func TestFixedOffsetIgnoresSummerTime(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows takes the time zone from its settings, not from TZ")
+	}
 	if _, err := time.LoadLocation("Europe/Paris"); err != nil {
 		t.Skip("no time zone database:", err)
 	}

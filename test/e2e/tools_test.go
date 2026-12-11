@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -39,6 +38,12 @@ const (
 	tidyShape  = "pub struct Point {\n    x: Int;\n    y: Int;\n}\n\npub fn origin() -> Point {\n    return Point { x: 0, y: 0 };\n}\n"
 )
 
+// slashed is what qoqi printed, its paths written with / as the tests
+// write them: qoqi writes them as the system does.
+func slashed(out string) string {
+	return filepath.ToSlash(out)
+}
+
 // TestFmt formats the files of a folder where they are: it names the ones
 // it changed, leaves alone the ones that are fine and the folders that are
 // hidden, and says nothing the second time.
@@ -54,7 +59,7 @@ func TestFmt(t *testing.T) {
 	})
 
 	res := runQoqiIn(t, dir, "", "fmt")
-	if res.exit != 0 || res.stdout != "geo/shape.qi\nmain.qi\n" || res.stderr != "2 files formatted, 1 left as they were\n" {
+	if res.exit != 0 || slashed(res.stdout) != "geo/shape.qi\nmain.qi\n" || res.stderr != "2 files formatted, 1 left as they were\n" {
 		t.Fatalf("unexpected run: exit %d\nstdout:\n%s\nstderr:\n%s", res.exit, res.stdout, res.stderr)
 	}
 	for name, want := range map[string]string{
@@ -83,7 +88,7 @@ func TestFmtNamedFiles(t *testing.T) {
 	write(t, dir, map[string]string{"a.qi": denseHello, "b.qi": denseHello, "sub/c.qi": denseHello, ".hidden/d.qi": denseHello})
 
 	res := runQoqiIn(t, dir, "", "fmt", "b.qi", "sub", ".hidden")
-	if res.exit != 0 || res.stdout != "b.qi\nsub/c.qi\n.hidden/d.qi\n" || res.stderr != "3 files formatted, 0 left as they were\n" {
+	if res.exit != 0 || slashed(res.stdout) != "b.qi\nsub/c.qi\n.hidden/d.qi\n" || res.stderr != "3 files formatted, 0 left as they were\n" {
 		t.Fatalf("unexpected run: exit %d\nstdout:\n%s\nstderr:\n%s", res.exit, res.stdout, res.stderr)
 	}
 	if read(t, dir, "a.qi") != denseHello || read(t, dir, "sub/c.qi") != tidyHello || read(t, dir, ".hidden/d.qi") != tidyHello {
@@ -157,8 +162,8 @@ func TestFmtInput(t *testing.T) {
 // same expected output as the originals.
 func TestFormattedExamplesRunTheSame(t *testing.T) {
 	dir := t.TempDir()
-	if out, err := exec.Command("cp", "-R", filepath.Join(repoRoot, "examples"), dir).CombinedOutput(); err != nil {
-		t.Fatalf("cannot copy the examples: %v\n%s", err, out)
+	if err := os.CopyFS(filepath.Join(dir, "examples"), os.DirFS(filepath.Join(repoRoot, "examples"))); err != nil {
+		t.Fatalf("cannot copy the examples: %v", err)
 	}
 	examples := filepath.Join(dir, "examples")
 
@@ -300,7 +305,7 @@ shop/price_test.qi
 
 5 tests in 2 files: 3 passed, 2 failed
 `
-	if res.exit != 1 || res.stdout != want || res.stderr != "" {
+	if res.exit != 1 || slashed(res.stdout) != want || res.stderr != "" {
 		t.Fatalf("unexpected run: exit %d\nstdout:\n%s\nstderr:\n%s", res.exit, res.stdout, res.stderr)
 	}
 
@@ -313,11 +318,11 @@ shop/price_test.qi
 
 	// A folder, and some of its tests
 	some := runQoqiIn(t, dir, "", "test", "shop", "--filter=FREE")
-	if some.exit != 1 || some.stdout != "shop/discount_test.qi\n  FAIL  nothing is free\n        expected 1, got 0\n        at shop/discount_test.qi:13\n0 passed, 1 failed\n" {
+	if some.exit != 1 || slashed(some.stdout) != "shop/discount_test.qi\n  FAIL  nothing is free\n        expected 1, got 0\n        at shop/discount_test.qi:13\n0 passed, 1 failed\n" {
 		t.Errorf("unexpected run: exit %d\nstdout:\n%s\nstderr:\n%s", some.exit, some.stdout, some.stderr)
 	}
 	passing := runQoqiIn(t, dir, "", "test", "--filter=basket")
-	if passing.exit != 0 || passing.stdout != "shop/price_test.qi\n  ok    an empty basket costs nothing\n1 passed\n" {
+	if passing.exit != 0 || slashed(passing.stdout) != "shop/price_test.qi\n  ok    an empty basket costs nothing\n1 passed\n" {
 		t.Errorf("unexpected run: exit %d\nstdout:\n%s\nstderr:\n%s", passing.exit, passing.stdout, passing.stderr)
 	}
 	if none := runQoqiIn(t, dir, "", "test", "--filter=zebra"); none.exit != 0 || none.stdout != "no test matches 'zebra'\n" {
@@ -337,7 +342,7 @@ func TestTestCommandWithoutProject(t *testing.T) {
 	want := "shop/price_test.qi\n  ok    a total adds up\n  ok    an empty basket costs nothing\n2 passed\n"
 	for _, args := range [][]string{{"test", "shop/price_test.qi"}, {"test"}, {"test", "shop"}} {
 		res := runQoqiIn(t, dir, "", args...)
-		if res.exit != 0 || res.stdout != want || res.stderr != "" {
+		if res.exit != 0 || slashed(res.stdout) != want || res.stderr != "" {
 			t.Errorf("qoqi %v: unexpected run: exit %d\nstdout:\n%s\nstderr:\n%s", args, res.exit, res.stdout, res.stderr)
 		}
 	}

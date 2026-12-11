@@ -177,7 +177,8 @@ func FuzzBytecode(f *testing.F) {
 // TestSandboxHoldsAProgramIn checks what the runs above rely on: a program
 // in the sandbox ends, and reaches nothing outside itself.
 func TestSandboxHoldsAProgramIn(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "marker.txt")
+	// Written with /, which every system opens, to stand in a text of Qoqi
+	marker := filepath.ToSlash(filepath.Join(t.TempDir(), "marker.txt"))
 	if err := os.WriteFile(marker, []byte("still here"), 0644); err != nil {
 		t.Fatal(err)
 	}

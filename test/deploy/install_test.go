@@ -11,6 +11,15 @@ import (
 	"testing"
 )
 
+// unixOnly skips a test of a script for Unix where there is none: the
+// scripts and the programs that stand in for what they call are run by sh.
+func unixOnly(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the scripts of the installer and of the server are for Unix")
+	}
+}
+
 // release makes what a release holds for this machine, and a curl that
 // gives it, and a gh that says the attestation is good or not.
 func release(t *testing.T) (dir string) {
@@ -70,6 +79,7 @@ func install(t *testing.T, dir string, gh string, env ...string) (string, error)
 // QOQI_VERIFY=1, refused. A release from before attestations is said to
 // have none.
 func TestInstallChecksTheAttestation(t *testing.T) {
+	unixOnly(t)
 	dir := release(t)
 	for _, c := range []struct {
 		name, gh string

@@ -137,7 +137,9 @@ pub fn dirOf(locked: Locked) -> String {
         "${VENDOR}/${locked.name}"
     };
 
-    return path.clean(path.join([base, locked.root, locked.importName]));
+    // Written with / on every system, as installed.json is read on any
+    let folder = path.clean(path.join([base, locked.root, locked.importName]));
+    return folder.replace(path.separator(), "/");
 }
 
 fn change(from: String, to: String) -> String {

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -134,7 +133,7 @@ func TestStepsTheApplicationCarriesOut(t *testing.T) {
 		"BILLING_URL="+server.URL+"/flow-steps?queue=billing",
 		"SHOP_SECRET=s3cret")
 	defer func() {
-		cmd.Process.Signal(syscall.SIGTERM)
+		terminate(cmd)
 		cmd.Wait()
 	}()
 
@@ -179,7 +178,7 @@ func TestAQueueWithoutItsAddress(t *testing.T) {
 	out := &lockedWriter{}
 	cmd := serveIn(t, dir, out, "BILLING_URL=", "WAREHOUSE_URL=", "SHOP_SECRET=")
 	defer func() {
-		cmd.Process.Signal(syscall.SIGTERM)
+		terminate(cmd)
 		cmd.Wait()
 	}()
 	output, code := flowCommand(t, dir, "deploy", "shop.qi")
@@ -254,7 +253,7 @@ func TestAStepAnsweredLaterOverHTTP(t *testing.T) {
 		"BILLING_URL="+server.URL+"/flow-steps?queue=billing",
 		"SHOP_SECRET=s3cret")
 	defer func() {
-		cmd.Process.Signal(syscall.SIGTERM)
+		terminate(cmd)
 		cmd.Wait()
 	}()
 

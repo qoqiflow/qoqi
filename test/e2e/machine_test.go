@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,6 +34,9 @@ func (w *watched) String() string {
 // Ctrl-C does: qoqi says where the program was and ends with the status a
 // shell expects of an interrupted command.
 func TestInterruptedFromTheKeyboard(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a program cannot send another a Ctrl-C as a signal on Windows")
+	}
 	dir := project(t, map[string]string{
 		"spin.qi": `
 			fn collatz(start: Int) -> Int {

@@ -35,6 +35,7 @@ func run(t *testing.T, dir string, fails bool, started bool) (string, error) {
 // The password said to be given is the one the daemon took: a run where
 // it did not take it fails, keeps none, and the next run gives one.
 func TestTheDemoKeepsAPasswordOnlyOnceGiven(t *testing.T) {
+	unixOnly(t)
 	dir := t.TempDir()
 	kept := filepath.Join(dir, "kept")
 
