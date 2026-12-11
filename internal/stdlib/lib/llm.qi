@@ -33,6 +33,21 @@
 // retryable() says whether later may work: in a flow, flow.retry after
 // error.retryAfter waits without holding anything.
 //
+// An answer can be given as it comes, a piece of text at a time, and
+// still be whole in the end, the tools run as with send:
+//
+//     chat.stream("Tell the customer where the order is", fn(event: llm.Event) {
+//         match event {
+//             case llm.Event.Text(piece): { print(piece); }
+//             default: {}
+//         }
+//     })?;
+//
+// A message may show the model images and documents, read from the disk:
+//
+//     let scan = llm.document("invoice.pdf")?;
+//     let total = model.extract<Total>("The total of this invoice", 3, [scan])?;
+//
 // The models of Anthropic and those that answer as OpenAI does
 // (llm.openai, with the address of the service for the others) are
 // providers; llm.fake answers without the network, for tests.
@@ -49,6 +64,7 @@ import std.result;
 import std.result.{Result};
 import std.time;
 import std.io;
+import std.path;
 import std.ops.{Show};
 
 // What a field or a struct is for, said to the model in the shape it is
@@ -81,19 +97,97 @@ pub struct ToolResult {
     isError: Bool = false;
 }
 
-// A message of a conversation: a text, the tools the model asks for, or
-// what the tools gave.
+// What a message shows the model besides its text.
+pub enum Media { Image, Document }
+
+// An image or a document (a PDF) shown to the model: its content in
+// base64, or the address the provider fetches it from.
+pub struct Attachment {
+    media: Media;
+    type: String = "";  // "image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"
+    data: String = "";  // the content in base64
+    url: String = "";   // or its address
+    name: String = "";  // the name of the file, which some providers want for a document
+}
+
+// An image of the disk: PNG, JPEG, GIF or WebP, by its extension.
+pub fn image(file: String) -> Result<Attachment, Error> {
+    let type = match path.extension(file).lower() {
+        case ".png": "image/png";
+        case ".jpg" | ".jpeg": "image/jpeg";
+        case ".gif": "image/gif";
+        case ".webp": "image/webp";
+        default: "";
+    };
+
+    if type == "" {
+        return Err(Error {
+            kind: ErrorKind.BadRequest,
+            message: "${file} is not an image a model reads: PNG, JPEG, GIF or WebP",
+        });
+    }
+
+    return attached(Media.Image, type, file);
+}
+
+// A PDF of the disk.
+pub fn document(file: String) -> Result<Attachment, Error> {
+    if path.extension(file).lower() != ".pdf" {
+        return Err(Error {
+            kind: ErrorKind.BadRequest,
+            message: "${file} is not a PDF",
+        });
+    }
+
+    return attached(Media.Document, "application/pdf", file);
+}
+
+// An image the provider fetches from its address.
+pub fn imageAt(url: String) -> Attachment {
+    return Attachment { media: Media.Image, url: url };
+}
+
+// A PDF the provider fetches from its address.
+pub fn documentAt(url: String) -> Attachment {
+    return Attachment { media: Media.Document, type: "application/pdf", url: url };
+}
+
+// A file read into base64 as it is on the disk.
+fn attached(media: Media, type: String, file: String) -> Result<Attachment, Error> {
+    match io.readBase64(file) {
+        case Ok(data): {
+            return Ok(Attachment { media: media, type: type, data: data, name: path.base(file) });
+        }
+
+        case Err(problem): {
+            return Err(Error { kind: ErrorKind.Other, message: problem.describe() });
+        }
+    }
+}
+
+// The content of an attachment as an address: its own, or a data: one.
+fn addressOf(attachment: Attachment) -> String {
+    if attachment.url != "" {
+        return attachment.url;
+    }
+
+    return "data:${attachment.type};base64,${attachment.data}";
+}
+
+// A message of a conversation: a text with what it shows, the tools the
+// model asks for, or what the tools gave.
 pub struct Message {
     role: Role;
     text: String = "";
+    attachments: [Attachment] = [];
     calls: [ToolCall] = [];
     results: [ToolResult] = [];
     priv raw: Json? = null;  // the message as its provider wrote it, given back to it as it was
     priv from: String = "";  // which provider
 }
 
-pub fn user(text: String) -> Message {
-    return Message { role: Role.User, text: text };
+pub fn user(text: String, attachments: [Attachment] = []) -> Message {
+    return Message { role: Role.User, text: text, attachments: attachments };
 }
 
 pub fn assistant(text: String) -> Message {
@@ -167,6 +261,14 @@ pub fn answer(text: String) -> Reply {
 // A reply that asks for tools, as a fake model gives one.
 pub fn asking(calls: [ToolCall]) -> Reply {
     return Reply { text: "", calls: calls, stop: Stop.ToolUse };
+}
+
+// What a stream gives as it comes.
+pub enum Event {
+    Text(String),        // a piece of the text of the answer
+    Thinking(String),    // a piece of the model's thinking, when the provider shows it
+    Calling(ToolCall),   // a tool the model asks for, whole, before it runs
+    Called(ToolResult),  // what a tool gave, in a chat that runs them
 }
 
 // The description of a tool sent to a model.
@@ -246,6 +348,22 @@ impl Show for Error {
 pub trait Provider {
     fn name() -> String;
     fn complete(request: Request) -> Result<Reply, Error>;
+
+    // The same, the answer given to `each` as it comes, then whole. A
+    // provider that does not stream gives it all at once.
+    fn stream(request: Request, each: fn(Event) -> Void) -> Result<Reply, Error> {
+        let reply = self.complete(request)?;
+
+        if reply.text != "" {
+            each(Event.Text(reply.text));
+        }
+
+        for call in reply.calls {
+            each(Event.Calling(call));
+        }
+
+        return Ok(reply);
+    }
 }
 
 // A model of a provider, and how it is asked.
@@ -320,14 +438,29 @@ impl Model {
         return self;
     }
 
-    // The text the model answers to a prompt.
-    pub fn ask(prompt: String) -> Result<String, Error> {
-        return self.chat().send(prompt);
+    // The text the model answers to a prompt, with the images and
+    // documents it shows.
+    pub fn ask(prompt: String, attachments: [Attachment] = []) -> Result<String, Error> {
+        return self.chat().send(prompt, attachments);
     }
 
     // Data of a type the model answers a prompt with.
-    pub fn extract<T>(prompt: String, attempts: Int = 3) -> Result<T, Error> {
-        return self.chat().sendFor<T>(prompt, attempts);
+    pub fn extract<T>(
+        prompt: String,
+        attempts: Int = 3,
+        attachments: [Attachment] = [],
+    ) -> Result<T, Error> {
+        return self.chat().sendFor<T>(prompt, attempts, attachments);
+    }
+
+    // The text the model answers to a prompt, given to `each` as it comes,
+    // then whole.
+    pub fn stream(
+        prompt: String,
+        each: fn(Event) -> Void,
+        attachments: [Attachment] = [],
+    ) -> Result<String, Error> {
+        return self.chat().stream(prompt, each, attachments);
     }
 
     // A conversation with the model.
@@ -339,14 +472,36 @@ impl Model {
     // service says it may be: after what it says to wait, or a little
     // longer each time.
     pub fn complete(request: Request) -> Result<Reply, Error> {
+        return self.call(request, fn(event: Event) {}, false);
+    }
+
+    // One request, its answer given to `each` as it comes, then whole. It
+    // is made again as complete says while nothing of it has come; one
+    // that fails after that is an Error, to keep each from being given
+    // the same pieces twice.
+    pub fn completeStreaming(request: Request, each: fn(Event) -> Void) -> Result<Reply, Error> {
+        return self.call(request, each, true);
+    }
+
+    fn call(request: Request, each: fn(Event) -> Void, streaming: Bool) -> Result<Reply, Error> {
         if request.model == "" {
             request.model = self.name;
         }
 
         let tries = 0;
+        let given = false;
+
+        let told = fn(event: Event) {
+            given = true;
+            each(event);
+        };
 
         while true {
-            let made = self.provider.complete(request);
+            let made = if streaming {
+                self.provider.stream(request, told)
+            } else {
+                self.provider.complete(request)
+            };
 
             if made is Ok {
                 return made;
@@ -354,7 +509,7 @@ impl Model {
 
             let error = made.reason()!;
 
-            if !error.retryable() || tries >= self.retries {
+            if given || !error.retryable() || tries >= self.retries {
                 return Err(error);
             }
 
@@ -395,18 +550,35 @@ impl Chat {
         return self;
     }
 
-    // Says something, runs the tools the model asks for, and gives what
-    // the model answers in the end.
-    pub fn send(text: String) -> Result<String, Error> {
-        self.messages.push(user(text));
-        let reply = self.run(null)?;
+    // Says something, with the images and documents it shows, runs the
+    // tools the model asks for, and gives what the model answers in the
+    // end.
+    pub fn send(text: String, attachments: [Attachment] = []) -> Result<String, Error> {
+        self.messages.push(user(text, attachments));
+        let reply = self.run(null, fn(event: Event) {}, false)?;
+        return Ok(reply.text);
+    }
+
+    // The same, what comes given to `each` as it comes: the pieces of
+    // each answer, the tools asked for, what they gave.
+    pub fn stream(
+        text: String,
+        each: fn(Event) -> Void,
+        attachments: [Attachment] = [],
+    ) -> Result<String, Error> {
+        self.messages.push(user(text, attachments));
+        let reply = self.run(null, each, true)?;
         return Ok(reply.text);
     }
 
     // Says something, and gives the answer as data of a type: an answer
     // that does not fit is sent back with what is wrong, `attempts`
     // times in all.
-    pub fn sendFor<T>(text: String, attempts: Int = 3) -> Result<T, Error> {
+    pub fn sendFor<T>(
+        text: String,
+        attempts: Int = 3,
+        attachments: [Attachment] = [],
+    ) -> Result<T, Error> {
         let type = reflect.typeOf<T>();
         let wrapped = type.kind() != Kind.Struct || isLibraryCollection(type);
         let shape = schemaOfType(type);
@@ -416,12 +588,12 @@ impl Chat {
             shape = objectOf([("value", shape)]);
         }
 
-        self.messages.push(user(text));
+        self.messages.push(user(text, attachments));
         let left = attempts;
         let problem = "";
 
         while left > 0 {
-            let reply = self.run(shape)?;
+            let reply = self.run(shape, fn(event: Event) {}, false)?;
             let document = json.parse(reply.text);
 
             if document is Ok(found) {
@@ -482,11 +654,11 @@ impl Chat {
     }
 
     // Calls until the model stops asking for tools.
-    fn run(shape: Json?) -> Result<Reply, Error> {
+    fn run(shape: Json?, each: fn(Event) -> Void, streaming: Bool) -> Result<Reply, Error> {
         let turn = 0;
 
         while turn < self.maxTurns {
-            let reply = self.model.complete(self.request(shape))?;
+            let reply = self.model.call(self.request(shape), each, streaming)?;
             self.usage = self.usage.plus(reply.usage);
             self.messages.push(reply.message());
 
@@ -512,7 +684,17 @@ impl Chat {
                 return Ok(reply);
             }
 
-            let results = reply.calls.map(call -> self.carryOut(call));
+            let results: [ToolResult] = [];
+
+            for call in reply.calls {
+                let given = self.carryOut(call);
+                results.push(given);
+
+                if streaming {
+                    each(Event.Called(given));
+                }
+            }
+
             self.messages.push(Message { role: Role.User, results: results });
             turn++;
         }
@@ -804,12 +986,9 @@ struct Anthropic {
     timeout: Int = 600000;
 }
 
-impl Provider for Anthropic {
-    fn name() -> String {
-        return "anthropic";
-    }
-
-    fn complete(request: Request) -> Result<Reply, Error> {
+impl Anthropic {
+    // The call that asks the Messages API, or why there is none.
+    fn call(request: Request, streaming: Bool) -> Result<http.Call, Error> {
         let key = self.key;
 
         if key == "" {
@@ -877,6 +1056,10 @@ impl Provider for Anthropic {
             body.set("output_config", config.done());
         }
 
+        if streaming {
+            body.bool("stream", true);
+        }
+
         let call = http.to(Method.Post, self.address + "/v1/messages")
             .header("x-api-key", key)
             .header("anthropic-version", self.version)
@@ -887,59 +1070,251 @@ impl Provider for Anthropic {
             call.header("anthropic-beta", "server-side-fallback-2026-07-01");
         }
 
-        let answer = sent(call.json(body.done()))?;
+        return Ok(call.json(body.done()));
+    }
+}
+
+impl Provider for Anthropic {
+    fn name() -> String {
+        return "anthropic";
+    }
+
+    fn complete(request: Request) -> Result<Reply, Error> {
+        let answer = sent(self.call(request, false)?)?;
         let document = documentOf(answer)?;
 
         if !answer.ok() {
-            let error = document.get("error");
-            return Err(errorOf(answer, error?.get("message")?.text() ?? answer.body));
+            return Err(anthropicFailure(answer, document));
         }
 
-        let texts: [String] = [];
-        let calls: [ToolCall] = [];
+        return Ok(anthropicReply(document, request.model));
+    }
 
-        for block in document.get("content")?.items() ?? [] {
-            let type = block.get("type")?.text() ?? "";
+    // The answer as its events come (stream: true), put together into the
+    // document the API gives without them.
+    fn stream(request: Request, each: fn(Event) -> Void) -> Result<Reply, Error> {
+        let answer = opened(self.call(request, true)?)?;
+        defer answer.close();
 
-            if type == "text" {
-                texts.push(block.get("text")?.text() ?? "");
-            } else if type == "tool_use" {
-                calls.push(ToolCall {
-                    id: block.get("id")?.text() ?? "",
-                    name: block.get("name")?.text() ?? "",
-                    input: block.get("input") ?? json.object().done(),
-                });
+        if !answer.ok() {
+            let whole = wholeOf(answer)?;
+            return Err(anthropicFailure(whole, documentOf(whole)?));
+        }
+
+        let message = dict.empty<Json>();
+        let usage = dict.empty<Json>();
+        let blocks: [Block] = [];
+        let stopped = false;
+
+        while !stopped {
+            let event = nextOf(answer)?;
+
+            if event == null {
+                return Err(cut());
+            }
+
+            let data = eventData(event)?;
+            let type = data.get("type")?.text() ?? event.name;
+
+            match type {
+                case "message_start": {
+                    message = data.get("message")?.fields()?.copy() ?? message;
+                    usage = message.get("usage")?.fields()?.copy() ?? usage;
+                }
+
+                case "content_block_start": {
+                    blocks.push(Block {
+                        index: data.get("index")?.int() ?? blocks.len(),
+                        start: data.get("content_block")?.fields()?.copy() ?? dict.empty<Json>(),
+                    });
+                }
+
+                case "content_block_delta": {
+                    let index = data.get("index")?.int() ?? -1;
+                    let block = blocks.find(one -> one.index == index);
+                    let delta = data.get("delta") ?? json.object().done();
+
+                    if block == null {
+                        return Err(Error {
+                            kind: ErrorKind.Other,
+                            message: "a delta came for block ${index}, which never started",
+                        });
+                    }
+
+                    match delta.get("type")?.text() ?? "" {
+                        case "text_delta": {
+                            let piece = delta.get("text")?.text() ?? "";
+                            block.text.push(piece);
+                            each(Event.Text(piece));
+                        }
+
+                        case "thinking_delta": {
+                            let piece = delta.get("thinking")?.text() ?? "";
+                            block.thinking.push(piece);
+                            each(Event.Thinking(piece));
+                        }
+
+                        case "signature_delta": {
+                            block.signature = delta.get("signature")?.text() ?? "";
+                        }
+
+                        case "input_json_delta": {
+                            block.input.push(delta.get("partial_json")?.text() ?? "");
+                        }
+
+                        case "citations_delta": {
+                            block.citations.push(delta.get("citation") ?? Json.Null);
+                        }
+
+                        default: {}
+                    }
+                }
+
+                case "content_block_stop": {
+                    let index = data.get("index")?.int() ?? -1;
+                    let block = blocks.find(one -> one.index == index);
+
+                    if block != null {
+                        block.finish();
+
+                        if block.call != null {
+                            each(Event.Calling(block.call));
+                        }
+                    }
+                }
+
+                case "message_delta": {
+                    for (name, value) in data.get("delta")?.fields()?.entries() ?? [] {
+                        message.set(name, value);
+                    }
+
+                    // The counts so far, those not given left as they were
+                    for (name, value) in data.get("usage")?.fields()?.entries() ?? [] {
+                        if !value.isNull() {
+                            usage.set(name, value);
+                        }
+                    }
+                }
+
+                case "message_stop": {
+                    stopped = true;
+                }
+
+                case "error": {
+                    return Err(streamedError(data.get("error")));
+                }
+
+                default: {}
             }
         }
 
-        let reason = document.get("stop_reason")?.text() ?? "";
-
-        let stop = match reason {
-            case "end_turn": Stop.End;
-            case "stop_sequence": Stop.End;
-            case "max_tokens": Stop.MaxTokens;
-            case "tool_use": Stop.ToolUse;
-            case "refusal": Stop.Refusal;
-            default: Stop.Other(reason);
-        };
-
-        let usage = document.get("usage");
-
-        return Ok(Reply {
-            text: texts.join(""),
-            calls: calls,
-            stop: stop,
-            usage: Usage {
-                input: usage?.find("input_tokens")?.int() ?? 0,
-                output: usage?.find("output_tokens")?.int() ?? 0,
-                cacheRead: usage?.find("cache_read_input_tokens")?.int() ?? 0,
-                cacheWrite: usage?.find("cache_creation_input_tokens")?.int() ?? 0,
-            },
-            model: document.get("model")?.text() ?? request.model,
-            raw: document,
-            from: "anthropic",
-        });
+        message.set("content", Json.Array(blocks.map(block -> block.done())));
+        message.set("usage", Json.Object(usage));
+        return Ok(anthropicReply(Json.Object(message), request.model));
     }
+}
+
+// A block of an answer as its events build it.
+struct Block {
+    index: Int;
+    start: Dict<Json>;       // as content_block_start gave it
+    text: [String] = [];
+    thinking: [String] = [];
+    input: [String] = [];    // the pieces of a tool's input, a JSON text
+    citations: [Json] = [];
+    signature: String = "";
+    call: ToolCall? = null;  // the tool asked for, once the block is whole
+}
+
+impl Block {
+    // The block whole, its pieces put in.
+    fn finish() {
+        let type = self.start.get("type")?.text() ?? "";
+
+        if type == "text" {
+            self.start.set("text", json.text(self.text.join("")));
+
+            if self.citations.len() > 0 {
+                self.start.set("citations", Json.Array(self.citations));
+            }
+        } else if type == "thinking" {
+            self.start.set("thinking", json.text(self.thinking.join("")));
+
+            if self.signature != "" {
+                self.start.set("signature", json.text(self.signature));
+            }
+        } else if type == "tool_use" || type == "server_tool_use" {
+            let given = self.input.join("");
+
+            if given != "" {
+                self.start.set("input", json.parse(given).value() ?? json.object().done());
+            }
+
+            if type == "tool_use" {
+                self.call = ToolCall {
+                    id: self.start.get("id")?.text() ?? "",
+                    name: self.start.get("name")?.text() ?? "",
+                    input: self.start.get("input") ?? json.object().done(),
+                };
+            }
+        }
+    }
+
+    fn done() -> Json {
+        return Json.Object(self.start);
+    }
+}
+
+// The reply a document of the Messages API says.
+fn anthropicReply(document: Json, model: String) -> Reply {
+    let texts: [String] = [];
+    let calls: [ToolCall] = [];
+
+    for block in document.get("content")?.items() ?? [] {
+        let type = block.get("type")?.text() ?? "";
+
+        if type == "text" {
+            texts.push(block.get("text")?.text() ?? "");
+        } else if type == "tool_use" {
+            calls.push(ToolCall {
+                id: block.get("id")?.text() ?? "",
+                name: block.get("name")?.text() ?? "",
+                input: block.get("input") ?? json.object().done(),
+            });
+        }
+    }
+
+    let reason = document.get("stop_reason")?.text() ?? "";
+
+    let stop = match reason {
+        case "end_turn": Stop.End;
+        case "stop_sequence": Stop.End;
+        case "max_tokens": Stop.MaxTokens;
+        case "tool_use": Stop.ToolUse;
+        case "refusal": Stop.Refusal;
+        default: Stop.Other(reason);
+    };
+
+    let usage = document.get("usage");
+
+    return Reply {
+        text: texts.join(""),
+        calls: calls,
+        stop: stop,
+        usage: Usage {
+            input: usage?.find("input_tokens")?.int() ?? 0,
+            output: usage?.find("output_tokens")?.int() ?? 0,
+            cacheRead: usage?.find("cache_read_input_tokens")?.int() ?? 0,
+            cacheWrite: usage?.find("cache_creation_input_tokens")?.int() ?? 0,
+        },
+        model: document.get("model")?.text() ?? model,
+        raw: document,
+        from: "anthropic",
+    };
+}
+
+fn anthropicFailure(answer: Response, document: Json) -> Error {
+    return errorOf(answer, document.find("error.message")?.text() ?? answer.body);
 }
 
 // A message as the Messages API takes it. One that came from it goes
@@ -969,6 +1344,21 @@ fn anthropicMessage(message: Message) -> Json {
         );
     }
 
+    for attachment in message.attachments {
+        let source = json.object();
+
+        if attachment.url != "" {
+            source.text("type", "url").text("url", attachment.url);
+        } else {
+            source.text("type", "base64")
+                .text("media_type", attachment.type)
+                .text("data", attachment.data);
+        }
+
+        let type = if attachment.media == Media.Image { "image" } else { "document" };
+        blocks.push(json.object().text("type", type).set("source", source.done()).done());
+    }
+
     if message.text != "" {
         blocks.push(json.object().text("type", "text").text("text", message.text).done());
     }
@@ -987,6 +1377,25 @@ fn anthropicMessage(message: Message) -> Json {
     return json.object().text("role", role).set("content", Json.Array(blocks)).done();
 }
 
+// What an error event in the middle of a stream says, by its type.
+fn streamedError(error: Json?) -> Error {
+    let kind = match error?.get("type")?.text() ?? "" {
+        case "overloaded_error": ErrorKind.Overloaded;
+        case "rate_limit_error": ErrorKind.RateLimited;
+        case "api_error" | "server_error": ErrorKind.Server;
+        case "timeout_error": ErrorKind.Network;
+        case "invalid_request_error" | "not_found_error": ErrorKind.BadRequest;
+        case "authentication_error" | "permission_error": ErrorKind.Auth;
+        case "request_too_large": ErrorKind.TooLarge;
+        default: ErrorKind.Other;
+    };
+
+    return Error {
+        kind: kind,
+        message: error?.get("message")?.text() ?? "the stream stopped on an error",
+    };
+}
+
 // --- OpenAI and the services that answer as it does ---
 
 struct OpenAI {
@@ -995,12 +1404,9 @@ struct OpenAI {
     timeout: Int = 600000;
 }
 
-impl Provider for OpenAI {
-    fn name() -> String {
-        return "openai";
-    }
-
-    fn complete(request: Request) -> Result<Reply, Error> {
+impl OpenAI {
+    // The call that asks the chat completions, or why there is none.
+    fn call(request: Request, streaming: Bool) -> Result<http.Call, Error> {
         let key = self.key;
 
         if key == "" && self.address == "https://api.openai.com/v1" {
@@ -1034,7 +1440,9 @@ impl Provider for OpenAI {
             }
 
             if message.role == Role.User {
-                if message.text != "" || message.results.isEmpty() {
+                if message.attachments.len() > 0 {
+                    messages.push(openaiParts(message)?);
+                } else if message.text != "" || message.results.isEmpty() {
                     messages.push(
                         json.object().text("role", "user").text("content", message.text).done(),
                     );
@@ -1118,62 +1526,293 @@ impl Provider for OpenAI {
             body.text("reasoning_effort", request.effort);
         }
 
+        // The usage comes in a last chunk of its own when asked for
+        if streaming {
+            body.bool("stream", true).set(
+                "stream_options",
+                json.object().bool("include_usage", true).done(),
+            );
+        }
+
         let call = http.to(Method.Post, self.address + "/chat/completions").timeout(self.timeout);
 
         if key != "" {
             call.header("Authorization", "Bearer " + key);
         }
 
-        let answer = sent(call.json(body.done()))?;
+        return Ok(call.json(body.done()));
+    }
+}
+
+impl Provider for OpenAI {
+    fn name() -> String {
+        return "openai";
+    }
+
+    fn complete(request: Request) -> Result<Reply, Error> {
+        let answer = sent(self.call(request, false)?)?;
         let document = documentOf(answer)?;
 
         if !answer.ok() {
-            return Err(errorOf(answer, document.find("error.message")?.text() ?? answer.body));
+            return Err(openaiFailure(answer, document));
         }
 
-        let choice = document.get("choices")?.at(0);
-        let said = choice?.get("message");
-        let calls: [ToolCall] = [];
+        return Ok(openaiReply(document, request.model));
+    }
 
-        for asked in said?.get("tool_calls")?.items() ?? [] {
-            let arguments = asked.find("function.arguments")?.text() ?? "{}";
+    // The answer as its chunks come, put together into the document the
+    // API gives without them: the pieces of the text, and those of each
+    // tool's arguments, by the index of the tool.
+    fn stream(request: Request, each: fn(Event) -> Void) -> Result<Reply, Error> {
+        let answer = opened(self.call(request, true)?)?;
+        defer answer.close();
 
-            calls.push(ToolCall {
-                id: asked.get("id")?.text() ?? "",
-                name: asked.find("function.name")?.text() ?? "",
-                input: json.parse(arguments).value() ?? json.object().done(),
+        if !answer.ok() {
+            let whole = wholeOf(answer)?;
+            return Err(openaiFailure(whole, documentOf(whole)?));
+        }
+
+        let texts: [String] = [];
+        let refusals: [String] = [];
+        let asked: [Asked] = [];
+        let finish = "";
+        let model = request.model;
+        let id = "";
+        let usage = Json.Null;
+
+        while true {
+            let event = nextOf(answer)?;
+
+            if event == null {
+                // A service that ends without [DONE] has finished all the same
+                if finish == "" {
+                    return Err(cut());
+                }
+
+                break;
+            }
+
+            if event.data == "[DONE]" {
+                break;
+            }
+
+            let chunk = eventData(event)?;
+            let error = chunk.get("error");
+
+            if error != null {
+                return Err(streamedError(error));
+            }
+
+            id = chunk.get("id")?.text() ?? id;
+            model = chunk.get("model")?.text() ?? model;
+            let counted = chunk.get("usage");
+
+            if counted != null && !counted.isNull() {
+                usage = counted;
+            }
+
+            let choice = chunk.get("choices")?.at(0);
+
+            if choice == null {
+                continue;
+            }
+
+            let delta = choice.get("delta");
+            let piece = delta?.get("content")?.text() ?? "";
+
+            if piece != "" {
+                texts.push(piece);
+                each(Event.Text(piece));
+            }
+
+            let thought = delta?.get("reasoning_content")?.text() ?? "";
+
+            if thought != "" {
+                each(Event.Thinking(thought));
+            }
+
+            let refused = delta?.get("refusal")?.text();
+
+            if refused != null {
+                refusals.push(refused);
+            }
+
+            for part in delta?.get("tool_calls")?.items() ?? [] {
+                let index = part.get("index")?.int() ?? 0;
+                let known = asked.find(one -> one.index == index);
+
+                if known == null {
+                    known = Asked { index: index };
+                    asked.push(known);
+                }
+
+                known.id = part.get("id")?.text() ?? known.id;
+                known.name = known.name + (part.find("function.name")?.text() ?? "");
+                known.arguments.push(part.find("function.arguments")?.text() ?? "");
+            }
+
+            finish = choice.get("finish_reason")?.text() ?? finish;
+        }
+
+        let said = json.object().text("role", "assistant");
+
+        if texts.isEmpty() {
+            said.none("content");
+        } else {
+            said.text("content", texts.join(""));
+        }
+
+        if refusals.len() > 0 {
+            said.text("refusal", refusals.join(""));
+        }
+
+        if asked.len() > 0 {
+            said.set(
+                "tool_calls",
+                Json.Array(
+                    asked.map(
+                        one -> json.object()
+                            .text("id", one.id)
+                            .text("type", "function")
+                            .set(
+                                "function",
+                                json.object()
+                                    .text("name", one.name)
+                                    .text("arguments", one.arguments.join(""))
+                                    .done(),
+                            )
+                            .done(),
+                    ),
+                ),
+            );
+        }
+
+        let choice = json.object()
+            .int("index", 0)
+            .set("message", said.done())
+            .text("finish_reason", finish)
+            .done();
+
+        let document = json.object()
+            .text("id", id)
+            .text("model", model)
+            .set("choices", Json.Array([choice]))
+            .set("usage", usage)
+            .done();
+
+        let reply = openaiReply(document, request.model);
+
+        for call in reply.calls {
+            each(Event.Calling(call));
+        }
+
+        return Ok(reply);
+    }
+}
+
+// A tool asked for in a stream, as its pieces build it.
+struct Asked {
+    index: Int;
+    id: String = "";
+    name: String = "";
+    arguments: [String] = [];
+}
+
+// A message of the user that shows images or documents: its content in
+// parts, the text then each of them.
+fn openaiParts(message: Message) -> Result<Json, Error> {
+    let parts: [Json] = [];
+
+    if message.text != "" {
+        parts.push(json.object().text("type", "text").text("text", message.text).done());
+    }
+
+    for attachment in message.attachments {
+        if attachment.media == Media.Image {
+            parts.push(
+                json.object()
+                    .text("type", "image_url")
+                    .set("image_url", json.object().text("url", addressOf(attachment)).done())
+                    .done(),
+            );
+
+            continue;
+        }
+
+        if attachment.url != "" {
+            return Err(Error {
+                kind: ErrorKind.BadRequest,
+                message: "the chat completions take a document whole, not at its address: give the file, with llm.document",
             });
         }
 
-        let reason = choice?.get("finish_reason")?.text() ?? "";
+        let name = if attachment.name == "" { "document.pdf" } else { attachment.name };
 
-        let stop = match reason {
-            case "stop": Stop.End;
-            case "length": Stop.MaxTokens;
-            case "tool_calls": Stop.ToolUse;
-            case "content_filter": Stop.Refusal;
-            default: Stop.Other(reason);
-        };
+        parts.push(
+            json.object()
+                .text("type", "file")
+                .set(
+                    "file",
+                    json.object()
+                        .text("filename", name)
+                        .text("file_data", addressOf(attachment))
+                        .done(),
+                )
+                .done(),
+        );
+    }
 
-        if said?.get("refusal")?.text() != null {
-            stop = Stop.Refusal;
-        }
+    return Ok(json.object().text("role", "user").set("content", Json.Array(parts)).done());
+}
 
-        let usage = document.get("usage");
+// The reply a document of the chat completions says.
+fn openaiReply(document: Json, model: String) -> Reply {
+    let choice = document.get("choices")?.at(0);
+    let said = choice?.get("message");
+    let calls: [ToolCall] = [];
 
-        return Ok(Reply {
-            text: said?.get("content")?.text() ?? "",
-            calls: calls,
-            stop: stop,
-            usage: Usage {
-                input: usage?.find("prompt_tokens")?.int() ?? 0,
-                output: usage?.find("completion_tokens")?.int() ?? 0,
-                cacheRead: usage?.find("prompt_tokens_details.cached_tokens")?.int() ?? 0,
-            },
-            model: document.get("model")?.text() ?? request.model,
-            raw: document,
+    for asked in said?.get("tool_calls")?.items() ?? [] {
+        let arguments = asked.find("function.arguments")?.text() ?? "{}";
+
+        calls.push(ToolCall {
+            id: asked.get("id")?.text() ?? "",
+            name: asked.find("function.name")?.text() ?? "",
+            input: json.parse(arguments).value() ?? json.object().done(),
         });
     }
+
+    let reason = choice?.get("finish_reason")?.text() ?? "";
+
+    let stop = match reason {
+        case "stop": Stop.End;
+        case "length": Stop.MaxTokens;
+        case "tool_calls": Stop.ToolUse;
+        case "content_filter": Stop.Refusal;
+        default: Stop.Other(reason);
+    };
+
+    if said?.get("refusal")?.text() != null {
+        stop = Stop.Refusal;
+    }
+
+    let usage = document.get("usage");
+
+    return Reply {
+        text: said?.get("content")?.text() ?? "",
+        calls: calls,
+        stop: stop,
+        usage: Usage {
+            input: usage?.find("prompt_tokens")?.int() ?? 0,
+            output: usage?.find("completion_tokens")?.int() ?? 0,
+            cacheRead: usage?.find("prompt_tokens_details.cached_tokens")?.int() ?? 0,
+        },
+        model: document.get("model")?.text() ?? model,
+        raw: document,
+    };
+}
+
+fn openaiFailure(answer: Response, document: Json) -> Error {
+    return errorOf(answer, document.find("error.message")?.text() ?? answer.body);
 }
 
 // --- Fake ---
@@ -1204,6 +1843,66 @@ fn sent(call: http.Call) -> Result<Response, Error> {
             return Err(Error { kind: ErrorKind.Network, message: problem.describe() });
         }
     }
+}
+
+// The answer of a call read as it comes.
+fn opened(call: http.Call) -> Result<http.Stream, Error> {
+    match call.stream() {
+        case Ok(answer): {
+            return Ok(answer);
+        }
+
+        case Err(problem): {
+            return Err(Error { kind: ErrorKind.Network, message: problem.describe() });
+        }
+    }
+}
+
+// The next event of an answer read as it comes; null at its end.
+fn nextOf(answer: http.Stream) -> Result<http.Event?, Error> {
+    match answer.nextEvent() {
+        case Ok(event): {
+            return Ok(event);
+        }
+
+        case Err(problem): {
+            return Err(Error { kind: ErrorKind.Network, message: problem.describe() });
+        }
+    }
+}
+
+// What is left of an answer read as it comes, read whole.
+fn wholeOf(answer: http.Stream) -> Result<Response, Error> {
+    match answer.response() {
+        case Ok(whole): {
+            return Ok(whole);
+        }
+
+        case Err(problem): {
+            return Err(Error { kind: ErrorKind.Network, message: problem.describe() });
+        }
+    }
+}
+
+// The data of an event, a JSON document.
+fn eventData(event: http.Event) -> Result<Json, Error> {
+    match json.parse(event.data) {
+        case Ok(document): {
+            return Ok(document);
+        }
+
+        case Err(_): {
+            return Err(Error {
+                kind: ErrorKind.Other,
+                message: "an event of the answer is not JSON: ${event.data}",
+            });
+        }
+    }
+}
+
+// A stream that ended before its answer was whole.
+fn cut() -> Error {
+    return Error { kind: ErrorKind.Network, message: "the answer ended before it was whole" };
 }
 
 // The body of an answer read as JSON.

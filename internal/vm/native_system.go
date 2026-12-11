@@ -2,6 +2,7 @@ package vm
 
 import (
 	cryptorand "crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -187,6 +188,20 @@ func init() {
 				return NewNull(), nil
 			}
 			return vm.newString(string(data))
+		}},
+		// The bytes of a file in base64, or null if it cannot be read; the
+		// reason is then kept for std.io.problem
+		native{"readEncoded", 1, func(vm *VM, args []Value) (Value, error) {
+			path, err := argString(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				vm.problemKind, vm.problem = kindOfFileError(err), reasonOf(err)
+				return NewNull(), nil
+			}
+			return vm.newString(base64.StdEncoding.EncodeToString(data))
 		}},
 		write("writeText", os.O_WRONLY|os.O_CREATE|os.O_TRUNC),
 		write("appendText", os.O_WRONLY|os.O_CREATE|os.O_APPEND),

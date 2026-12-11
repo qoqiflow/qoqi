@@ -472,6 +472,78 @@ func TestNativeHttpClient(t *testing.T) {
 	problem("refused", "GET", address, 2000)
 }
 
+// An answer is read as it comes, a line at a time: a line ends at \n,
+// \r\n or \r, the end of the body closes the stream, what is left can be
+// read whole, and a line that does not come in time is a timeout.
+func TestNativeHttpStream(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/slow":
+			io.WriteString(w, "first\n")
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		case "/failed":
+			w.WriteHeader(500)
+			io.WriteString(w, "line one\nthe rest")
+		default:
+			body, _ := io.ReadAll(r.Body)
+			w.Header().Set("X-Kind", "lines")
+			io.WriteString(w, "a\r\nb\rc\n\r\nlast "+string(body))
+		}
+	}))
+	defer server.Close()
+
+	s := newSession(t)
+	opened := s.call("std.http.openStream", "POST", server.URL+"/lines", []string{"X-Token", "secret"}, "x", "", []string{}, 5000)
+	if !strings.HasPrefix(opened, `["1", "200", `) || !strings.Contains(opened, `"x-kind", "lines"`) {
+		t.Errorf("expected the number, the status and the headers, got %s", opened)
+	}
+	for _, want := range []string{`["a"]`, `["b"]`, `["c"]`, `[""]`, `["last x"]`, `[]`} {
+		s.expect(want, "std.http.streamLine", 1)
+	}
+	// Read to its end, the stream is closed
+	if _, err := callNative(t, s.machine, "std.http.streamLine", 1); err == nil || !strings.Contains(err.Error(), "there is no stream 1") {
+		t.Errorf("expected a stream read to its end to be closed, got %v", err)
+	}
+
+	// What is left, read whole
+	if opened := s.call("std.http.openStream", "GET", server.URL+"/failed", []string{}, "", "", []string{}, 5000); !strings.HasPrefix(opened, `["2", "500", `) {
+		t.Errorf("expected a stream with status 500, got %s", opened)
+	}
+	s.expect(`["line one"]`, "std.http.streamLine", 2)
+	s.expect(`"the rest"`, "std.http.streamRest", 2)
+
+	// Nothing came in time; closing twice is closing once
+	s.call("std.http.openStream", "GET", server.URL+"/slow", []string{}, "", "", []string{}, 100)
+	s.expect(`["first"]`, "std.http.streamLine", 3)
+	s.expect("null", "std.http.streamLine", 3)
+	s.expect(`["timeout", "nothing came for 100 ms"]`, "std.http.problem")
+	s.call("std.http.streamClose", 3)
+	s.call("std.http.streamClose", 3)
+
+	// No answer at all
+	s.expect("null", "std.http.openStream", "GET", "ftp://example.com/", []string{}, "", "", []string{}, 1000)
+	s.expect(`["bad url", "an address starts with http:// or https:// and names a host"]`, "std.http.problem")
+}
+
+// A file of any bytes is read into base64 without being read as a text.
+func TestNativeReadEncoded(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scan.png")
+	if err := os.WriteFile(path, []byte{0x89, 'P', 0, 0xff, 0xfe}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newSession(t)
+	s.expect(`"iVAA//4="`, "std.io.readEncoded", path)
+	s.expect("null", "std.io.readEncoded", filepath.Join(dir, "none.png"))
+	if got := s.call("std.io.problem"); !strings.HasPrefix(got, `["not found", `) {
+		t.Errorf("expected a file that is not there, got %s", got)
+	}
+}
+
 // A server listens where it is told: 0.0.0.0 is every interface of IPv4,
 // and says so; a host that is not one is refused, without listening
 func TestNativeHttpServerHost(t *testing.T) {

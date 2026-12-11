@@ -113,6 +113,8 @@ type VM struct {
 	problemKind string                // ...and of which kind
 	servers     map[int64]*httpServer // The servers of std.http, by number
 	lastServer  int64
+	streams     map[int64]*httpStream // The answers of std.http read as they come, by number
+	lastStream  int64
 	in          *bufio.Reader // Input of std.io.readLine
 	rng         *rand.Rand    // Generator of std.random
 	inLock      sync.Mutex    // One task reads the input at a time
