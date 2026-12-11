@@ -41,6 +41,11 @@ import std.io;
 import std.fs;
 import std.path;
 import std.task;
+import std.time;
+import std.time.{Duration};
+import std.hash;
+import std.random;
+import std.url;
 import std.ops.{Show};
 
 pub enum Method { Get, Post, Put, Patch, Delete, Head, Options }
@@ -151,7 +156,11 @@ pub struct Call {
     url: String;
     headers: Dict<String>;
     body: String;
-    timeout: Int;  // milliseconds to wait for the answer
+    timeout: Int;               // milliseconds to wait for the whole answer
+    priv file: String = "";     // a file sent as the body, read as it goes
+    priv parts: [String] = [];  // a form: kind, name, value or path, type
+    priv target: String = "";   // where the body of the answer is saved
+    priv signer: Auth? = null;  // what proves who sends it, when it is sent
 }
 
 pub fn to(method: Method, url: String) -> Call {
@@ -185,13 +194,68 @@ impl Call {
 
     pub fn body(text: String) -> Call {
         self.body = text;
+        self.file = "";
+        self.parts = [];
+        return self;
+    }
+
+    // A file of this machine as the body, read as it is sent, however
+    // large: .file("clip.mp4"). Its type is told by its name, unless a
+    // Content-Type header says otherwise.
+    pub fn file(path: String) -> Call {
+        self.body = "";
+        self.file = path;
+        self.parts = [];
+        return self;
+    }
+
+    // A form as the body, sent as multipart/form-data: what a page with
+    // a file to upload sends.
+    //
+    //     http.to(Method.Post, url).form(http.form().field("title", "Demo").file("video", "clip.mp4")).send()
+    pub fn form(form: Form) -> Call {
+        self.body = "";
+        self.file = "";
+        self.parts = form.parts.copy();
+        return self;
+    }
+
+    // Names and values as the body, encoded as a form without files:
+    // application/x-www-form-urlencoded, what OAuth2 servers read.
+    pub fn fields(values: Dict<String>) -> Call {
+        let pairs: [String] = [];
+
+        for (name, value) in values.entries() {
+            pairs.push(encoding.toUrl(name) + "=" + encoding.toUrl(value));
+        }
+
+        return self.body(pairs.join("&")).header(
+            "Content-Type",
+            "application/x-www-form-urlencoded",
+        );
+    }
+
+    // The body of the answer written to a file rather than given, however
+    // large, when the status says it went well: the Response then has an
+    // empty body. The file appears only once it is whole. The body of any
+    // other answer is given, to say what went wrong. A large file needs a
+    // longer timeout than the 30 seconds a call has.
+    pub fn saveTo(path: String) -> Call {
+        self.target = path;
+        return self;
+    }
+
+    // What proves who sends the call, applied as it is sent:
+    // .auth(http.bearer(token)), .auth(http.basic(user, password)),
+    // .auth(oauth), .auth(http.sigv4(...)).
+    pub fn auth(signer: Auth) -> Call {
+        self.signer = signer;
         return self;
     }
 
     // A document as the body, announced as JSON.
     pub fn json(document: Json) -> Call {
-        self.body = document.stringify();
-        return self.header("Content-Type", "application/json");
+        return self.body(document.stringify()).header("Content-Type", "application/json");
     }
 
     pub fn timeout(milliseconds: Int) -> Call {
@@ -200,11 +264,20 @@ impl Call {
     }
 
     pub fn send() -> Result<Response, Error> {
-        let parts = exchange(
+        let signer = self.signer;
+
+        if signer != null {
+            signer.sign(self)?;
+        }
+
+        let parts = transfer(
             self.method.name(),
             self.url,
             pairs(self.headers),
             self.body,
+            self.file,
+            self.parts,
+            self.target,
             self.timeout,
         );
 
@@ -232,6 +305,647 @@ pub fn post(url: String, body: String, contentType: String) -> Result<Response, 
 
 pub fn postJson(url: String, document: Json) -> Result<Response, Error> {
     return to(Method.Post, url).json(document).send();
+}
+
+// Saves what an address gives into a file, however large, waiting ten
+// minutes at most: http.download(url, "clip.mp4"). An answer that does
+// not go well is an Ok all the same, with its status and body.
+pub fn download(url: String, path: String) -> Result<Response, Error> {
+    return to(Method.Get, url).saveTo(path).timeout(600000).send();
+}
+
+// A form to send as multipart/form-data, built a part at a time.
+pub struct Form {
+    priv parts: [String] = [];
+}
+
+pub fn form() -> Form {
+    return Form {};
+}
+
+impl Form {
+    pub fn field(name: String, value: String) -> Form {
+        self.parts.push("field");
+        self.parts.push(name);
+        self.parts.push(value);
+        self.parts.push("");
+        return self;
+    }
+
+    // A file of this machine, read as it is sent. Its type is told by its
+    // name when none is given; the server is told its name without the
+    // folders.
+    pub fn file(name: String, path: String, contentType: String = "") -> Form {
+        self.parts.push("file");
+        self.parts.push(name);
+        self.parts.push(path);
+        self.parts.push(contentType);
+        return self;
+    }
+}
+
+// --- Proving who asks ---
+//
+// An Auth is applied to a call as it is sent, after everything else is
+// set, so that what signs the call signs all of it:
+//
+//     http.to(Method.Get, url).auth(http.bearer(token)).send()
+//
+//     let github = http.clientCredentials(tokenUrl, id, secret, ["read"]);
+//     http.to(Method.Get, api).auth(github).send()     // a token asked once, kept until it runs out
+//
+//     let s3 = http.sigv4(key, secret, "eu-west-3", "s3");
+//     http.to(Method.Put, bucket + "/clip.mp4").file("clip.mp4").auth(s3).send()
+
+// What proves who sends a call. The library has Basic, Bearer, ApiKey,
+// OAuth2 and SigV4; a program writes its own for another scheme.
+pub trait Auth {
+    // The call with what proves who sends it, or why that cannot be had.
+    fn sign(call: Call) -> Result<Call, Error>;
+}
+
+// A name and a password, sent with each call: Authorization: Basic.
+pub struct Basic {
+    user: String;
+    priv password: String;
+}
+
+pub fn basic(user: String, password: String) -> Basic {
+    return Basic { user: user, password: password };
+}
+
+impl Auth for Basic {
+    fn sign(call: Call) -> Result<Call, Error> {
+        let pair = encoding.toBase64("${self.user}:${self.password}");
+        return Ok(call.header("Authorization", "Basic " + pair));
+    }
+}
+
+// A token given by whoever issued it, sent with each call:
+// Authorization: Bearer.
+pub struct Bearer {
+    priv token: String;
+}
+
+pub fn bearer(token: String) -> Bearer {
+    return Bearer { token: token };
+}
+
+impl Auth for Bearer {
+    fn sign(call: Call) -> Result<Call, Error> {
+        return Ok(call.header("Authorization", "Bearer " + self.token));
+    }
+}
+
+// A key in a header of its own, as many services ask for it:
+// http.apiKey("x-api-key", key). With inQuery, a value in the query of
+// the address instead: http.apiKey("key", key, true).
+pub struct ApiKey {
+    name: String;
+    priv value: String;
+    inQuery: Bool = false;
+}
+
+pub fn apiKey(name: String, value: String, inQuery: Bool = false) -> ApiKey {
+    return ApiKey { name: name, value: value, inQuery: inQuery };
+}
+
+impl Auth for ApiKey {
+    fn sign(call: Call) -> Result<Call, Error> {
+        if self.inQuery {
+            return Ok(call.query(self.name, self.value));
+        }
+
+        return Ok(call.header(self.name, self.value));
+    }
+}
+
+// --- OAuth2 ---
+//
+// An OAuth2 client asks a server for tokens and keeps the last one until
+// a minute before it runs out. Made for one grant:
+//
+//     http.clientCredentials(tokenUrl, id, secret, scopes)    // a service acting for itself
+//     http.refreshing(tokenUrl, id, secret, refreshToken)      // acting for a person, who agreed once
+//
+// The grant of a person goes through their browser: send them to
+// http.authorizeUrl(...), take the code the server sends back to the
+// redirect address, and give it to exchangeCode. The refresh token it
+// gives is what refreshing needs from then on; a server may give a new
+// one with each token, which refreshToken() says: keep it.
+
+// How the client proves itself to the token endpoint: by the
+// Authorization header (client_secret_basic) or in the body
+// (client_secret_post), which the server's documentation says.
+pub enum ClientAuth { Header, Body }
+
+// A token, as the server gave it.
+pub struct Token {
+    access: String;
+    type: String;      // "Bearer" most of the time
+    expiresAt: Int?;   // in milliseconds since 1970, when the server says
+    refresh: String?;  // a refresh token, when the server gave one
+    scope: String;     // what it allows, as the server says it
+}
+
+impl Token {
+    // Whether it runs out within that many milliseconds from now.
+    pub fn expiresWithin(milliseconds: Int) -> Bool {
+        let end = self.expiresAt;
+        return end != null && end - time.now() < milliseconds;
+    }
+}
+
+pub struct OAuth2 {
+    tokenUrl: String;
+    clientId: String;
+    priv clientSecret: String;
+    scopes: [String] = [];
+    clientAuth: ClientAuth = ClientAuth.Body;
+    priv grant: String = "client_credentials";
+    priv refreshed: String = "";  // the refresh token to use next
+    priv extra: [String] = [];    // name, value, ...: audience, resource
+    priv kept: Token? = null;
+}
+
+// A client that acts for itself: the client_credentials grant.
+pub fn clientCredentials(
+    tokenUrl: String,
+    clientId: String,
+    clientSecret: String,
+    scopes: [String] = [],
+) -> OAuth2 {
+    return OAuth2 {
+        tokenUrl: tokenUrl,
+        clientId: clientId,
+        clientSecret: clientSecret,
+        scopes: scopes,
+    };
+}
+
+// A client that acts for a person with the refresh token they gave: the
+// refresh_token grant. A client without a secret (a public one) gives "".
+pub fn refreshing(
+    tokenUrl: String,
+    clientId: String,
+    clientSecret: String,
+    refreshToken: String,
+    scopes: [String] = [],
+) -> OAuth2 {
+    return OAuth2 {
+        tokenUrl: tokenUrl,
+        clientId: clientId,
+        clientSecret: clientSecret,
+        scopes: scopes,
+        grant: "refresh_token",
+        refreshed: refreshToken,
+    };
+}
+
+impl OAuth2 {
+    // The client proving itself by the Authorization header rather than
+    // in the body. Returns it, to chain.
+    pub fn secretInHeader() -> OAuth2 {
+        self.clientAuth = ClientAuth.Header;
+        return self;
+    }
+
+    // One more value sent with each request for a token, as some servers
+    // ask: .with("audience", "https://api.example.com"). Returns it.
+    pub fn with(name: String, value: String) -> OAuth2 {
+        self.extra.push(name);
+        self.extra.push(value);
+        return self;
+    }
+
+    // A token that has a minute left at least: the one kept, or a new one.
+    pub fn token() -> Result<Token, Error> {
+        let kept = self.kept;
+
+        if kept != null && !kept.expiresWithin(60000) {
+            return Ok(kept);
+        }
+
+        let fields = dict.empty<String>();
+        fields.set("grant_type", self.grant);
+
+        if self.grant == "refresh_token" {
+            fields.set("refresh_token", self.refreshed);
+        }
+
+        return self.ask(fields);
+    }
+
+    // Trades the code a person's browser brought back for a token: the
+    // authorization_code grant. The client then renews it with the
+    // refresh token it came with. `verifier` is that of the Pkce the
+    // address was made with, if any.
+    pub fn exchangeCode(
+        code: String,
+        redirectUri: String,
+        verifier: String = "",
+    ) -> Result<Token, Error> {
+        let fields = dict.empty<String>();
+        fields.set("grant_type", "authorization_code");
+        fields.set("code", code);
+        fields.set("redirect_uri", redirectUri);
+
+        if verifier != "" {
+            fields.set("code_verifier", verifier);
+        }
+
+        let token = self.ask(fields)?;
+
+        if token.refresh != null {
+            self.grant = "refresh_token";
+        }
+
+        return Ok(token);
+    }
+
+    // The refresh token to keep for next time, which the server may have
+    // replaced with the last token; null for a client acting for itself.
+    pub fn refreshToken() -> String? {
+        if self.refreshed == "" {
+            return null;
+        }
+
+        return self.refreshed;
+    }
+
+    // Forgets the token kept: the next call asks for a new one, as after
+    // an answer 401 that says it is no longer good.
+    pub fn forget() {
+        self.kept = null;
+    }
+
+    fn ask(fields: Dict<String>) -> Result<Token, Error> {
+        if self.scopes.len() > 0 {
+            fields.set("scope", self.scopes.join(" "));
+        }
+
+        let i = 0;
+
+        while i + 1 < self.extra.len() {
+            fields.set(self.extra[i], self.extra[i + 1]);
+            i += 2;
+        }
+
+        let call = to(Method.Post, self.tokenUrl).header("Accept", "application/json");
+
+        match self.clientAuth {
+            case ClientAuth.Header: {
+                // RFC 6749 encodes both before joining them
+                let pair = encoding.toUrl(self.clientId) + ":" + encoding.toUrl(self.clientSecret);
+                call.header("Authorization", "Basic " + encoding.toBase64(pair));
+            }
+
+            case ClientAuth.Body: {
+                fields.set("client_id", self.clientId);
+
+                if self.clientSecret != "" {
+                    fields.set("client_secret", self.clientSecret);
+                }
+            }
+        }
+
+        let asked = time.now();
+        let answer = call.fields(fields).send()?;
+        let document = json.parse(answer.body).value();
+
+        if !answer.ok() || document == null {
+            return Err(refusedBy(self.tokenUrl, answer.status, document, answer.body));
+        }
+
+        let access = document.get("access_token")?.text();
+
+        if access == null {
+            return Err(refusedBy(self.tokenUrl, answer.status, document, answer.body));
+        }
+
+        let lifetime = document.get("expires_in")?.number();
+        let expiresAt: Int? = null;
+
+        if lifetime != null {
+            expiresAt = asked + (lifetime * 1000.0).floor();
+        }
+
+        let type = document.get("token_type")?.text() ?? "Bearer";
+
+        if type.lower() == "bearer" {
+            type = "Bearer";
+        }
+
+        let token = Token {
+            access: access,
+            type: type,
+            expiresAt: expiresAt,
+            refresh: document.get("refresh_token")?.text(),
+            scope: document.get("scope")?.text() ?? self.scopes.join(" "),
+        };
+
+        if token.refresh != null {
+            self.refreshed = token.refresh;
+        }
+
+        self.kept = token;
+        return Ok(token);
+    }
+}
+
+impl Auth for OAuth2 {
+    fn sign(call: Call) -> Result<Call, Error> {
+        let token = self.token()?;
+        return Ok(call.header("Authorization", "${token.type} ${token.access}"));
+    }
+}
+
+// What a token endpoint said when it gave no token: its error and
+// description when it says them (RFC 6749, 5.2).
+fn refusedBy(url: String, status: Int, document: Json?, body: String) -> Error {
+    let code = document?.get("error")?.text();
+    let detail = document?.get("error_description")?.text();
+    let said = body.trim();
+
+    if code != null {
+        said = code;
+
+        if detail != null {
+            said = "${code}: ${detail}";
+        }
+    } else if said.len() > 200 {
+        said = said[..200] + "...";
+    }
+
+    return Error {
+        kind: ErrorKind.Other,
+        url: url,
+        message: "no token (status ${status}): ${said}",
+    };
+}
+
+// What proves, when the code comes back, that the browser that brings it
+// is the one sent: a secret kept by the client (verifier), of which the
+// server is only told a fingerprint (challenge). RFC 7636, S256.
+pub struct Pkce {
+    verifier: String;
+    challenge: String;
+}
+
+pub fn pkce() -> Pkce {
+    let verifier = random.token(32);
+    return Pkce { verifier: verifier, challenge: encoding.toBase64Url(hash.sha256Raw(verifier)) };
+}
+
+// The address of the server's page where a person agrees to give the
+// client access: send their browser there. `state` is a secret of the
+// client's, made for that person (random.token(16)), which comes back
+// with the code: a code that comes back with another is not theirs.
+pub fn authorizeUrl(
+    endpoint: String,
+    clientId: String,
+    redirectUri: String,
+    scopes: [String],
+    state: String,
+    challenge: Pkce? = null,
+) -> String {
+    let call = to(Method.Get, endpoint)
+        .query("response_type", "code")
+        .query("client_id", clientId)
+        .query("redirect_uri", redirectUri)
+        .query("state", state);
+
+    if scopes.len() > 0 {
+        call.query("scope", scopes.join(" "));
+    }
+
+    if challenge != null {
+        call.query("code_challenge", challenge.challenge).query("code_challenge_method", "S256");
+    }
+
+    return call.url;
+}
+
+// --- AWS Signature Version 4 ---
+//
+// The signature of AWS and of the services that took it up (S3 and the
+// stores like it: Cloudflare R2, Backblaze, MinIO, Scaleway...).
+//
+//     let r2 = http.sigv4(key, secret, "auto", "s3");
+//     http.to(Method.Put, "https://${account}.r2.cloudflarestorage.com/videos/clip.mp4").file("clip.mp4").auth(r2).send()
+//
+// A file or a form is sent unsigned (UNSIGNED-PAYLOAD), which S3 allows,
+// so that it is read once, as it is sent; a text body is signed.
+pub struct SigV4 {
+    accessKey: String;
+    priv secretKey: String;
+    region: String;
+    service: String;
+    priv sessionToken: String = "";
+}
+
+// `sessionToken` is that of temporary credentials, "" for a key of its own.
+pub fn sigv4(
+    accessKey: String,
+    secretKey: String,
+    region: String,
+    service: String,
+    sessionToken: String = "",
+) -> SigV4 {
+    return SigV4 {
+        accessKey: accessKey,
+        secretKey: secretKey,
+        region: region,
+        service: service,
+        sessionToken: sessionToken,
+    };
+}
+
+impl SigV4 {
+    // The call signed as at a moment, in milliseconds since 1970: sign is
+    // signAt(call, time.now()).
+    pub fn signAt(call: Call, moment: Int) -> Result<Call, Error> {
+        let address = self.addressOf(call.url)?;
+        let stamp = time.utc(moment).format("YYYYMMDD[T]HHmmss[Z]");
+        let payload = "UNSIGNED-PAYLOAD";
+
+        if call.file == "" && call.parts.len() == 0 {
+            payload = hash.sha256(call.body);
+        }
+
+        call.header("X-Amz-Date", stamp);
+
+        if self.service == "s3" {
+            call.header("X-Amz-Content-Sha256", payload);
+        }
+
+        if self.sessionToken != "" {
+            call.header("X-Amz-Security-Token", self.sessionToken);
+        }
+
+        // The headers signed: the host, those of AWS and the type of what
+        // is sent, by their names in lower case
+        let signed = dict.empty<String>();
+        signed.set("host", hostOf(address));
+
+        for (name, value) in call.headers.entries() {
+            let lower = name.lower();
+
+            if lower.startsWith("x-amz-") || lower == "content-type" || lower == "content-md5" {
+                signed.set(lower, value.trim());
+            }
+        }
+
+        let names = signed.keys().sorted((a, b) -> a < b);
+        let lines = names.map(name -> "${name}:${signed.get(name)!}\n").join("");
+
+        let request = [
+            call.method.name(),
+            self.pathOf(address),
+            signedQuery(address.query),
+            lines,
+            names.join(";"),
+            payload,
+        ].join("\n");
+
+        let scope = self.scope(stamp);
+        let signature = self.signature(stamp, request);
+        let credential = "${self.accessKey}/${scope}";
+
+        return Ok(
+            call.header(
+                "Authorization",
+                "AWS4-HMAC-SHA256 Credential=${credential}, SignedHeaders=${names.join(";")}, Signature=${signature}",
+            ),
+        );
+    }
+
+    // An address anyone can use for a while without a key, to read or
+    // write one object: what a service that fetches a file itself is
+    // given, or a browser that uploads one. At most seven days.
+    pub fn presign(method: Method, address: String, valid: Duration) -> Result<String, Error> {
+        return self.presignAt(method, address, valid, time.now());
+    }
+
+    // presign as at a moment, in milliseconds since 1970.
+    pub fn presignAt(
+        method: Method,
+        address: String,
+        valid: Duration,
+        moment: Int,
+    ) -> Result<String, Error> {
+        let parsed = self.addressOf(address)?;
+        let stamp = time.utc(moment).format("YYYYMMDD[T]HHmmss[Z]");
+        let scope = self.scope(stamp);
+        let query = parsed.query.copy();
+
+        query.push(("X-Amz-Algorithm", "AWS4-HMAC-SHA256"));
+        query.push(("X-Amz-Credential", "${self.accessKey}/${scope}"));
+        query.push(("X-Amz-Date", stamp));
+        query.push(("X-Amz-Expires", toString(valid.inMilliseconds() / 1000)));
+
+        if self.sessionToken != "" {
+            query.push(("X-Amz-Security-Token", self.sessionToken));
+        }
+
+        query.push(("X-Amz-SignedHeaders", "host"));
+
+        let request = [
+            method.name(),
+            self.pathOf(parsed),
+            signedQuery(query),
+            "host:${hostOf(parsed)}\n",
+            "host",
+            "UNSIGNED-PAYLOAD",
+        ].join("\n");
+
+        let signature = self.signature(stamp, request);
+        let port = if parsed.port == null { "" } else { ":${parsed.port}" };
+
+        return Ok("${parsed.scheme}://${parsed.host}${port}${self.pathOf(parsed)}?${signedQuery(query)}&X-Amz-Signature=${signature}");
+    }
+
+    fn addressOf(address: String) -> Result<url.Url, Error> {
+        match url.parse(address) {
+            case Ok(parsed): {
+                return Ok(parsed);
+            }
+
+            case Err(problem): {
+                return Err(Error {
+                    kind: ErrorKind.BadUrl,
+                    url: address,
+                    message: problem.describe(),
+                });
+            }
+        }
+    }
+
+    fn scope(stamp: String) -> String {
+        return "${stamp[..8]}/${self.region}/${self.service}/aws4_request";
+    }
+
+    // The path of the address, each part encoded; twice for any service
+    // but S3, as AWS asks.
+    fn pathOf(address: url.Url) -> String {
+        if address.path == "" {
+            return "/";
+        }
+
+        let parts = address.path.split("/").map(part -> uriEncode(part));
+
+        if self.service != "s3" {
+            parts = parts.map(part -> uriEncode(part));
+        }
+
+        return parts.join("/");
+    }
+
+    fn signature(stamp: String, request: String) -> String {
+        let scope = self.scope(stamp);
+        let toSign = ["AWS4-HMAC-SHA256", stamp, scope, hash.sha256(request)].join("\n");
+        let key = hash.hmacSha256Raw("AWS4" + self.secretKey, stamp[..8]);
+
+        key = hash.hmacSha256Raw(key, self.region);
+        key = hash.hmacSha256Raw(key, self.service);
+        key = hash.hmacSha256Raw(key, "aws4_request");
+        return hash.hmacSha256(key, toSign);
+    }
+}
+
+impl Auth for SigV4 {
+    fn sign(call: Call) -> Result<Call, Error> {
+        return self.signAt(call, time.now());
+    }
+}
+
+// A text encoded as AWS wants it in a path or a query (RFC 3986): all
+// but letters, digits and - _ . ~ as %XX, a space as %20.
+fn uriEncode(text: String) -> String {
+    return encoding.toUrl(text).replace("+", "%20");
+}
+
+// The query of an address as AWS signs it: each name and value encoded,
+// sorted by name, then by value.
+fn signedQuery(query: [(String, String)]) -> String {
+    let pairs = query.map(pair -> (uriEncode(pair.0), uriEncode(pair.1)));
+    let sorted = pairs.sorted((a, b) -> a.0 < b.0 || (a.0 == b.0 && a.1 < b.1));
+    return sorted.map(pair -> "${pair.0}=${pair.1}").join("&");
+}
+
+// The host as the request names it: with its port when the address says
+// one that is not the scheme's own.
+fn hostOf(address: url.Url) -> String {
+    let port = address.port;
+
+    if port == null
+        || (address.scheme == "https" && port == 443)
+        || (address.scheme == "http" && port == 80)
+    {
+        return address.host;
+    }
+
+    return "${address.host}:${port}";
 }
 
 // --- Answering ---
@@ -692,11 +1406,14 @@ fn kindOf(name: String) -> ErrorKind {
     };
 }
 
-extern fn exchange(
+extern fn transfer(
     method: String,
     url: String,
     headers: [String],
     body: String,
+    file: String,
+    parts: [String],
+    saveTo: String,
     timeout: Int,
 ) -> [String]?;
 
