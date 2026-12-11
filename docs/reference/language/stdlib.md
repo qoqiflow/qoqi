@@ -47,6 +47,7 @@ Whole programs built on it: a [report on a web server's log](../../../examples/l
 | [`std.url`](#stdurl) | Addresses taken apart, changed and resolved |
 | [`std.sql`](#stdsql) | Databases: SQLite, Postgres and MySQL, rows and transactions |
 | [`std.task`](#stdtask) | Doing several things at once: tasks and channels |
+| [`std.flow`](../../concepts/flows.md) | Flows, programs that wait for days: steps, [inboxes and their addresses](../../concepts/waiting.md#messages-from-outside), [trials](../../guides/testing-flows.md) |
 | [`std.compiler`](#stdcompiler) | Asking the compiler about a program: its mistakes, its declarations, what a name is |
 | [`std.test`](#stdtest) | Tests and checks; what `qoqi test` runs |
 | [`std.layout`](#stdlayout) | Text laid out to fit a width |

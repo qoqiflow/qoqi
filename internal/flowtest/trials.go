@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +40,9 @@ type trial struct {
 }
 
 const trialID = "trial"
+
+// trialHooks is where the addresses of a trial's inboxes are.
+const trialHooks = "https://hooks.test"
 
 var (
 	mu     sync.Mutex
@@ -96,6 +100,9 @@ func newTrial(host *vm.VM, chunk *vm.Chunk, flow string, fields []byte, replaced
 	}
 	t.rt = flowrt.New(chunk, t.store, out)
 	t.rt.Now = func() int64 { return t.now }
+	// The address of an inbox, the same in every run of a scenario
+	t.rt.HookBase = trialHooks
+	t.rt.NewToken = func(instance, inbox string) string { return "trial-" + inbox }
 	t.rt.Ran = func(step, key string, once bool) {
 		t.calls[step]++
 		if once {
@@ -275,6 +282,45 @@ func init() {
 			return vm.NewNull(), err
 		}
 		return vm.NewNull(), t.run()
+	})
+	vm.RegisterNative("std.flow.trialURL", 2, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
+		t, err := find(host, args, 0)
+		if err != nil {
+			return vm.NewNull(), err
+		}
+		inbox, err := vm.ArgString(args, 1)
+		if err != nil {
+			return vm.NewNull(), err
+		}
+		url, ok := t.rt.Hooks(trialID)[inbox]
+		if !ok {
+			return vm.NewNull(), nil
+		}
+		return host.ValueOfData(quoted(url))
+	})
+	vm.RegisterNative("std.flow.trialCall", 3, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
+		t, err := find(host, args, 0)
+		if err != nil {
+			return vm.NewNull(), err
+		}
+		url, err := vm.ArgString(args, 1)
+		if err != nil {
+			return vm.NewNull(), err
+		}
+		message, err := host.DataOf(args[2])
+		if err != nil {
+			return vm.NewNull(), fmt.Errorf("a message is data: %v", err)
+		}
+		token, ok := strings.CutPrefix(url, trialHooks+flowrt.HookPath)
+		if !ok {
+			return vm.NewInt(http.StatusNotFound), nil
+		}
+		_, err = t.rt.Call(token, "", message)
+		status := flowrt.CallStatus(err)
+		if status == http.StatusInternalServerError {
+			return vm.NewNull(), err
+		}
+		return vm.NewInt(int64(status)), t.run()
 	})
 	vm.RegisterNative("std.flow.trialCalls", 2, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
 		t, err := find(host, args, 0)

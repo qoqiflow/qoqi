@@ -22,6 +22,7 @@
 // compiler points at. What a step is given and what it returns are data.
 // See docs/flow.md.
 
+import std.dict.{Dict};
 import std.sql;
 import std.sql.{Tx};
 import std.task.{Waitable};
@@ -274,6 +275,54 @@ impl<T> Inbox<T> {
     pub fn receive() -> NextMessage<T> {
         return NextMessage<T> { inbox: self.name };
     }
+
+    // The address the world sends this inbox a message at, without the
+    // daemon's token: the address is the secret. A provider that answers
+    // later, a video rendered or a payment settled, is given it and calls
+    // back there with a POST, whose body is the message, as JSON. On an
+    // Inbox<Request>, the message is the request itself, to check what
+    // signs it before reading it.
+    //
+    //     let callback = self.rendered.url(1, 2.days());
+    //     let job = render(prompt, callback);
+    //     let video = wait self.rendered.receive();
+    //
+    // calls is how many calls the address takes in all, 0 for any number,
+    // and lasts how long it takes them, null for as long as the instance
+    // lives. A call it takes no more is answered 410, and one to an
+    // instance that has ended 404. An inbox has one address: asked again,
+    // url gives the same, with what it was given the first time.
+    pub fn url(calls: Int = 0, lasts: Duration? = null) -> String {
+        let ms = 0;
+
+        if lasts != null {
+            ms = lasts.inMilliseconds();
+        }
+
+        return hookURL(self.name, calls, ms);
+    }
+}
+
+extern fn hookURL(inbox: String, calls: Int, lasts: Int) -> String;
+
+// A request that came to the address of an Inbox<Request>, as it came:
+// the provider's signature is in its headers, and what it says in its
+// body.
+//
+//     let request = wait self.events.receive();
+//     let signed = hash.hmacSha256(secret, request.body);
+//     if request.header("x-signature") != signed { ... }
+pub struct Request {
+    headers: Dict<String>;  // names in lower case: "content-type"
+    query: Dict<String>;    // a name given twice keeps its first value
+    body: String;
+}
+
+impl Request {
+    // The value of a header, whatever the case of its name, or null.
+    pub fn header(name: String) -> String? {
+        return self.headers.get(name.lower());
+    }
 }
 
 // The next message of an inbox, to wait for.
@@ -375,6 +424,22 @@ impl<T> Trial<T> {
         return self;
     }
 
+    // The address an inbox of the instance gave with url, or null while
+    // it gave none.
+    pub fn url(inbox: String) -> String? {
+        return trialURL(self.id, inbox);
+    }
+
+    // Calls an address an inbox gave, as a provider would, with a message:
+    // a value of what the inbox takes, a Request on an Inbox<Request>.
+    // Gives what the daemon answers: 202 when the message is kept, 404 for
+    // an address no inbox has or an instance that has ended, 410 for an
+    // address that takes no more calls, 429 for an inbox that is full.
+    // Then runs what that wakes.
+    pub fn call(url: String, message: Any) -> Int {
+        return trialCall(self.id, url, message);
+    }
+
     // Cancels the instance, as a person would from outside: it ends
     // failed, once what it gave flow.undo has run.
     pub fn cancel(reason: String) -> Trial<T> {
@@ -429,3 +494,5 @@ extern fn trialCopy(trial: Int, failAt: Int) -> Int;
 extern fn trialCompare(clean: Int, other: Int, write: Int) -> String?;
 extern fn trialCancel(trial: Int, reason: String);
 extern fn trialSend(trial: Int, inbox: String, message: Any);
+extern fn trialURL(trial: Int, inbox: String) -> String?;
+extern fn trialCall(trial: Int, url: String, message: Any) -> Int;

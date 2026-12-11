@@ -8,8 +8,8 @@ $ curl -H "Authorization: Bearer $(cat ~/.qoqi/token)" http://127.0.0.1:7070/api
 
 ## Conventions
 
-*   **Address.** `qoqi serve --listen`, `127.0.0.1:7070` by default. The daemon answers only to its own host, `localhost`, `127.0.0.1`, `::1` and the names of `--hosts`; another `Host` is `403`.
-*   **Authentication.** Every request but `POST /api/attempts` and `/api/auth/*` carries `Authorization: Bearer <token>`, or the session cookie of a person signed in to the console. The token is in `$QOQI_PATH/token` (`~/.qoqi/token`), made when the daemon first starts, readable by its owner only. Wrong or missing: `401`. A request of a session that changes something carries `X-Qoqi-Console: 1` too, which a page of another site cannot send.
+*   **Address.** `qoqi serve --listen`, `127.0.0.1:7070` by default. The daemon answers only to its own host, `localhost`, `127.0.0.1`, `::1` and the names of `--hosts`; another `Host` is `403`. A call to [the address of an inbox](#addresses-of-inboxes) is taken by whatever name it comes by.
+*   **Authentication.** Every request but `POST /api/attempts`, `/api/auth/*` and `POST /hooks/{token}` carries `Authorization: Bearer <token>`, or the session cookie of a person signed in to the console. The token is in `$QOQI_PATH/token` (`~/.qoqi/token`), made when the daemon first starts, readable by its owner only. Wrong or missing: `401`. A request of a session that changes something carries `X-Qoqi-Console: 1` too, which a page of another site cannot send.
 *   **Bodies** are JSON, both ways.
 *   **Errors** are `{"error": "<code>", "message": "<sentence>"}`, with the status of the table.
 
@@ -71,7 +71,7 @@ Starts one: `{"flow": "Expense", "id": "expense:1", "fields": {"id": "1", "autho
 
 ### `GET /api/instances/{id}`
 
-The instance, and for people: `tasks` (where each is, its calls and their lines), `kept` (what its steps returned, by key), `tries`, `retries`, `output` (its last 200 lines), and for one `behind`, `stays`: why it does not move to the version served while it waits ([versions](../concepts/versioning.md)). `404` if there is none.
+The instance, and for people: `tasks` (where each is, its calls and their lines), `kept` (what its steps returned, by key), `tries`, `retries`, `output` (its last 200 lines), and for one `behind`, `stays`: why it does not move to the version served while it waits ([versions](../concepts/versioning.md)). `hooks` are the addresses its inboxes gave with `url`, by inbox. `404` if there is none.
 
 ### `GET /api/instances/{id}/result`
 
@@ -95,6 +95,8 @@ A message: `{"message": {"approved": true, "why": ""}, "key": "mail-1"}`. The me
 | `404 inbox` | The flow has no such inbox |
 | `409 ended` | The instance has ended |
 | `429 full` | The inbox holds all it can: send it again later |
+
+The same inbox can be given an address of its own, called without the token: see [addresses of inboxes](#addresses-of-inboxes).
 
 ### `POST /api/instances/{id}/cancel`
 
@@ -197,3 +199,21 @@ An application's answer to a step it accepted to answer later: `{"key", "attempt
 | `422 value` | The value does not fit the step's type; the instance stops |
 
 `{"working": true}` keeps nothing: it asks whether the attempt is still alive (`410` if not).
+
+## Addresses of inboxes
+
+### `POST /hooks/{token}`
+
+A call to the address an inbox gave with `url` ([messages from outside](../concepts/waiting.md#an-address-for-a-provider)): what a provider that answers later calls back, a video rendered or a payment settled. It carries no bearer token and may come by any `Host`: the token in the address, 32 bytes drawn at random and kept in the store with the inbox it leads to, is its secret. The address is `--public-url` (or `QOQI_PUBLIC_URL`) followed by `/hooks/<token>`, the daemon's own address when it is not said.
+
+The body is the message, as JSON in the boundary form, read against the inbox's type. On an `Inbox<Request>`, the message is the request as it came, any body: its headers (names in lower case), its query, and its body as text, for the flow to check the provider's signature. The message is kept before the daemon answers, and the instance runs after; a daemon that stops in between takes it up when it starts again. A call sent twice with the same `Idempotency-Key` header, or `Webhook-Id`, is one message.
+
+| Status | |
+|--------|--|
+| `202` | `{"received": "delivered"}`, or `{"received": "already"}` for a key that came before |
+| `400 message` | The body does not fit the inbox |
+| `404 notFound` | No inbox has this address, or its instance has ended |
+| `405 method` | Not a `POST` |
+| `410 closed` | The address has taken the calls it was given, or its time has passed |
+| `413 tooLarge` | The body is over 1 MB |
+| `429 full` | The inbox holds all it can, with `Retry-After`: call again later |

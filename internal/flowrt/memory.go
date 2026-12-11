@@ -62,6 +62,19 @@ type Store interface {
 	// them back to their inboxes, in the same write
 	Taken(id string, fromPass int) []Message
 
+	// Hook keeps the address of an inbox of an instance, unless the inbox
+	// has one: then it gives that one, as it was first made. HookOf gives
+	// the hook of a token, Hooks those of an instance.
+	Hook(h Hook) (Hook, error)
+	HookOf(token string) (h Hook, ok bool, err error)
+	Hooks(id string) []Hook
+	// Call keeps a message that came to the address of an inbox, as Send
+	// does, and counts it. A key that came before gives already, even once
+	// the instance has ended, and counts nothing; a token no inbox has is
+	// ErrNoHook; an address that has taken its calls, or whose time has
+	// come, ErrClosed.
+	Call(token, key string, data []byte, capacity int, now int64) (already bool, err error)
+
 	// PutAttempt writes an attempt of a step by a queue before it
 	// leaves, and gives up the one before it under its key. Attempt
 	// gives the last under a key.
@@ -145,6 +158,7 @@ type Memory struct {
 	results   map[string]Kept
 	versions  map[string][]byte
 	messages  map[string][]*message
+	hooks     map[string]*Hook // by token
 	deployed  []Deployed
 	attempts  map[string][]*Attempt
 	seq       int64
@@ -477,6 +491,12 @@ func (m *Memory) Version(fingerprint string) ([]byte, bool) {
 func (m *Memory) Send(id, inbox, key string, data []byte, capacity int) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.send(id, inbox, key, data, capacity, nil)
+}
+
+// send keeps a message, unless its key came before; allowed, when set,
+// may refuse it before it is kept.
+func (m *Memory) send(id, inbox, key string, data []byte, capacity int, allowed func() error) (bool, error) {
 	inst, ok := m.instances[id]
 	if !ok {
 		return false, fmt.Errorf("there is no instance %s", id)
@@ -496,6 +516,11 @@ func (m *Memory) Send(id, inbox, key string, data []byte, capacity int) (bool, e
 			waiting++
 		}
 	}
+	if allowed != nil {
+		if err := allowed(); err != nil {
+			return false, err
+		}
+	}
 	if waiting >= capacity {
 		return false, ErrFull
 	}
@@ -505,6 +530,82 @@ func (m *Memory) Send(id, inbox, key string, data []byte, capacity int) (bool, e
 		inst.WakeAt = 0
 	}
 	return false, nil
+}
+
+// Hook keeps a hook. It is not a write of the instance's: a process
+// stopped there makes it again, the same, when the instance asks again.
+func (m *Memory) Hook(h Hook) (Hook, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, kept := range m.hooks {
+		if kept.Instance == h.Instance && kept.Inbox == h.Inbox {
+			return *kept, nil
+		}
+	}
+	if _, taken := m.hooks[h.Token]; taken {
+		return Hook{}, fmt.Errorf("the token of an address is taken")
+	}
+	if m.hooks == nil {
+		m.hooks = map[string]*Hook{}
+	}
+	h.Came = 0
+	m.hooks[h.Token] = &h
+	return h, nil
+}
+
+func (m *Memory) HookOf(token string) (Hook, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if h, ok := m.hooks[token]; ok {
+		return *h, true, nil
+	}
+	return Hook{}, false, nil
+}
+
+func (m *Memory) Hooks(id string) []Hook {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Hook
+	for _, h := range m.hooks {
+		if h.Instance == id {
+			out = append(out, *h)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Inbox < out[j].Inbox })
+	return out
+}
+
+func (m *Memory) Call(token, key string, data []byte, capacity int, now int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h, ok := m.hooks[token]
+	if !ok {
+		return false, ErrNoHook
+	}
+	if _, ok := m.instances[h.Instance]; !ok {
+		return false, ErrNoHook
+	}
+	for _, msg := range m.messages[h.Instance] {
+		if key != "" && msg.inbox == h.Inbox && msg.key == key {
+			// A call sent again, its answer lost on the way: taken, even
+			// once the instance has ended
+			return true, nil
+		}
+	}
+	already, err := m.send(h.Instance, h.Inbox, key, data, capacity, func() error { return h.open(now) })
+	if err == nil && !already {
+		h.Came++
+	}
+	return already, err
+}
+
+// open says whether a hook takes a call now: ErrClosed once it has taken
+// its calls, or its time has come.
+func (h *Hook) open(now int64) error {
+	if (h.Calls > 0 && h.Came >= h.Calls) || (h.Ends > 0 && now >= h.Ends) {
+		return ErrClosed
+	}
+	return nil
 }
 
 func (m *Memory) Messages(id, inbox string) []Message {

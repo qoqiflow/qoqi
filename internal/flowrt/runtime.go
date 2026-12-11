@@ -204,6 +204,14 @@ type Runtime struct {
 	// key, and whether it is one never run twice
 	Ran func(step, key string, once bool)
 
+	// HookBase is where the daemon is reached from outside, as a
+	// provider calls it: https://flows.example.com. The address an inbox
+	// gives, its url, is HookBase/hooks/<token>. NewToken, when set,
+	// draws the tokens of those addresses, for an instance and its inbox:
+	// a trial draws the same ones every time
+	HookBase string
+	NewToken func(instance, inbox string) string
+
 	// Workers is how many instances run at once, each in a goroutine of
 	// its own: one, the default, runs them one after another as RunDue
 	// finds them. Finished, when set, is told each time a worker is done
@@ -962,29 +970,11 @@ func (r *Runtime) Send(id, inbox, key string, message []byte) (already bool, err
 	if !ok {
 		return false, fmt.Errorf("there is no instance %s", id)
 	}
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(inst.Fields, &fields)
-	var field struct {
-		Type     string `json:"$type"`
-		Capacity int    `json:"capacity"`
+	capacity, message, err := r.forInbox(inst, inbox, message)
+	if err != nil {
+		return false, err
 	}
-	if err := json.Unmarshal(fields[inbox], &field); err != nil || field.Type != "std.flow.Inbox" {
-		return false, fmt.Errorf("%s, an instance of %s, has no inbox %s", id, inst.Flow, inbox)
-	}
-	if !json.Valid(message) {
-		return false, fmt.Errorf("a message is data, as JSON")
-	}
-	// A struct written without its type is of the inbox's
-	if chunk, err := r.chunkOf(inst); err == nil {
-		if idx := chunk.FindPrototype(inst.Flow + ".run"); idx >= 0 {
-			for _, box := range chunk.Prototypes[idx].Inboxes {
-				if box.Name == inbox && box.Message != "" {
-					message = typedAs(message, box.Message)
-				}
-			}
-		}
-	}
-	return r.Store.Send(id, inbox, key, message, field.Capacity)
+	return r.Store.Send(id, inbox, key, message, capacity)
 }
 
 // Cancel asks that an instance end: it stops where it is, and what it
