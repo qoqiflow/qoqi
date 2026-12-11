@@ -912,7 +912,7 @@ func (f *funcGen) typeTestOf(call *ir.Instruction, once func(ir.Value) *usage) (
 	if _, isReg := regID(call.Operands[1]); !isReg {
 		return "", false
 	}
-	if len(desc) < 3 || desc[0] != '{' || desc[len(desc)-1] != '}' || strings.ContainsAny(desc[1:len(desc)-1], "{}|:,=") {
+	if len(desc) < 3 || desc[0] != '{' || desc[len(desc)-1] != '}' || strings.ContainsAny(desc[1:len(desc)-1], "{}|:,=#") {
 		return "", false
 	}
 	f.folded[fnUse.defInstr] = true
@@ -1052,7 +1052,7 @@ func (f *funcGen) shortenCall(call *ir.Instruction, idx int, instrs []*ir.Instru
 // --- Emission ---
 
 func (f *funcGen) emit(op vm.OpCode, a, b, c uint16) {
-	f.g.chunk.AddInstructionWithDebug(vm.NewInstr(op, a, b, c), f.g.debugInfo(f.pos, f.fn.Name))
+	f.g.chunk.AddInstructionWithDebug(vm.NewInstr(op, a, b, c), f.g.debugInfo(f.pos, f.fn.WrittenName()))
 }
 
 func (f *funcGen) fail(code, msg, suggestion string) {

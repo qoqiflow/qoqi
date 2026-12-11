@@ -681,3 +681,47 @@ fn main() -> Signed {
 		t.Errorf("read back and written again: %s, not %s (%v)", again, data, err)
 	}
 }
+
+// TestThawStateOfOldTypeNames checks that a value frozen with its type
+// arguments is taken up with them, and that one frozen by a machine that
+// wrote none, its object known by the name of its struct alone ("Box"),
+// is still taken up and goes on: it is then known as the type for any,
+// Box<Any>, as a value made of data is.
+func TestThawStateOfOldTypeNames(t *testing.T) {
+	chunk := compiled(t, `
+import std.time;
+import std.reflect;
+
+struct Box<T> { v: T; }
+impl<T> Box<T> {
+    fn has(x: Any) -> Bool { return x is T; }
+    fn get() -> T { return self.v; }
+}
+
+fn main() -> Int {
+    let box = Box<Int> { v: 1 };
+    wait time.after(10.milliseconds());
+    println(box.get(), box.has("a"), box.has(2), reflect.typeOfValue(box));
+    return 0;
+}
+`)
+	want, _ := plainRun(t, chunk)
+	if want != "1 false true Box<Int>\n" {
+		t.Fatalf("unexpected output: %q", want)
+	}
+	_, state := frozenAt(t, chunk, 1)
+	if state == nil || !bytes.Contains(state, []byte(`"of":"Box\u003cInt\u003e"`)) {
+		t.Fatalf("expected the state to hold the type the box carries, got %s", state)
+	}
+	if got, _ := thawed(t, chunk, state, false); got != want {
+		t.Errorf("expected %q once taken up, got %q", want, got)
+	}
+
+	old := bytes.ReplaceAll(state, []byte(`,"of":"Box\u003cInt\u003e"`), nil)
+	if bytes.Equal(old, state) {
+		t.Fatal("expected to take the type away")
+	}
+	if got, _ := thawed(t, chunk, old, false); got != "1 true true Box<Any>\n" {
+		t.Errorf("expected an old state to go on, its box a Box<Any>, got %q", got)
+	}
+}

@@ -2,6 +2,7 @@ package types
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/ast"
@@ -22,12 +23,22 @@ import (
 //	[Int]                                   an array
 //	?String                                 an optional value
 //	(Int|String)                            any other union
-//	fn                                      a function
+//	fn(Int,String):Bool                     a function, of what it takes
+//	                                        and returns (Null for nothing),
+//	                                        ...Int for a variadic one
+//	fn                                      a function of a type unknown
 //	trait:std.ops.Show                      a value known by its trait
 //	Point, std.dict.Dict<Int>               a struct or an enum, with its type arguments
 //
 // The structs and enums a code names, and the ones their fields and
 // variants name in turn, are declared to the runtime: Info.Declared.
+//
+// The same code is what a value of a generic struct or enum carries of
+// its type when the program runs (see vm.Shape): Box<Int>. A test of a
+// value against such a type compares codes. What the declaration holds is
+// told too, written with $0, $1 for its type parameters, by which the
+// runtime tells a value that carries no type arguments by what it holds
+// (see hold).
 
 // ReflectPrefix starts the names of the functions the compiler writes for
 // the types the runtime is told of: their default values, annotations and
@@ -196,7 +207,7 @@ func (c *Checker) declareAll() {
 		for range params {
 			t.TypeArgs = append(t.TypeArgs, Any)
 		}
-		c.declare(t, nil)
+		c.declare(t, true, nil)
 	}
 }
 
@@ -228,7 +239,7 @@ func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, [
 		for _, param := range fn.Params {
 			typ := c.resolveType(param.Type)
 			_, testable := c.castDescriptor(typ)
-			m.Params = append(m.Params, DeclaredParam{Name: param.Name, Code: c.TypeCode(typ), Testable: testable})
+			m.Params = append(m.Params, DeclaredParam{Name: param.Name, Code: TypeCode(typ), Testable: testable})
 			if !m.Generic {
 				named = append(named, typ)
 			}
@@ -236,7 +247,7 @@ func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, [
 		m.Returns = "Null"
 		if fn.ReturnType != nil {
 			typ := c.resolveType(fn.ReturnType)
-			m.Returns = c.TypeCode(typ)
+			m.Returns = TypeCode(typ)
 			if !m.Generic {
 				named = append(named, typ)
 			}
@@ -308,7 +319,24 @@ type DeclaredVariant struct {
 
 // TypeCode returns the code of a type.
 func (c *Checker) TypeCode(t Type) string {
+	return TypeCode(t)
+}
+
+// TypeCode returns the code of a type.
+func TypeCode(t Type) string {
+	return codeWith(t, nil)
+}
+
+// codeWith is the code of a type in which the type parameters named are
+// written $0, $1 and so on, by their place (see Held).
+func codeWith(t Type, params []string) string {
 	switch t := t.(type) {
+	case *TypeParam:
+		for i, param := range params {
+			if param == t.Name {
+				return "$" + strconv.Itoa(i)
+			}
+		}
 	case *PrimitiveType:
 		switch t.Name {
 		case PrimitiveInt:
@@ -323,9 +351,20 @@ func (c *Checker) TypeCode(t Type) string {
 			return "Null"
 		}
 	case *ArrayType:
-		return "[" + c.TypeCode(t.ElementType) + "]"
+		return "[" + codeWith(t.ElementType, params) + "]"
 	case *FunctionType:
-		return "fn"
+		takes := make([]string, len(t.Params))
+		for i, param := range t.Params {
+			takes[i] = codeWith(param, params)
+		}
+		if t.IsVariadic && len(takes) > 0 {
+			takes[len(takes)-1] = "..." + takes[len(takes)-1]
+		}
+		returns := "Null"
+		if t.ReturnType != nil {
+			returns = codeWith(t.ReturnType, params)
+		}
+		return "fn(" + strings.Join(takes, ",") + "):" + returns
 	case *BehaviorType:
 		return "trait:" + t.Name
 	case *StructType:
@@ -334,18 +373,18 @@ func (c *Checker) TypeCode(t Type) string {
 		}
 		args := make([]string, len(t.TypeArgs))
 		for i, arg := range t.TypeArgs {
-			args[i] = c.TypeCode(arg)
+			args[i] = codeWith(arg, params)
 		}
 		return t.Name + "<" + strings.Join(args, ",") + ">"
 	case *UnionType:
 		if value := withoutNull(t); hasNull(t) && value != nil {
 			if _, nested := value.(*UnionType); !nested {
-				return "?" + c.TypeCode(value)
+				return "?" + codeWith(value, params)
 			}
 		}
 		members := make([]string, len(t.Types))
 		for i, member := range t.Types {
-			members[i] = c.TypeCode(member)
+			members[i] = codeWith(member, params)
 		}
 		return "(" + strings.Join(members, "|") + ")"
 	}
@@ -377,6 +416,141 @@ func concrete(t Type) bool {
 	return true
 }
 
+// Carried returns the code a value of a type carries when the program
+// runs, or "": only a value of a generic struct or enum whose type
+// arguments are all known carries one.
+func Carried(t Type) string {
+	st, ok := t.(*StructType)
+	if !ok || len(st.TypeArgs) == 0 || !known(st) {
+		return ""
+	}
+	return TypeCode(st)
+}
+
+// known reports whether a type is known in full where it is written: it
+// names no type parameter, and nothing the checker could not work out.
+func known(t Type) bool {
+	switch t := t.(type) {
+	case nil:
+		return false
+	case *PrimitiveType:
+		return t.Name != PrimitiveUnknown
+	case *TypeParam:
+		return false
+	case *ArrayType:
+		return known(t.ElementType)
+	case *StructType:
+		for _, arg := range t.TypeArgs {
+			if !known(arg) {
+				return false
+			}
+		}
+		return len(t.TypeParams) == 0
+	case *BehaviorType:
+		for _, arg := range t.TypeArgs {
+			if !known(arg) {
+				return false
+			}
+		}
+	case *UnionType:
+		for _, member := range t.Types {
+			if !known(member) {
+				return false
+			}
+		}
+	}
+	return !t.Equals(Self)
+}
+
+// codeOf is Info.CodeOf: the code of a type written outside any function,
+// where no type parameter is in scope, or "" if it is not known in full.
+func (c *Checker) codeOf(written *ast.Type) string {
+	if written == nil {
+		return ""
+	}
+	t := c.resolveType(written)
+	if !known(t) || !c.declaredIn(t) {
+		return ""
+	}
+	return TypeCode(t)
+}
+
+// declaredIn reports whether every struct and enum a type names is one
+// the program declares: a name that is none is a type parameter of
+// somewhere else.
+func (c *Checker) declaredIn(t Type) bool {
+	switch t := t.(type) {
+	case *ArrayType:
+		return c.declaredIn(t.ElementType)
+	case *StructType:
+		if c.structs[t.Name] == nil && c.enums[t.Name] == nil {
+			return false
+		}
+		for _, arg := range t.TypeArgs {
+			if !c.declaredIn(arg) {
+				return false
+			}
+		}
+	case *BehaviorType:
+		for _, arg := range t.TypeArgs {
+			if !c.declaredIn(arg) {
+				return false
+			}
+		}
+	case *UnionType:
+		for _, member := range t.Types {
+			if !c.declaredIn(member) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// made notes the type of a value of a generic struct or enum made at a
+// node, written, for the stages that copy the node for other types (see
+// ast.StructInitExpr.Made); nil for any other value. A program that asks
+// for the type of any value is told of the type too.
+func (c *Checker) made(t Type, at ast.BaseNode) *ast.Type {
+	st, ok := t.(*StructType)
+	if !ok || len(st.TypeArgs) == 0 {
+		return nil
+	}
+	for _, arg := range st.TypeArgs {
+		if containsUnknown(arg) {
+			return nil
+		}
+	}
+	if c.reflection.AllTypes && known(st) {
+		c.declare(st, true, nil)
+	}
+	return TypeToAST(st, at)
+}
+
+// containsUnknown reports whether a type has in it something the checker
+// could not work out.
+func containsUnknown(t Type) bool {
+	switch t := t.(type) {
+	case nil:
+		return true
+	case *ArrayType:
+		return containsUnknown(t.ElementType)
+	case *StructType:
+		for _, arg := range t.TypeArgs {
+			if containsUnknown(arg) {
+				return true
+			}
+		}
+	case *UnionType:
+		for _, member := range t.Types {
+			if containsUnknown(member) {
+				return true
+			}
+		}
+	}
+	return isUnknown(t)
+}
+
 // genericExtern returns the declaration of the extern function with type
 // parameters an identifier names, or nil.
 func (c *Checker) genericExtern(ident *ast.Ident) *ast.FnDecl {
@@ -406,11 +580,11 @@ func (c *Checker) recordTypeCodes(e *ast.CallExpr, ident *ast.Ident, fn *ast.FnD
 		if !concrete(t) {
 			return // Inside a generic function: known in each of its copies
 		}
-		codes[i] = c.TypeCode(t)
-		if endless := c.declare(t, nil); endless != "" {
+		codes[i] = TypeCode(t)
+		if endless := c.declare(t, true, nil); endless != "" {
 			c.errorf(ident.Token(), ErrEndlessTypes,
 				"%s is made of ever larger types: %s holds a field of a larger one, and so on forever, which cannot be looked at as values",
-				c.TypeCode(t), endless)
+				TypeCode(t), endless)
 			return
 		}
 	}
@@ -418,21 +592,23 @@ func (c *Checker) recordTypeCodes(e *ast.CallExpr, ident *ast.Ident, fn *ast.FnD
 }
 
 // declare tells the runtime of the structs and enums a type names, and of
-// the ones these name. Inside is the declarations being told, outermost
-// first: it returns the name of the one that keeps being told inside
-// itself with larger types, or "".
-func (c *Checker) declare(t Type, inside []string) string {
+// the ones these name, for the program to look at them as values
+// (std.reflect). Inside is the declarations being told, outermost first:
+// it returns the name of the one that keeps being told inside itself with
+// larger types, or "". The second argument is kept for the callers that
+// say they look at the type.
+func (c *Checker) declare(t Type, _ bool, inside []string) string {
 	switch t := t.(type) {
 	case *ArrayType:
-		return c.declare(t.ElementType, inside)
+		return c.declare(t.ElementType, true, inside)
 	case *UnionType:
 		for _, member := range t.Types {
-			if endless := c.declare(member, inside); endless != "" {
+			if endless := c.declare(member, true, inside); endless != "" {
 				return endless
 			}
 		}
 	case *StructType:
-		code := c.TypeCode(t)
+		code := TypeCode(t)
 		if _, done := c.info.Declared[code]; done {
 			return ""
 		}
@@ -447,9 +623,13 @@ func (c *Checker) declare(t Type, inside []string) string {
 		}
 		inside = append(inside, t.Name)
 		for _, arg := range t.TypeArgs {
-			if endless := c.declare(arg, inside); endless != "" {
+			if endless := c.declare(arg, true, inside); endless != "" {
 				return endless
 			}
+		}
+		if len(t.TypeArgs) > 0 {
+			// What it holds, for the values made of data (reflect.make)
+			c.hold(t)
 		}
 		if decl := c.structs[t.Name]; decl != nil {
 			return c.declareStruct(code, t, decl, inside)
@@ -459,11 +639,13 @@ func (c *Checker) declare(t Type, inside []string) string {
 	}
 	return ""
 }
+
 func (c *Checker) declaredHead(code string, t *StructType, params []string, module string, annotations []ast.Expr) *Declared {
 	d := &Declared{Code: code, Name: t.Name, Module: module, Annotations: annotations, Self: TypeToAST(t, ast.BaseNode{})}
+	c.info.Declared[code] = d
 	_, d.Testable = c.castDescriptor(t)
 	for i, arg := range t.TypeArgs {
-		d.Args = append(d.Args, c.TypeCode(arg))
+		d.Args = append(d.Args, TypeCode(arg))
 		if i < len(params) {
 			if d.Subst == nil {
 				d.Subst = make(map[string]*ast.Type)
@@ -471,7 +653,6 @@ func (c *Checker) declaredHead(code string, t *StructType, params []string, modu
 			d.Subst[params[i]] = TypeToAST(arg, ast.BaseNode{})
 		}
 	}
-	c.info.Declared[code] = d
 	return d
 }
 
@@ -485,7 +666,7 @@ func (c *Checker) declareStruct(code string, t *StructType, decl *ast.StructDecl
 		typ, _ := c.fieldType(t, field.Name)
 		d.Fields = append(d.Fields, DeclaredField{
 			Name:        field.Name,
-			Code:        c.TypeCode(typ),
+			Code:        TypeCode(typ),
 			Private:     field.Private,
 			Default:     field.Default,
 			Annotations: field.Annotations,
@@ -493,7 +674,7 @@ func (c *Checker) declareStruct(code string, t *StructType, decl *ast.StructDecl
 		named = append(named, typ)
 	}
 	for _, typ := range named {
-		if endless := c.declare(typ, inside); endless != "" {
+		if endless := c.declare(typ, true, inside); endless != "" {
 			return endless
 		}
 	}
@@ -518,16 +699,125 @@ func (c *Checker) declareEnum(code string, t *StructType, decl *ast.EnumDecl, in
 		v := DeclaredVariant{Name: variant.Name}
 		for _, value := range variant.Values {
 			typ := c.resolveType(value)
-			v.Values = append(v.Values, c.TypeCode(typ))
+			v.Values = append(v.Values, TypeCode(typ))
 			named = append(named, typ)
 		}
 		d.Variants = append(d.Variants, v)
 	}
 	restore()
 	for _, typ := range named {
-		if endless := c.declare(typ, inside); endless != "" {
+		if endless := c.declare(typ, true, inside); endless != "" {
 			return endless
 		}
 	}
 	return ""
+}
+
+// Held is what the runtime is told of a generic struct or enum, by its
+// name, for the tests of values against its types: what its fields, or
+// the values of its variants by place, hold, as codes in which $0, $1
+// stand for its type parameters. Only what names one is told. The runtime
+// derives from it what a value of any of its types holds, as deep as the
+// value goes (see vm/cast.go): nothing here is bounded by how deep a
+// type is.
+type Held struct {
+	Name     string
+	Params   int
+	Enum     bool
+	Fields   []HeldValue
+	Variants []HeldVariant
+}
+
+// HeldValue is a field, or a value of a variant by its place ("0"), and
+// the code of what it holds.
+type HeldValue struct {
+	Name string
+	Code string
+}
+
+// HeldVariant is a variant of a generic enum, with what its values hold.
+type HeldVariant struct {
+	Name   string
+	Values []HeldValue
+}
+
+// hold tells the runtime what the generic structs and enums a type names
+// hold, and those their fields name in turn, once each; and what a value
+// of each trait named is tested against.
+func (c *Checker) hold(t Type) {
+	switch t := t.(type) {
+	case *ArrayType:
+		c.hold(t.ElementType)
+	case *UnionType:
+		for _, member := range t.Types {
+			c.hold(member)
+		}
+	case *BehaviorType:
+		if _, done := c.info.Traits[t.Name]; !done {
+			c.info.Traits[t.Name], _ = c.castDescriptor(&BehaviorType{Name: t.Name})
+		}
+	case *StructType:
+		for _, arg := range t.TypeArgs {
+			c.hold(arg)
+		}
+		if _, done := c.info.Held[t.Name]; done {
+			return
+		}
+		var params []string
+		var held *Held
+		if decl := c.structs[t.Name]; decl != nil && len(decl.TypeParams) > 0 {
+			params = decl.TypeParams
+			held = &Held{Name: t.Name, Params: len(params)}
+			c.info.Held[t.Name] = held
+			restore := c.bindParams(params)
+			for _, field := range decl.Fields {
+				if mentionsAny(field.Type, params) {
+					typ := c.resolveType(field.Type)
+					held.Fields = append(held.Fields, HeldValue{Name: field.Name, Code: codeWith(typ, params)})
+					defer c.hold(typ)
+				}
+			}
+			restore()
+		} else if decl := c.enums[t.Name]; decl != nil && len(decl.TypeParams) > 0 {
+			params = decl.TypeParams
+			held = &Held{Name: t.Name, Params: len(params), Enum: true}
+			c.info.Held[t.Name] = held
+			restore := c.bindParams(params)
+			for _, variant := range decl.Variants {
+				v := HeldVariant{Name: variant.Name}
+				for i, value := range variant.Values {
+					if mentionsAny(value, params) {
+						typ := c.resolveType(value)
+						v.Values = append(v.Values, HeldValue{Name: strconv.Itoa(i), Code: codeWith(typ, params)})
+						defer c.hold(typ)
+					}
+				}
+				held.Variants = append(held.Variants, v)
+			}
+			restore()
+		}
+	}
+}
+
+// bindParams binds the type parameters of a declaration to themselves,
+// to resolve the types it writes with them, until what it returns is
+// called.
+func (c *Checker) bindParams(params []string) func() {
+	bindings := make(map[string]Type, len(params))
+	for _, param := range params {
+		bindings[param] = NewTypeParam(param)
+	}
+	return c.bind(bindings)
+}
+
+// carriedCode is the code a test of a value against a generic struct or
+// enum compares with the one the value carries, or "" when the type has
+// no type arguments, or they are not all known: it is then told by its
+// name alone. What the type holds is told to the runtime (see hold).
+func (c *Checker) carriedCode(t *StructType, params int) string {
+	if params == 0 || len(t.TypeArgs) != params || !known(t) {
+		return ""
+	}
+	c.hold(t)
+	return TypeCode(t)
 }

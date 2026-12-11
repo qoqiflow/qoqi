@@ -422,11 +422,11 @@ func TestEnumCastDescriptors(t *testing.T) {
 	}
 	joined := strings.Join(got, " ")
 	// A value of an enum carries the name of its variant, and of a generic
-	// one given its types, the values it holds
+	// one the code of its type, which the test compares
 	for _, want := range []string{
 		"{Shape.Circle|Shape.Rect|Shape.Empty}",
 		"{Color.Red|Color.Green|Color.Blue}",
-		"<{Option.None}|{Option.Some:0=int}>",
+		"{Option.Some|Option.None#Option<Int>}",
 		"[{Color.Red|Color.Green|Color.Blue}]",
 	} {
 		if !strings.Contains(joined, want) {
@@ -723,14 +723,21 @@ func TestCastDescriptorsStaySmall(t *testing.T) {
 			return 0;
 		}`)
 	for _, descriptor := range info.Tests {
-		if len(descriptor) > 20000 {
-			t.Errorf("a test described in %d characters", len(descriptor))
-		}
-		if !strings.Contains(descriptor, "{N.L:0=int}") {
-			t.Errorf("expected what N<Int>.L holds to be tested, got %.200s", descriptor)
+		if descriptor != "{N.L|N.A|N.B|N.C#N<Int>}" {
+			t.Errorf("expected the test to compare the type the value carries, got %.200s", descriptor)
 		}
 	}
 	if len(info.Tests) == 0 {
 		t.Fatal("expected a test")
+	}
+	// What the values hold is told once per declaration, with its type
+	// parameters: the runtime derives it for each type, as deep as a
+	// value goes
+	if len(info.Declared) != 0 || len(info.Held) != 3 {
+		t.Errorf("expected the three declarations to be told, and no type, got %d and %d", len(info.Held), len(info.Declared))
+	}
+	n := info.Held["N"]
+	if n == nil || !n.Enum || n.Params != 1 || len(n.Variants) != 4 || n.Variants[0].Values[0].Code != "$0" || n.Variants[1].Values[0].Code != "N<[$0]>" {
+		t.Errorf("expected what N holds to be told, got %+v", n)
 	}
 }

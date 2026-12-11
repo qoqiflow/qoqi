@@ -353,17 +353,20 @@ Int String
 Int[Int] String[String] [Int]? [Int?]
 `)
 
-	errs := errors.NewHandler()
-	Compile(`
+	// Through a trait, the method is the one of the type the value
+	// carries
+	expectOutput(t, `
 		import std.ops.{Show};
 		struct Box<T> { item: T; }
 		impl<T> Box<T> { fn what() -> String { return "${reflect.typeOf<T>()}"; } }
 		impl<T> Show for Box<T> { fn show() -> String { return self.what(); } }
-		fn main() { println(Box<Int> { item: 1 }); }
-	`, "test.qi", errs)
-	if len(errs.Diagnostics) == 0 || errs.Diagnostics[0].Code != "E2049" || !strings.Contains(errs.Diagnostics[0].Message, "Box.show, of the trait std.ops.Show") {
-		t.Fatalf("expected E2049 for Box.show, got %v", errs.Diagnostics)
-	}
+	`, `
+		println(Box<Int> { item: 1 });
+		let shown: Show = Box<[String]> { item: [] };
+		println(shown.show());
+	`, `Int
+[String]
+`)
 }
 
 // TestUnionsAsTypeArguments checks that a union given as a type argument
@@ -412,9 +415,9 @@ func TestCallRefusals(t *testing.T) {
 	`, `Ok("a")
 Err("Acc.uni: c is Int | String, given Float")
 Ok(2)
-Err("Acc.f: g is fn, given function")
+Err("Acc.f: g is fn(Int) -> Int, given function")
 Ok(2)
-Err("Acc.box: b is Box<Int>, given Box")
+Err("Acc.box: b is Box<Int>, given Box<String>")
 Ok({total: 3})
 Err("Acc.mk is a function of the type: it is called with null, given Acc")
 `)
@@ -618,7 +621,7 @@ func TestTypeOfValue(t *testing.T) {
 		let type = reflect.typeOfValue(point);
 		println(type.fields().map(f -> f.name), type.method("sum")!.call(point, []));
 	`, `Point Struct
-Box<Any> Struct
+Box<String> Struct
 Light Enum
 [Any] Array
 Float Float
@@ -704,7 +707,7 @@ Err("K.opt: o is Int | String | Null, given Float")
 Ok("3")
 Ok("(1, \"a\")")
 Err("K.tup: p is (Int, String), given tuple")
-Ok(1) Err("Box<Int | String>.get is called on Box<Int | String>, given Box")
+Ok(1) Err("Box<Int | String>.get is called on Box<Int | String>, given Box<Float>")
 `)
 }
 
@@ -783,17 +786,18 @@ func TestMethodsCallingThoseMadeForTypes(t *testing.T) {
 true
 `)
 
-	errs := errors.NewHandler()
-	Compile(`
+	// Through a trait too
+	expectOutput(t, `
 		trait Checks { fn accepts(x: Any) -> Bool; }
 		struct Bag<T> { items: [Any]; }
 		impl<T> Bag<T> { fn has(x: Any) -> Bool { return x is T; } }
 		impl<T> Checks for Bag<T> { fn accepts(x: Any) -> Bool { return self.has(x); } }
-		fn main() { println(Bag<Int> { items: [] }.accepts(1)); }
-	`, "test.qi", errs)
-	if len(errs.Diagnostics) == 0 || errs.Diagnostics[0].Code != "E2049" {
-		t.Fatalf("expected E2049 for Bag.accepts, whose answer depends on T, got %v", errs.Diagnostics)
-	}
+	`, `
+		let c: Checks = Bag<Int> { items: [] };
+		let d: Checks = Bag<String> { items: [] };
+		println(c.accepts(1), c.accepts("a"), d.accepts(1), d.accepts("a"));
+	`, `true false false true
+`)
 }
 
 // TestDefaultsOfGenericStructs checks that the default values of the

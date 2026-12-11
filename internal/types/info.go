@@ -66,6 +66,17 @@ type Info struct {
 	// told of it (see reflect.go)
 	TypeCodes map[*ast.CallExpr][]string
 	Declared  map[string]*Declared
+	// Held is what the generic structs and enums the program tests values
+	// against hold, by name, and Traits what a value of each trait their
+	// codes name is tested against, by name (see hold)
+	Held   map[string]*Held
+	Traits map[string]string
+
+	// CodeOf gives the code of a type as it is written (see TypeCode),
+	// or "" when it names something else than the types of the program,
+	// a type parameter for one: what names, for the stages that write
+	// them, the type a value carries
+	CodeOf func(written *ast.Type) string
 }
 
 func NewInfo() *Info {
@@ -91,5 +102,7 @@ func NewInfo() *Info {
 		NarrowedNames:   make(map[*ast.BindingPattern]Type),
 		TypeCodes:       make(map[*ast.CallExpr][]string),
 		Declared:        make(map[string]*Declared),
+		Held:            make(map[string]*Held),
+		Traits:          make(map[string]string),
 	}
 }

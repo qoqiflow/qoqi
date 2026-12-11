@@ -183,9 +183,14 @@ func typeName(v Value) string {
 	case ObjTypeArray:
 		return "array"
 	case ObjTypeObject:
-		if name := (*ObjectObj)(unsafe.Pointer(v.AsHeapPtr())).shape.typeName; name != "" {
+		shape := (*ObjectObj)(unsafe.Pointer(v.AsHeapPtr())).shape
+		if name := shape.typeName; name != "" {
 			if strings.HasPrefix(name, tuplePrefix) {
 				return "tuple"
+			}
+			if shape.of != "" && !shape.variant {
+				// A struct carrying its type arguments: Box<Int>
+				return written(shape.of)
 			}
 			return name
 		}

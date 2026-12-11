@@ -2,7 +2,6 @@ package vm
 
 import (
 	"strconv"
-	"strings"
 	"unsafe"
 )
 
@@ -87,15 +86,8 @@ func (vm *VM) machineMethod(obj *ObjectObj, method string) (Value, bool) {
 		}
 	}
 
-	owner := obj.shape.root.typeName
-	if obj.shape.root.variant {
-		// "Enum.Variant": the methods are the enum's
-		if dot := strings.LastIndex(owner, "."); dot >= 0 {
-			owner = owner[:dot]
-		}
-	}
-	found, ok := kept.byName[owner+"."+method]
-	if !ok || owner == "" || chunk.Prototypes[found].UpvalueCount != 0 {
+	found, ok := kept.methodNamed(chunk, obj.shape.root, method)
+	if !ok {
 		return NewNull(), false
 	}
 	if fn := kept.funcs[found]; fn != 0 {

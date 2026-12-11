@@ -645,15 +645,16 @@ func TestCastDescriptors(t *testing.T) {
 		{"Any", "Unused", "{}"},
 		{"Shape", "Square", "{Square}"},
 		{"Int?", "Int", "int"},
-		// Generic structs: the fields that depend on the type arguments
-		{"Any", "Box<Int>", "{Box:value=int}"},
-		{"Any", "Box<[Point]>", "{Box:value=[{Point}]}"},
-		{"Any", "Pair<Int, String>", "{Pair:first=int,second=[string]}"},
-		{"Any", "Box<Box<Bool>>", "{Box:value={Box:value=bool}}"},
-		// A struct containing itself is described one level deep
-		{"Any", "List<Int>", "{List:head=int,tail=?{List}}"},
-		// No field depends on T: only the struct is verified
-		{"Any", "Tag<Int>", "{Tag}"},
+		// Generic structs: the code of the type, which a value carries
+		{"Any", "Box<Int>", "{Box#Box<Int>}"},
+		{"Any", "Box<[Point]>", "{Box#Box<[Point]>}"},
+		{"Any", "Pair<Int, String>", "{Pair#Pair<Int,String>}"},
+		{"Any", "Box<Box<Bool>>", "{Box#Box<Box<Bool>>}"},
+		{"Any", "List<Int>", "{List#List<Int>}"},
+		{"Any", "Tag<Int>", "{Tag#Tag<Int>}"},
+		// In the type of a function, by their fields, as the applications
+		// that carry out the steps of a flow know them
+		{"Any", "fn(Box<Int>) -> Int", "fn({Box:value=int})->int"},
 		// Always succeeds: nothing to verify
 		{"Int", "Any", ""},
 		{"Int", "Int?", ""},

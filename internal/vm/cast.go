@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unsafe"
 )
@@ -16,12 +17,38 @@ import (
 //	?D                           null, or what D says
 //	<D|D>                        what one of them says (a union)
 //	{A|B}                        a value of struct A or B
-//	{A:f=D,g=D}                  a value of struct A whose fields f and g match
+//	{A#C}                        a value of the generic struct A whose type,
+//	                             with its type arguments, has the code C:
+//	                             {Box#Box<Int>}
+//	{E.V|E.W#C}                  a value of the generic enum E, of the code C
+//	{A:f=D,g=D}                  in the type of a function, a struct A whose
+//	                             fields f and g are of these types
 //	fn(D,D)->D                   a function usable with that signature
 //	fn(D,...D)->void             ...variadic, returning nothing
 //
 // The fn form is also how a compiled function records its own type (in its
 // prototype), which is what a cast to a function type is compared with.
+//
+// A value of a generic struct or enum carries its type with its type
+// arguments, by its code (see Shape.of), and a test of it against {A#C}
+// compares that with the code C:
+//
+//   - a struct is of the type asked when it carries it, or when the type
+//     arguments it carries can be read as those asked: a Box<Int> is a
+//     Box<Any>, a Box<Int?> and a Box<Int|String>, a Box<Any> is never a
+//     Box<Int> (see subtypeOf);
+//   - an enum is of the type asked when it carries it, or when the values
+//     it holds are of the types the variant has there: a value of an enum
+//     is never changed, so Option.Some(1), made as an Option<Int>, is also
+//     an Option<Int?> and an Option<Any>;
+//   - a value whose type arguments nothing says (made of data, or by code
+//     compiled for any type), and a struct asked of a type whose type
+//     arguments name a trait, are told by what they hold, as an enum is.
+//
+// What a value of a generic type holds is derived, for the type asked,
+// from what the program says its declaration holds (Chunk.Held), when a
+// value is tested against it: a type made of ever larger ones of itself
+// is followed as deep as the value goes, and no deeper.
 
 // castType is a parsed cast descriptor.
 type castType struct {
@@ -29,10 +56,25 @@ type castType struct {
 	text   string      // the descriptor this was parsed from
 	elem   *castType   // array elements, the value of an optional, or what a fn returns
 	names  []string    // struct: the accepted struct names
-	fields []castField // struct: fields to verify
+	fields []castField // struct: its fields, in the type of a function
+	of     string      // struct: the code of the type, of a generic one
+
+	// struct, made of a code (see VM.codeCast): the struct or enum whose
+	// values it accepts, and its type arguments
+	base string
+	args []*castType
+
+	// struct: where what the values of of hold is looked up, and what
+	// was found there, by variant (see heldBy)
+	vm        *VM
+	held      map[string]heldFields
+	heldChunk *Chunk
 
 	params   []*castType // fn: parameter types; union: its members
 	variadic bool        // fn: the last parameter takes any number of arguments
+
+	// fn, of no machine: the signatures of functions read, by text
+	signatures map[string]*castType
 }
 
 type castField struct {
@@ -162,16 +204,25 @@ func parseCastFn(s string) (*castType, string, error) {
 	return typ, rest, nil
 }
 
-// parseCastStruct parses the inside of {A|B} or {A:f=D,g=D}.
+// parseCastStruct parses the inside of {A|B}, {A#C} or {A:f=D,g=D}.
 func parseCastStruct(s string) (*castType, string, error) {
 	typ := &castType{kind: "struct"}
 
-	end := strings.IndexAny(s, ":}")
+	end := strings.IndexAny(s, ":}#")
 	if end < 0 {
 		return nil, "", fmt.Errorf("invalid cast descriptor near %q", s)
 	}
 	if end > 0 {
 		typ.names = strings.Split(s[:end], "|")
+	}
+	if s[end] == '#' {
+		// The code of the type, to the end: it holds no brace
+		closing := strings.IndexByte(s, '}')
+		if closing < 0 || closing == end+1 || end == 0 {
+			return nil, "", fmt.Errorf("invalid cast descriptor near %q", s)
+		}
+		typ.of = s[end+1 : closing]
+		return typ, s[closing+1:], nil
 	}
 	if s[end] == '}' {
 		return typ, s[end+1:], nil
@@ -236,6 +287,12 @@ func (t *castType) String() string {
 		}
 		return strings.Join(members, " | ")
 	case "struct":
+		if t.of != "" {
+			return written(t.of)
+		}
+		if t.base != "" {
+			return written(t.base)
+		}
 		if len(t.names) == 0 {
 			return "a type nothing implements"
 		}
@@ -264,7 +321,7 @@ func (t *castType) tuple() string {
 // variant holds, its place.
 func (t *castType) fieldName(name string) string {
 	if name != "" && name[0] >= '0' && name[0] <= '9' {
-		if t.tuple() != "" {
+		if strings.HasPrefix(t.of, tuplePrefix) {
 			return "item " + name
 		}
 		return "value " + name
@@ -294,7 +351,7 @@ func (t *castType) matches(v Value) bool {
 		return isHeap && (heapKind == ObjTypeFunction || heapKind == ObjTypeExternFunction)
 	case "fn":
 		return isHeap && (heapKind == ObjTypeFunction || heapKind == ObjTypeExternFunction) &&
-			t.signatureMismatch(functionSignature(v)) == ""
+			t.signatureFits(functionSignature(v))
 	case "optional":
 		return v.IsNull() || t.elem.matches(v)
 	case "union":
@@ -320,21 +377,294 @@ func (t *castType) matches(v Value) bool {
 			return false
 		}
 		obj := (*ObjectObj)(unsafe.Pointer(v.AsHeapPtr()))
-		if !t.names_(obj.shape.typeName) {
+		if !t.accepts(obj.shape) {
 			return false
 		}
-		for _, field := range t.fields {
-			value, present := obj.Get(field.name)
-			if !present {
-				value = NewNull()
-			}
-			if !field.typ.matches(value) {
-				return false
-			}
-		}
-		return true
+		ok, _ := t.typed(obj, false)
+		return ok
 	}
 	return false
+}
+
+// checking is a value being told by what it holds against a type: one
+// that holds itself is of the type if the rest of it is.
+type checking struct {
+	obj *ObjectObj
+	typ *castType
+}
+
+// typed reports whether an object of one of the names of a struct type is
+// of the type, with its type arguments (see the rules at the top of this
+// file), and, when asked to explain, why it is not: "" when nothing more
+// is to be said than that it is not.
+func (t *castType) typed(obj *ObjectObj, explain bool) (bool, string) {
+	if t.of == "" || obj.shape.of == t.of {
+		return true, ""
+	}
+	if t.vm == nil {
+		return false, ""
+	}
+	if obj.shape.of != "" && !obj.shape.variant && !strings.Contains(t.of, "trait:") {
+		return t.vm.codeCast(obj.shape.of).subtypeOf(t.vm.codeCast(t.of)), ""
+	}
+
+	fields, ok := t.heldBy(variantOf(obj.shape))
+	if !ok {
+		return false, "nothing says what it holds"
+	}
+	if len(fields) == 0 {
+		return true, ""
+	}
+	key := checking{obj, t}
+	if t.vm.checking[key] {
+		return true, ""
+	}
+	if t.vm.checking == nil {
+		t.vm.checking = make(map[checking]bool)
+	}
+	t.vm.checking[key] = true
+	defer delete(t.vm.checking, key)
+	for _, field := range fields {
+		value, present := obj.Get(field.name)
+		if !present {
+			value = NewNull()
+		}
+		if !explain {
+			if !field.typ.matches(value) {
+				return false, ""
+			}
+		} else if why := field.typ.mismatch(value); why != "" {
+			return false, fmt.Sprintf("%s: %s", t.fieldName(field.name), why)
+		}
+	}
+	return true, ""
+}
+
+// variantOf is the name of the variant a value of an enum is, "" for a
+// value of a struct.
+func variantOf(shape *Shape) string {
+	if !shape.variant {
+		return ""
+	}
+	return shape.typeName[strings.LastIndexByte(shape.typeName, '.')+1:]
+}
+
+// declarationOf is the name of the struct or enum the values of a shape
+// are of.
+func declarationOf(shape *Shape) string {
+	if !shape.variant {
+		return shape.typeName
+	}
+	return shape.typeName[:max(strings.LastIndexByte(shape.typeName, '.'), 0)]
+}
+
+// accepts reports whether a struct type takes the values of a shape by
+// their name: one of its names, or, of a type made of a code, any value
+// of its declaration.
+func (t *castType) accepts(shape *Shape) bool {
+	if t.base != "" {
+		return declarationOf(shape) == t.base
+	}
+	return t.names_(shape.typeName)
+}
+
+// heldBy is what a value of a generic struct type holds, of the variant
+// named for an enum: its fields, or its values by place, with the types
+// they have for the type arguments of its code. Only those whose types
+// name a type parameter are there. It reports false when the program
+// says nothing of the declaration. What is found is kept with the type.
+func (t *castType) heldBy(variant string) ([]castField, bool) {
+	vm := t.vm
+	if vm == nil || vm.chunk == nil {
+		return nil, false
+	}
+	if t.heldChunk != vm.chunk {
+		t.held = make(map[string]heldFields)
+		t.heldChunk = vm.chunk
+	}
+	if found, done := t.held[variant]; done {
+		return found.fields, found.known
+	}
+
+	var found heldFields
+	name, args := codeArgs(t.of)
+	if decl := vm.chunk.Held[name]; decl != nil && len(args) == decl.Params {
+		values, known := decl.Fields, !decl.Enum
+		for _, v := range decl.Variants {
+			if v.Name == variant {
+				values, known = v.Values, true
+			}
+		}
+		found.known = known
+		for _, v := range values {
+			found.fields = append(found.fields, castField{name: v.Name, typ: vm.codeCast(withArgs(v.Code, args))})
+		}
+	}
+	t.held[variant] = found
+	return found.fields, found.known
+}
+
+// heldFields is what heldBy found for a type.
+type heldFields struct {
+	fields []castField
+	known  bool
+}
+
+// codeArgs splits the code of a struct or an enum into its name and the
+// codes of its type arguments.
+func codeArgs(code string) (string, []string) {
+	open := strings.IndexByte(code, '<')
+	if open <= 0 || !strings.HasSuffix(code, ">") {
+		return code, nil
+	}
+	return code[:open], splitCodes(code[open+1:len(code)-1], ',')
+}
+
+// withArgs is a code of what a generic type holds (see HeldDecl) with the
+// codes of its type arguments for $0, $1 and so on.
+func withArgs(held string, args []string) string {
+	if !strings.Contains(held, "$") {
+		return held
+	}
+	var b strings.Builder
+	for i := 0; i < len(held); i++ {
+		if held[i] != '$' {
+			b.WriteByte(held[i])
+			continue
+		}
+		end := i + 1
+		for end < len(held) && held[end] >= '0' && held[end] <= '9' {
+			end++
+		}
+		n, err := strconv.Atoi(held[i+1 : end])
+		if err != nil || n >= len(args) {
+			b.WriteString("Any")
+		} else {
+			b.WriteString(args[n])
+		}
+		i = end - 1
+	}
+	return b.String()
+}
+
+// codeCast is the type a code stands for, as a cast descriptor would
+// parse to (see types/reflect.go for codes): a struct or an enum as one
+// accepting the values of its declaration, of the code when it has type
+// arguments; a trait as what the program says its values are tested
+// against. Each code is read once.
+func (vm *VM) codeCast(code string) *castType {
+	key := "#" + code
+	if typ, cached := vm.castTypes[key]; cached {
+		return typ
+	}
+	typ := vm.readCode(code)
+	typ.text = key
+	vm.castTypes[key] = typ
+	return typ
+}
+
+func (vm *VM) readCode(code string) *castType {
+	switch code {
+	case "Int", "Float", "String", "Bool", "Null", "Any":
+		return &castType{kind: strings.ToLower(code)}
+	case "fn":
+		return &castType{kind: "function"}
+	}
+	switch {
+	case strings.HasPrefix(code, "fn("):
+		// Of a value, any function; of a type argument carried, this one
+		// alone (see subtypeOf)
+		return &castType{kind: "function"}
+	case strings.HasPrefix(code, "?"):
+		return &castType{kind: "optional", elem: vm.codeCast(code[1:])}
+	case strings.HasPrefix(code, "[") && strings.HasSuffix(code, "]"):
+		return &castType{kind: "array", elem: vm.codeCast(code[1 : len(code)-1])}
+	case strings.HasPrefix(code, "(") && strings.HasSuffix(code, ")"):
+		typ := &castType{kind: "union"}
+		for _, member := range splitCodes(code[1:len(code)-1], '|') {
+			typ.params = append(typ.params, vm.codeCast(member))
+		}
+		return typ
+	case strings.HasPrefix(code, "trait:"):
+		if vm.chunk != nil {
+			if descriptor, ok := vm.chunk.Traits[code[len("trait:"):]]; ok {
+				if typ, err := vm.castTypeFor(descriptor); err == nil {
+					return typ
+				}
+			}
+		}
+		return &castType{kind: "struct", vm: vm}
+	}
+	name, args := codeArgs(code)
+	typ := &castType{kind: "struct", base: name, vm: vm}
+	if len(args) > 0 {
+		typ.of = code
+		for _, arg := range args {
+			typ.args = append(typ.args, vm.codeCast(arg))
+		}
+	}
+	return typ
+}
+
+// naming is the member of a union, or of a union or an optional in it,
+// that is the struct type accepting values of a shape: nil if there is
+// none.
+func (t *castType) naming(shape *Shape) *castType {
+	switch t.kind {
+	case "struct":
+		if t.accepts(shape) {
+			return t
+		}
+	case "optional":
+		return t.elem.naming(shape)
+	case "union":
+		for _, member := range t.params {
+			if found := member.naming(shape); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
+// only is the member of a union, or of a union or an optional in it,
+// that alone takes values of the kind of a value, whatever they hold:
+// the struct type of its name, the one array type, the one function
+// type. nil if there is none, or more than one.
+func (t *castType) only(v Value) *castType {
+	heapKind, isHeap := heapType(v)
+	if !isHeap {
+		return nil
+	}
+	if heapKind == ObjTypeObject {
+		return t.naming((*ObjectObj)(unsafe.Pointer(v.AsHeapPtr())).shape)
+	}
+	var found *castType
+	count := 0
+	var visit func(*castType)
+	visit = func(member *castType) {
+		switch member.kind {
+		case "optional":
+			visit(member.elem)
+		case "union":
+			for _, inner := range member.params {
+				visit(inner)
+			}
+		case "array":
+			if heapKind == ObjTypeArray {
+				found, count = member, count+1
+			}
+		case "fn":
+			if heapKind == ObjTypeFunction || heapKind == ObjTypeExternFunction {
+				found, count = member, count+1
+			}
+		}
+	}
+	visit(t)
+	if count != 1 {
+		return nil
+	}
+	return found
 }
 
 // names_ reports whether a struct type accepts values of the type named.
@@ -390,14 +720,10 @@ func (t *castType) mismatch(v Value) string {
 
 	case "union":
 		// A value of one of the types, wrong inside, is told why: of the
-		// variant of an enum it is, of the struct it is
-		if isHeap && heapKind == ObjTypeObject {
-			name := (*ObjectObj)(unsafe.Pointer(v.AsHeapPtr())).shape.typeName
-			for _, member := range t.params {
-				if member.kind == "struct" && member.names_(name) {
-					return member.mismatch(v)
-				}
-			}
+		// variant of an enum it is, of the struct it is, of the one array
+		// or function type there, however deep in unions and optionals
+		if member := t.only(v); member != nil {
+			return member.mismatch(v)
 		}
 
 	case "array":
@@ -417,19 +743,12 @@ func (t *castType) mismatch(v Value) string {
 			break
 		}
 		obj := (*ObjectObj)(unsafe.Pointer(v.AsHeapPtr()))
-		if !t.names_(obj.shape.typeName) {
+		if !t.accepts(obj.shape) {
 			break
 		}
-		for _, field := range t.fields {
-			value, present := obj.Get(field.name)
-			if !present {
-				value = NewNull()
-			}
-			if why := field.typ.mismatch(value); why != "" {
-				return fmt.Sprintf("%s: %s", t.fieldName(field.name), why)
-			}
+		if ok, why := t.typed(obj, true); ok || why != "" {
+			return why
 		}
-		return ""
 	}
 
 	if ok {
@@ -453,14 +772,49 @@ func (t *castType) signatureMismatch(signature string) string {
 	if signature == "" {
 		return "the function has no recorded type"
 	}
-	actual, err := parseCastType(signature)
-	if err != nil || actual.kind != "fn" {
+	actual := t.signature(signature)
+	if actual == nil {
 		return "the function has no usable type"
 	}
 	if !actual.usableAs(t) {
 		return fmt.Sprintf("it is a %s", actual)
 	}
 	return ""
+}
+
+// signatureFits reports whether a function with the given signature can
+// be used as a function of type t, making nothing to say why not.
+func (t *castType) signatureFits(signature string) bool {
+	actual := t.signature(signature)
+	return actual != nil && actual.usableAs(t)
+}
+
+// signature is the type a function records of itself, read: nil when it
+// records none it can be used by. A function is asked many times, of few
+// types: each is read once, by the machine or by the type asking.
+func (t *castType) signature(signature string) *castType {
+	if signature == "" {
+		return nil
+	}
+	if t.vm != nil {
+		actual, err := t.vm.castTypeFor(signature)
+		if err != nil || actual.kind != "fn" {
+			return nil
+		}
+		return actual
+	}
+	if t.signatures == nil {
+		t.signatures = make(map[string]*castType)
+	}
+	actual, read := t.signatures[signature]
+	if !read {
+		actual, _ = parseCastType(signature)
+		if actual != nil && actual.kind != "fn" {
+			actual = nil
+		}
+		t.signatures[signature] = actual
+	}
+	return actual
 }
 
 // usableAs reports whether a function of type f can stand in for one of
@@ -479,8 +833,10 @@ func (f *castType) usableAs(want *castType) bool {
 }
 
 // subtypeOf reports whether every value of type t is also one of type u.
+// Of types made of codes, it says whether a value carrying the first can
+// be read as one of the second.
 func (t *castType) subtypeOf(u *castType) bool {
-	if u.kind == "any" {
+	if u.kind == "any" || t == u {
 		return true
 	}
 	if t.kind == "union" {
@@ -515,9 +871,25 @@ func (t *castType) subtypeOf(u *castType) bool {
 	switch t.kind {
 	case "array":
 		return t.elem.subtypeOf(u.elem)
+	case "function":
+		// Two function types of codes are told apart by their codes
+		return !strings.HasPrefix(t.text, "#fn(") || !strings.HasPrefix(u.text, "#fn(") || t.text == u.text
 	case "fn":
 		return t.usableAs(u)
 	case "struct":
+		if t.base != "" || u.base != "" {
+			// Of codes: the same declaration, each type argument read as
+			// the one asked
+			if t.base != u.base || len(t.args) != len(u.args) {
+				return false
+			}
+			for i, arg := range t.args {
+				if !arg.subtypeOf(u.args[i]) {
+					return false
+				}
+			}
+			return true
+		}
 		if len(t.names) == 0 {
 			return false
 		}
@@ -554,7 +926,57 @@ func (vm *VM) cast(v Value, descriptor string) (Value, error) {
 	if err != nil {
 		return NewNull(), err
 	}
+	return vm.castTo(v, typ)
+}
 
+// selfType is the type of a test written in a method compiled for any
+// type of a generic struct or enum, for the value it is called on: the
+// descriptor is "#", the names of the type parameters of the impl, "="
+// and the code of the type with $0, $1 for them ("#T=[$0]"), which the
+// type arguments the value carries say. A value that carries none, made
+// of data (the fields of a flow, what a step returned), is what it is
+// known as everywhere: the type for any, Box<Any>, of which T is Any.
+func (vm *VM) selfType(descriptor string, self Value) (*castType, error) {
+	_, code, ok := strings.Cut(strings.TrimPrefix(descriptor, "#"), "=")
+	if !ok || !strings.HasPrefix(descriptor, "#") {
+		return nil, fmt.Errorf("invalid cast descriptor %q", descriptor)
+	}
+	var args []string
+	if obj := objectOf(self); obj != nil {
+		_, args = codeArgs(obj.shape.of)
+	}
+	return vm.codeCast(withArgs(code, args)), nil
+}
+
+// carry makes a value of a generic struct, made in a method compiled for
+// any type, carry the type it is of: the descriptor is as selfType reads
+// it, of the type made. Of a self that carries no type arguments, the
+// value carries none either.
+func (vm *VM) carry(v Value, descriptor string, self Value) {
+	obj, owner := objectOf(v), objectOf(self)
+	if obj == nil || owner == nil || owner.shape.of == "" {
+		return
+	}
+	_, code, ok := strings.Cut(descriptor, "=")
+	if !ok {
+		return
+	}
+	_, args := codeArgs(owner.shape.of)
+	vm.stamp(obj, withArgs(code, args))
+}
+
+// stamp makes an object carry the type of a code, the fields it has kept
+// as they are.
+func (vm *VM) stamp(obj *ObjectObj, of string) {
+	shape := vm.heap.RootShapeOf(obj.shape.typeName, obj.shape.variant, of)
+	for _, key := range obj.shape.keys {
+		shape = shape.with(key)
+	}
+	obj.shape = shape
+}
+
+// castTo is cast, of a type already read.
+func (vm *VM) castTo(v Value, typ *castType) (Value, error) {
 	why := typ.mismatch(v)
 	if why == "" {
 		return v, nil
@@ -578,6 +1000,23 @@ func (vm *VM) castTypeFor(descriptor string) (*castType, error) {
 	if err != nil {
 		return nil, err
 	}
+	typ.bind(vm)
 	vm.castTypes[descriptor] = typ
 	return typ, nil
+}
+
+// bind tells the struct types of a descriptor where the declarations of
+// the types are found.
+func (t *castType) bind(vm *VM) {
+	if t == nil {
+		return
+	}
+	t.vm = vm
+	t.elem.bind(vm)
+	for _, param := range t.params {
+		param.bind(vm)
+	}
+	for _, field := range t.fields {
+		field.typ.bind(vm)
+	}
 }

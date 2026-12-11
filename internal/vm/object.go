@@ -264,6 +264,13 @@ type Shape struct {
 	typeName string
 	variant  bool
 
+	// The type the objects are values of with its type arguments, by its
+	// code (see types/reflect.go): "Box<Int>" for a Box<Int>, and for
+	// Option.Some(1) "Option<Int>". Empty for a type that has none, and
+	// for a value of a generic type whose arguments nothing says: one
+	// made of data, or by code compiled for any type.
+	of string
+
 	// The shape of a value of that type without fields yet: where every
 	// one of them starts, and where taking a field away starts again from
 	root *Shape
@@ -284,8 +291,8 @@ type Shape struct {
 
 // newRootShape makes the shape of the values of a type before they are
 // given a field.
-func newRootShape(typeName string, variant bool) *Shape {
-	shape := &Shape{index: map[string]int{}, typeName: typeName, variant: variant}
+func newRootShape(typeName string, variant bool, of string) *Shape {
+	shape := &Shape{index: map[string]int{}, typeName: typeName, variant: variant, of: of}
 	shape.root = shape
 	return shape
 }
@@ -300,6 +307,7 @@ func (s *Shape) with(key string) *Shape {
 		index:    make(map[string]int, len(s.keys)+1),
 		typeName: s.typeName,
 		variant:  s.variant,
+		of:       s.of,
 		root:     s.root,
 	}
 	for name, slot := range s.index {

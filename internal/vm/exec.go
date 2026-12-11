@@ -107,6 +107,21 @@ func (kept *chunkCache) method(chunk *Chunk, root *Shape, number int32, nameCons
 		root.methods = append(root.methods, make([]int32, int(number)+1-len(root.methods))...)
 	}
 
+	index := int32(noMethod)
+	if found, ok := kept.methodNamed(chunk, root, chunk.StringPool[intOf(chunk.Constants[nameConst])]); ok {
+		index = int32(found)
+	}
+	root.methods[number] = index + 2
+	return index
+}
+
+// methodNamed is the function that is the method of a name for the values
+// that start with a shape. Of a generic type whose type arguments the
+// values carry, it is the one made for them, when the method was made
+// again for each ("Box.get$Box<Int>", see monomorph/methods.go); the one
+// made for any ("Box.get") otherwise, which is also the one of a value
+// whose type arguments nothing says.
+func (kept *chunkCache) methodNamed(chunk *Chunk, root *Shape, name string) (int, bool) {
 	owner := root.typeName
 	if root.variant {
 		// "Enum.Variant": the methods are the enum's
@@ -114,14 +129,21 @@ func (kept *chunkCache) method(chunk *Chunk, root *Shape, number int32, nameCons
 			owner = owner[:dot]
 		}
 	}
-	index := int32(noMethod)
-	name := chunk.StringPool[intOf(chunk.Constants[nameConst])]
-	if found, ok := kept.byName[owner+"."+name]; ok && owner != "" && chunk.Prototypes[found].UpvalueCount == 0 {
-		index = int32(found)
+	if owner == "" {
+		return 0, false
 	}
-	root.methods[number] = index + 2
-	return index
+	if root.of != "" {
+		if found, ok := kept.byName[owner+"."+name+CopyMark+root.of]; ok && chunk.Prototypes[found].UpvalueCount == 0 {
+			return found, true
+		}
+	}
+	found, ok := kept.byName[owner+"."+name]
+	return found, ok && chunk.Prototypes[found].UpvalueCount == 0
 }
+
+// CopyMark is what follows, in the name of a function, the name of the
+// one it is a copy of, made for types: "first$Int", "Box.get$Box<Int>".
+const CopyMark = "$"
 
 // caseOf is where the SWITCH at an instruction goes on for a value: the
 // case of its type, or the place for none of them. It is kept out of the
@@ -1627,7 +1649,7 @@ func (vm *VM) loop(base int) (Value, error) {
 				// What the values made here start as, found once
 				known.shape = vm.heap.rootShape
 				if kind := instr.C & ObjectKindMask; kind == ObjectIsNamed || kind == ObjectIsVariant {
-					known.shape = vm.heap.RootShape(cur.chunk.StringPool[intOf(cur.consts[instr.B])], kind == ObjectIsVariant)
+					known.shape = vm.heap.MadeShape(cur.chunk.StringPool[intOf(cur.consts[instr.B])], kind == ObjectIsVariant)
 				}
 			}
 			if instr.C&ObjectIsConstant != 0 {

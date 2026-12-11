@@ -1236,7 +1236,7 @@ func TestRuntimeErrorsPointAtSource(t *testing.T) {
 		{"cast of an array of functions", "let v: [Any] = [toString, 3];\nlet fs = (v as [fn(Any) -> String]).len();\nreturn 0;", "element 1: Int is not a fn(Any) -> String", 4},
 		{"cast of an array with a wrong element", "let v: [Any] = [1, \"two\", 3];\nlet xs = (v as [Int]).len();\nreturn 0;", "cannot cast array to [Int]: element 1: String is not an Int", 4},
 		{"cast of a nested array", "let v: [[Any]] = [[1], [true]];\nlet xs = (v as [[Int]]).len();\nreturn 0;", "element 1: element 0: Bool is not an Int", 4},
-		{"cast of a generic struct with another argument", "let v: Any = Holder<String> { item: \"s\" };\nlet h = (v as Holder<Int>).item;\nreturn 0;", "cannot cast Holder to Holder: field 'item': String is not an Int", 4},
+		{"cast of a generic struct with another argument", "let v: Any = Holder<String> { item: \"s\" };\nlet h = (v as Holder<Int>).item;\nreturn 0;", "cannot cast Holder<String> to Holder<Int>", 4},
 		{"cast of an array of the wrong structs", "let v: [Any] = [Empty {}, Other {}];\nlet xs = (v as [Empty]).len();\nreturn 0;", "element 1: Other is not an Empty", 4},
 	}
 

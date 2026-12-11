@@ -10,41 +10,54 @@ import (
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
-// The types a program looks at as values are told to the runtime.
+// The types the runtime is told of.
 //
-// The checker finds them: what the calls of a generic extern function are
-// for, std.reflect.codeOf<Config>(), and the structs and enums these name
-// (see types/reflect.go). Here each becomes a declaration of the
-// bytecode. The default value of a field, and each annotation, is an
-// expression: the runtime has it as a function of its own, written here,
-// which it calls when it needs the value. A program that looks at no type
-// has none of this.
+// The checker finds them (see types/reflect.go). Those a program looks at
+// as values: what the calls of a generic extern function are for,
+// std.reflect.codeOf<Config>(), and the structs and enums these name.
+// Here each becomes a declaration of the bytecode. The default value of a
+// field, and each annotation, is an expression: the runtime has it as a
+// function of its own, written here, which it calls when it needs the
+// value. And the generic types a program tests values against, `value is
+// Box<Int>`: of these only what their fields hold is told, and nothing is
+// written. A program that does neither has none of this.
 
 // reflectPrefix starts the names of the functions written here.
 const reflectPrefix = types.ReflectPrefix
 
-// declareTypes writes the functions of the types the checker found, adds
-// them to the program, and returns what the bytecode says of the types.
-// Callers says whether it wrote any that calls a method: such a call may
-// be of a method made again for each type, made then (see
-// monomorph/methods.go).
-func declareTypes(prog *ast.Program, info *types.Info, callers *bool) map[string]*vm.TypeDecl {
-	if len(info.Declared) == 0 {
-		return nil
-	}
+// teller tells the runtime of the types of a program, as the checker
+// finds them: again each time more of the program is made, for the types
+// found since.
+type teller struct {
+	prog   *ast.Program
+	made   int
+	decls  map[string]*vm.TypeDecl
+	held   map[string]*vm.HeldDecl
+	traits map[string]string
+}
+
+// tell declares the types the checker found that were not declared yet,
+// or were for less, and adds to the program the functions of those the
+// program looks at. It reports whether it wrote any function, and, in
+// callers, whether one of them calls a method. Shapes says that only what
+// the types hold is told, of all: once the program is compiled, nothing
+// more is written for it.
+func (t *teller) tell(info *types.Info, shapes bool, callers *bool) bool {
 	codes := make([]string, 0, len(info.Declared))
 	for code := range info.Declared {
 		codes = append(codes, code)
 	}
 	sort.Strings(codes)
 
-	made := 0
+	prog := t.prog
+	wrote := false
 	write := func(module, need, what string, returns *ast.Type, value ast.Expr, cloner *ast.Cloner) string {
-		made++
+		t.made++
+		wrote = true
 		at := ast.BaseNode{Pos: value.Token().Pos, Tok: value.Token()}
 		fn := &ast.FnDecl{
 			BaseNode:   at,
-			Name:       fmt.Sprintf("%s%d", reflectPrefix, made),
+			Name:       fmt.Sprintf("%s%d", reflectPrefix, t.made),
 			CopyOf:     what,
 			Reflects:   need,
 			ReturnType: cloner.Type(returns),
@@ -70,15 +83,24 @@ func declareTypes(prog *ast.Program, info *types.Info, callers *bool) map[string
 		return names
 	}
 
-	decls := make(map[string]*vm.TypeDecl, len(codes))
+	if t.decls == nil {
+		t.decls = make(map[string]*vm.TypeDecl, len(codes))
+	}
 	for _, code := range codes {
 		d := info.Declared[code]
+		looked := !shapes
+		if told := t.decls[code]; told != nil && (told.Looked || !looked) {
+			continue
+		}
 		decl := &vm.TypeDecl{
-			Code:        d.Code,
-			Name:        d.Name,
-			Args:        d.Args,
-			Enum:        d.Enum,
-			Annotations: annotations(d.Module, d.Name, d.Annotations),
+			Code:   d.Code,
+			Name:   d.Name,
+			Args:   d.Args,
+			Enum:   d.Enum,
+			Looked: looked,
+		}
+		if looked {
+			decl.Annotations = annotations(d.Module, d.Name, d.Annotations)
 		}
 		var fields []*ast.Field
 		if !d.Enum {
@@ -86,12 +108,14 @@ func declareTypes(prog *ast.Program, info *types.Info, callers *bool) map[string
 		}
 		for i, field := range d.Fields {
 			f := vm.FieldDecl{
-				Name:        field.Name,
-				Code:        field.Code,
-				Private:     field.Private,
-				Annotations: annotations(d.Module, d.Name+"."+field.Name, field.Annotations),
+				Name:    field.Name,
+				Code:    field.Code,
+				Private: field.Private,
 			}
-			if field.Default != nil && i < len(fields) {
+			if looked {
+				f.Annotations = annotations(d.Module, d.Name+"."+field.Name, field.Annotations)
+			}
+			if looked && field.Default != nil && i < len(fields) {
 				// For a generic struct, written for the types of this one
 				f.Default = write(d.Module, types.NeedDefaults, "the default value of "+d.Name+"."+field.Name, fields[i].Type, field.Default, &ast.Cloner{Types: d.Subst})
 			}
@@ -101,6 +125,9 @@ func declareTypes(prog *ast.Program, info *types.Info, callers *bool) map[string
 			decl.Variants = append(decl.Variants, vm.VariantDecl{Name: variant.Name, Values: variant.Values})
 		}
 		for _, m := range d.Methods {
+			if !looked {
+				break
+			}
 			method := vm.MethodDecl{
 				Name:    m.Name,
 				Returns: m.Returns,
@@ -115,18 +142,50 @@ func declareTypes(prog *ast.Program, info *types.Info, callers *bool) map[string
 			// What is not pub is called only in its module, or in the
 			// program's own, as written
 			if !m.Generic && (m.Public || d.Module == "") {
-				made++
-				fn := methodCaller(fmt.Sprintf("%s%d", reflectPrefix, made), d, m)
+				t.made++
+				wrote = true
+				fn := methodCaller(fmt.Sprintf("%s%d", reflectPrefix, t.made), d, m)
 				prog.Decls = append(prog.Decls, fn)
 				method.Call = fn.Name
 				*callers = true
 			}
 			decl.Methods = append(decl.Methods, method)
 		}
-		decl.Traits = d.Traits
-		decls[code] = decl
+		if looked {
+			decl.Traits = d.Traits
+		}
+		t.decls[code] = decl
 	}
-	return decls
+	t.hold(info)
+	return wrote
+}
+
+// hold tells the runtime what the generic types the program tests values
+// against hold, and the traits their codes name (see types.Held).
+func (t *teller) hold(info *types.Info) {
+	for name, h := range info.Held {
+		if t.held == nil {
+			t.held = make(map[string]*vm.HeldDecl)
+		}
+		decl := &vm.HeldDecl{Name: h.Name, Params: h.Params, Enum: h.Enum}
+		for _, f := range h.Fields {
+			decl.Fields = append(decl.Fields, vm.HeldValue{Name: f.Name, Code: f.Code})
+		}
+		for _, v := range h.Variants {
+			variant := vm.HeldVariant{Name: v.Name}
+			for _, value := range v.Values {
+				variant.Values = append(variant.Values, vm.HeldValue{Name: value.Name, Code: value.Code})
+			}
+			decl.Variants = append(decl.Variants, variant)
+		}
+		t.held[name] = decl
+	}
+	for name, descriptor := range info.Traits {
+		if t.traits == nil {
+			t.traits = make(map[string]string)
+		}
+		t.traits[name] = descriptor
+	}
 }
 
 // askedOfTypes finds what the program asks of its types beyond what they

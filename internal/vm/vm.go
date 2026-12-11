@@ -55,9 +55,12 @@ type VM struct {
 	// were found in (see native_reflect.go)
 	reflected      map[string]int
 	reflectedChunk *Chunk
+	arity          map[string]int // The type parameters of the types told, by name
+	arityChunk     *Chunk
 	debugHook      DebugHook            // Optional debug hook
 	out            io.Writer            // Destination of print/println
 	castTypes      map[string]*castType // Parsed cast descriptors, by text
+	checking       map[checking]bool    // The values being told by what they hold
 
 	externSignatures map[string]string // Declared types of external functions
 
@@ -269,13 +272,22 @@ func (vm *VM) registerBuiltins() {
 
 	// __cast intrinsic: `value as Type`. Returns the value if it is what
 	// the descriptor says, fails otherwise.
+	// A third argument is the value whose type arguments the type is
+	// read from (see VM.selfType).
 	vm.RegisterExtern("__cast", func(vm *VM, args []Value) (Value, error) {
-		if len(args) != 2 {
-			return NewNull(), fmt.Errorf("__cast expects 2 arguments, got %d", len(args))
+		if len(args) != 2 && len(args) != 3 {
+			return NewNull(), fmt.Errorf("__cast expects 2 or 3 arguments, got %d", len(args))
 		}
 		descriptor, ok := stringValue(args[1])
 		if !ok {
 			return NewNull(), fmt.Errorf("__cast expects a type descriptor")
+		}
+		if len(args) == 3 {
+			typ, err := vm.selfType(descriptor, args[2])
+			if err != nil {
+				return NewNull(), err
+			}
+			return vm.castTo(args[0], typ)
 		}
 		return vm.cast(args[0], descriptor)
 	})
@@ -283,18 +295,39 @@ func (vm *VM) registerBuiltins() {
 	// __is intrinsic: `value is Type`. True if the value is what the
 	// descriptor says.
 	vm.RegisterExtern("__is", func(vm *VM, args []Value) (Value, error) {
-		if len(args) != 2 {
-			return NewNull(), fmt.Errorf("__is expects 2 arguments, got %d", len(args))
+		if len(args) != 2 && len(args) != 3 {
+			return NewNull(), fmt.Errorf("__is expects 2 or 3 arguments, got %d", len(args))
 		}
 		descriptor, ok := stringValue(args[1])
 		if !ok {
 			return NewNull(), fmt.Errorf("__is expects a type descriptor")
+		}
+		if len(args) == 3 {
+			typ, err := vm.selfType(descriptor, args[2])
+			if err != nil {
+				return NewNull(), err
+			}
+			return NewBool(typ.matches(args[0])), nil
 		}
 		typ, err := vm.castTypeFor(descriptor)
 		if err != nil {
 			return NewNull(), err
 		}
 		return NewBool(typ.matches(args[0])), nil
+	})
+
+	// __carry intrinsic: a value made in a method compiled for any type,
+	// given the type it is of, read from the type arguments self carries
+	vm.RegisterExtern("__carry", func(vm *VM, args []Value) (Value, error) {
+		if len(args) != 3 {
+			return NewNull(), fmt.Errorf("__carry expects 3 arguments, got %d", len(args))
+		}
+		descriptor, ok := stringValue(args[1])
+		if !ok {
+			return NewNull(), fmt.Errorf("__carry expects a type descriptor")
+		}
+		vm.carry(args[0], descriptor, args[2])
+		return args[0], nil
 	})
 
 	// __slice: items[1..3], the part of an array or a text a range takes

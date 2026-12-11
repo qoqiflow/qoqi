@@ -120,7 +120,7 @@ func (vm *VM) compiledNEWOBJ(kept *chunkCache, pc int, instr Instr) error {
 	if known.shape == nil {
 		known.shape = vm.heap.rootShape
 		if kind := instr.C & ObjectKindMask; kind == ObjectIsNamed || kind == ObjectIsVariant {
-			known.shape = vm.heap.RootShape(vm.chunk.StringPool[intOf(vm.chunk.Constants[instr.B])], kind == ObjectIsVariant)
+			known.shape = vm.heap.MadeShape(vm.chunk.StringPool[intOf(vm.chunk.Constants[instr.B])], kind == ObjectIsVariant)
 		}
 	}
 	if instr.C&ObjectIsConstant != 0 {
