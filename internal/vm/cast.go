@@ -33,17 +33,19 @@ import (
 // arguments, by its code (see Shape.of), and a test of it against {A#C}
 // compares that with the code C:
 //
-//   - a struct is of the type asked when it carries it, or when the type
-//     arguments it carries can be read as those asked: a Box<Int> is a
-//     Box<Any>, a Box<Int?> and a Box<Int|String>, a Box<Any> is never a
-//     Box<Int> (see subtypeOf);
+//   - a struct is of the type it carries and of no other: a Box<Int> is
+//     not a Box<Any>, nor a Box<Int?>. A struct can be written, and a
+//     Box<Int> taken for a Box<Any> could be given a String through it,
+//     after which it would still say it is a Box<Int>;
 //   - an enum is of the type asked when it carries it, or when the values
 //     it holds are of the types the variant has there: a value of an enum
 //     is never changed, so Option.Some(1), made as an Option<Int>, is also
 //     an Option<Int?> and an Option<Any>;
-//   - a value whose type arguments nothing says (made of data, or by code
-//     compiled for any type), and a struct asked of a type whose type
-//     arguments name a trait, are told by what they hold, as an enum is.
+//   - a value whose type arguments nothing says (made of data: a flow
+//     state written before values carried them, a $type JSON object, what
+//     reflect make was given that does not fit) is told by what it holds,
+//     as an enum is. It claims no type, so what is written into it later
+//     is seen by the next test.
 //
 // What a value of a generic type holds is derived, for the type asked,
 // from what the program says its declaration holds (Chunk.Held), when a
@@ -60,9 +62,8 @@ type castType struct {
 	of     string      // struct: the code of the type, of a generic one
 
 	// struct, made of a code (see VM.codeCast): the struct or enum whose
-	// values it accepts, and its type arguments
+	// values it accepts
 	base string
-	args []*castType
 
 	// struct: where what the values of of hold is looked up, and what
 	// was found there, by variant (see heldBy)
@@ -404,8 +405,9 @@ func (t *castType) typed(obj *ObjectObj, explain bool) (bool, string) {
 	if t.vm == nil {
 		return false, ""
 	}
-	if obj.shape.of != "" && !obj.shape.variant && !strings.Contains(t.of, "trait:") {
-		return t.vm.codeCast(obj.shape.of).subtypeOf(t.vm.codeCast(t.of)), ""
+	if obj.shape.of != "" && !obj.shape.variant {
+		// A struct is of the type it carries, which is not this one
+		return false, ""
 	}
 
 	fields, ok := t.heldBy(variantOf(obj.shape))
@@ -572,8 +574,9 @@ func (vm *VM) readCode(code string) *castType {
 	}
 	switch {
 	case strings.HasPrefix(code, "fn("):
-		// Of a value, any function; of a type argument carried, this one
-		// alone (see subtypeOf)
+		// Of what a value holds, any function: a function records its
+		// signature as a cast descriptor, not as a code. A type argument
+		// carried is told by its code, compared whole
 		return &castType{kind: "function"}
 	case strings.HasPrefix(code, "?"):
 		return &castType{kind: "optional", elem: vm.codeCast(code[1:])}
@@ -587,9 +590,14 @@ func (vm *VM) readCode(code string) *castType {
 		return typ
 	case strings.HasPrefix(code, "trait:"):
 		if vm.chunk != nil {
-			if descriptor, ok := vm.chunk.Traits[code[len("trait:"):]]; ok {
-				if typ, err := vm.castTypeFor(descriptor); err == nil {
-					return typ
+			// By the trait with its type arguments, else by its name
+			trait := code[len("trait:"):]
+			name, _ := codeArgs(trait)
+			for _, key := range []string{trait, name} {
+				if descriptor, ok := vm.chunk.Traits[key]; ok {
+					if typ, err := vm.castTypeFor(descriptor); err == nil {
+						return typ
+					}
 				}
 			}
 		}
@@ -599,9 +607,6 @@ func (vm *VM) readCode(code string) *castType {
 	typ := &castType{kind: "struct", base: name, vm: vm}
 	if len(args) > 0 {
 		typ.of = code
-		for _, arg := range args {
-			typ.args = append(typ.args, vm.codeCast(arg))
-		}
 	}
 	return typ
 }
@@ -833,10 +838,8 @@ func (f *castType) usableAs(want *castType) bool {
 }
 
 // subtypeOf reports whether every value of type t is also one of type u.
-// Of types made of codes, it says whether a value carrying the first can
-// be read as one of the second.
 func (t *castType) subtypeOf(u *castType) bool {
-	if u.kind == "any" || t == u {
+	if u.kind == "any" {
 		return true
 	}
 	if t.kind == "union" {
@@ -871,25 +874,9 @@ func (t *castType) subtypeOf(u *castType) bool {
 	switch t.kind {
 	case "array":
 		return t.elem.subtypeOf(u.elem)
-	case "function":
-		// Two function types of codes are told apart by their codes
-		return !strings.HasPrefix(t.text, "#fn(") || !strings.HasPrefix(u.text, "#fn(") || t.text == u.text
 	case "fn":
 		return t.usableAs(u)
 	case "struct":
-		if t.base != "" || u.base != "" {
-			// Of codes: the same declaration, each type argument read as
-			// the one asked
-			if t.base != u.base || len(t.args) != len(u.args) {
-				return false
-			}
-			for i, arg := range t.args {
-				if !arg.subtypeOf(u.args[i]) {
-					return false
-				}
-			}
-			return true
-		}
 		if len(t.names) == 0 {
 			return false
 		}
@@ -951,7 +938,7 @@ func (vm *VM) selfType(descriptor string, self Value) (*castType, error) {
 // carry makes a value of a generic struct, made in a method compiled for
 // any type, carry the type it is of: the descriptor is as selfType reads
 // it, of the type made. Of a self that carries no type arguments, the
-// value carries none either.
+// value carries none either, nor past maxCarriedDepth.
 func (vm *VM) carry(v Value, descriptor string, self Value) {
 	obj, owner := objectOf(v), objectOf(self)
 	if obj == nil || owner == nil || owner.shape.of == "" {
@@ -962,7 +949,36 @@ func (vm *VM) carry(v Value, descriptor string, self Value) {
 		return
 	}
 	_, args := codeArgs(owner.shape.of)
-	vm.stamp(obj, withArgs(code, args))
+	made := withArgs(code, args)
+	if codeDepth(made) > maxCarriedDepth {
+		// A value of a type ever larger, made over and over (a wrap of a
+		// wrap of a wrap): past this depth it carries none, and is told
+		// by what it holds, as one made of data
+		return
+	}
+	vm.stamp(obj, made)
+}
+
+// maxCarriedDepth is how deep the type arguments of a type a value is
+// given while the program runs (see carry) may be nested. Every type a
+// value carries is kept by the machine for as long as it runs, and a
+// program that makes a value of a larger type from each one before
+// would otherwise make types without end.
+const maxCarriedDepth = 32
+
+// codeDepth is how deep the type arguments of a code are nested.
+func codeDepth(code string) int {
+	depth, deepest := 0, 0
+	for i := 0; i < len(code); i++ {
+		switch code[i] {
+		case '<':
+			depth++
+			deepest = max(deepest, depth)
+		case '>':
+			depth--
+		}
+	}
+	return deepest
 }
 
 // stamp makes an object carry the type of a code, the fields it has kept

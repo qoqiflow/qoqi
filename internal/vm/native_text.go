@@ -395,6 +395,21 @@ func init() {
 	)
 
 	registerNatives("std.json",
+		// typed(code, value): a value decode just made, carrying the type
+		// of the code when what it holds is of that type (see VM.typed)
+		native{"typed", 2, func(vm *VM, args []Value) (Value, error) {
+			code, err := argString(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			return vm.typed(args[1], code)
+		}},
+		// untyped(value): a value of a generic type as one that carries
+		// no type arguments, to be read by what it holds (see
+		// VM.untyped)
+		native{"untyped", 1, func(vm *VM, args []Value) (Value, error) {
+			return vm.untyped(args[0])
+		}},
 		native{"tokens", 1, func(vm *VM, args []Value) (Value, error) {
 			s, err := argString(args, 0)
 			if err != nil {

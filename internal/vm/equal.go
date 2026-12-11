@@ -110,10 +110,6 @@ func (c *comparison) equal(a, b Value) (bool, error) {
 		if va.shape.root.typeName != vb.shape.root.typeName || va.shape.root.variant != vb.shape.root.variant {
 			return false, nil
 		}
-		if va.shape.variant && va.shape.root != vb.shape.root {
-			// Two variants of one enum
-			return false, nil
-		}
 		if fn, ok := c.vm.machineMethod(va, EqualMethod); ok {
 			// The type says what its equality is
 			result, err := c.vm.callFunction(fn, []Value{a, b})

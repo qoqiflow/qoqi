@@ -1052,19 +1052,21 @@ func (c *Checker) describeCast(target Type, visiting *castVisit) (string, bool) 
 // when the program runs, from the type arguments the value the method is
 // called on carries. The descriptor is then "#", the names of the
 // parameters, "=" and the code of the type written with $0, $1 for them
-// (see vm.selfType), and the test is given self. Anywhere else, the
+// (see vm.selfType), and the test is given self; in a function
+// expression written in the method too, which captures self. Anywhere else, the
 // descriptor as it is and no self. The copies of the method made for
 // each type know the type, and need none of this.
 func (c *Checker) selfDescriptor(target Type, descriptor string, at ast.BaseNode) (string, *ast.Ident) {
-	if c.currentFn == nil || c.currentFn.Static {
+	method := c.declaredFn()
+	if method == nil || method.Static {
 		return descriptor, nil
 	}
-	impl := c.impls[c.currentFn]
+	impl := c.impls[method]
 	if impl == nil || len(impl.TypeParams) == 0 {
 		return descriptor, nil
 	}
 	own := map[string]bool{}
-	for _, p := range c.currentFn.TypeParams {
+	for _, p := range method.TypeParams {
 		own[p] = true
 	}
 	var params []string

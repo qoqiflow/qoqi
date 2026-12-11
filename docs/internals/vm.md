@@ -280,13 +280,16 @@ fields or the values of its variants as codes in which `$0`, `$1`, ... stand
 for its type parameters, and the machine puts the arguments in when it first
 needs them, however deep.
 
-A test or cast `{Box#Box<Int?>}` of a struct that carries its type compares
-the codes: equal, or each carried argument a subtype of the asked one
-(`Box<Int>` is a `Box<Any>`, a `Box<Int?>`, a `Box<Int|String>`; a
-`Box<Any>` is never a `Box<Int>`). An argument that is a trait, a variant of
-an enum, and a value that carries no arguments (made of data: a flow state
-written before values carried them, a `$type` JSON object, `make` given
-what does not fit) are checked by what they hold instead. A shape's
+A test or cast `{Box#Box<Int>}` of a struct that carries its type compares
+the codes, which must be equal: a struct can be written, and a `Box<Int>`
+taken for a `Box<Any>` could be given a `String` through it. A variant of
+an enum, which nothing changes, and a value that carries no arguments
+(made of data: a flow state written before values carried them, a `$type`
+JSON object, `make` given what does not fit) are checked by what they hold
+instead. Values made while the program runs from the type of `self`
+(`__carry`) carry none past 32 nested type arguments, so a program making
+ever larger types does not make them without end. Two values of one
+variant are equal by what they hold, whatever type arguments they carry. A shape's
 `typeName` is the declaration's name whatever its arguments, so methods,
 fields and a flow's persisted state are found by it as before; a method
 made again for an instantiation is found under `Box.get$Box<Int>`, and

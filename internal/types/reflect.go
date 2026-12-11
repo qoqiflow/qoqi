@@ -27,7 +27,8 @@ import (
 //	                                        and returns (Null for nothing),
 //	                                        ...Int for a variadic one
 //	fn                                      a function of a type unknown
-//	trait:std.ops.Show                      a value known by its trait
+//	trait:std.ops.Show, trait:Conv<Int>     a value known by its trait,
+//	                                        with its type arguments
 //	Point, std.dict.Dict<Int>               a struct or an enum, with its type arguments
 //
 // The structs and enums a code names, and the ones their fields and
@@ -366,7 +367,14 @@ func codeWith(t Type, params []string) string {
 		}
 		return "fn(" + strings.Join(takes, ",") + "):" + returns
 	case *BehaviorType:
-		return "trait:" + t.Name
+		if len(t.TypeArgs) == 0 {
+			return "trait:" + t.Name
+		}
+		args := make([]string, len(t.TypeArgs))
+		for i, arg := range t.TypeArgs {
+			args[i] = codeWith(arg, params)
+		}
+		return "trait:" + t.Name + "<" + strings.Join(args, ",") + ">"
 	case *StructType:
 		if len(t.TypeArgs) == 0 {
 			return t.Name
@@ -753,8 +761,20 @@ func (c *Checker) hold(t Type) {
 			c.hold(member)
 		}
 	case *BehaviorType:
+		// By its name, for any type arguments, and by its code when it
+		// has known ones (Conv<Int>), which only the values implementing
+		// it with those arguments are
 		if _, done := c.info.Traits[t.Name]; !done {
 			c.info.Traits[t.Name], _ = c.castDescriptor(&BehaviorType{Name: t.Name})
+		}
+		if len(t.TypeArgs) > 0 && known(t) {
+			key := strings.TrimPrefix(TypeCode(t), "trait:")
+			if _, done := c.info.Traits[key]; !done {
+				c.info.Traits[key], _ = c.castDescriptor(t)
+			}
+		}
+		for _, arg := range t.TypeArgs {
+			c.hold(arg)
 		}
 	case *StructType:
 		for _, arg := range t.TypeArgs {

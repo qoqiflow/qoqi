@@ -3,21 +3,25 @@ package compiler
 import "testing"
 
 // TestTestsByCarriedTypes checks that a value made of a generic struct is
-// of the type it was made of, and of every type its arguments can be read
-// as: a Box<Int> is a Box<Any>, a Box<Int?> and a Box<Int | String>, and
-// never a Box<String>; a Box<Any> is never a Box<Int>, whatever it holds.
+// of the type it was made of and of no other: a Box<Int> is not a
+// Box<Any>, which could be given a String, nor a Box<String>, and a
+// Box<Any> is never a Box<Int>, whatever it holds. A value of a generic
+// enum, which nothing changes, is of every type what it holds is of.
 func TestTestsByCarriedTypes(t *testing.T) {
 	expectOutput(t, `
 		struct Box<T> { value: T; }
+		enum Opt<T> { Some(T), None }
 	`, `
 		let x: Any = Box<Int> { value: 3 };
 		println(x is Box<Int>, x is Box<Any>, x is Box<Int?>, x is Box<Int | String>, x is Box<String>);
 		let y: Any = Box<Any> { value: 1 };
-		println(y is Box<Int>, y is Box<Any>);
-		println((x as Box<Int | String>).value, (x as Box<Any>).value);
-	`, `true true true true false
-false true
-3 3
+		println(y is Box<Int>, y is Box<Any>, (x as Box<Int>).value);
+		let three: Opt<Int> = Opt.Some(3);
+		let some: Any = three;
+		println(some is Opt<Int>, some is Opt<Any>, some is Opt<Int?>, some is Opt<String>);
+	`, `true false false false false
+false true 3
+true true true false
 `)
 }
 
@@ -134,7 +138,7 @@ func TestDeepTypesAreChecked(t *testing.T) {
 	`, `Err(v.v.v.v.v: expected Int, found String)
 Ok({v: {v: {v: {v: {v: 5}}}}})
 false true
-true false false true true
+true false false true false
 `)
 }
 
@@ -198,5 +202,93 @@ func TestTracesSayTypesAsWritten(t *testing.T) {
 ok a
 Sac.comme<Int>
 Sac<Int>.prendre
+`)
+}
+
+// TestTypesMadeOverAndOver checks that a program making a value of a
+// larger type from each one before goes on, its values past a depth
+// carrying no type and told by what they hold.
+func TestTypesMadeOverAndOver(t *testing.T) {
+	expectOutput(t, `
+		trait Wrapping { fn wrapped() -> Wrapping; }
+		struct Box<T> { v: T?; }
+		impl<T> Wrapping for Box<T> {
+			fn wrapped() -> Wrapping { return Box<Box<T>> { v: self }; }
+		}
+	`, `
+		let w: Wrapping = Box<Int> { v: 1 };
+		for i in 0..200 {
+			w = w.wrapped();
+		}
+		let x: Any = w;
+		println(reflect.typeOfValue(w), x is Box<Any>, x is Box<Int>);
+	`, `Box<Any> true false
+`)
+}
+
+// TestEqualityWhateverTheTypeArguments checks that two values of one
+// variant holding equal values are equal, whatever type arguments each
+// was made with.
+func TestEqualityWhateverTheTypeArguments(t *testing.T) {
+	expectOutput(t, `
+		enum Opt<T> { Some(T), None }
+		fn wrap(x: Any) -> Opt<Any> { return Opt.Some(x); }
+	`, `
+		let a: Opt<Any> = wrap(1);
+		let b: Opt<Any> = Opt.Some(1);
+		let none: Opt<String> = Opt.None;
+		let other: Opt<Int> = Opt.None;
+		let p: Any = none;
+		let q: Any = other;
+		println(a == b, p == q, a == wrap(2));
+	`, `true true false
+`)
+}
+
+// TestTypesAskedInsideLambdas checks that a lambda written in a method
+// reads the type parameters of its impl as the method does, in the copy
+// compiled for any type as well.
+func TestTypesAskedInsideLambdas(t *testing.T) {
+	expectOutput(t, `
+		struct Box<T> { v: T?; }
+		impl<T> Box<T> {
+			fn has(x: Any) -> Bool { let f = (y: Any) -> y is T; return f(x) && self.v != null; }
+			fn wrap() -> Box<Box<T>> { return Box<Box<T>> { v: self }; }
+		}
+	`, `
+		let b = Box<Int> { v: 1 };
+		let w = b.wrap().wrap().wrap().wrap().wrap().wrap().wrap().wrap().wrap().wrap().wrap().wrap().wrap().wrap().wrap();
+		println(w.has("a"), w.has(1), b.has(1), b.has("a"));
+	`, `false false true false
+`)
+}
+
+// TestTraitArgumentsInTypes checks that types whose type arguments are
+// one trait of different type arguments are different types.
+func TestTraitArgumentsInTypes(t *testing.T) {
+	expectOutput(t, `
+		trait Conv<T> { fn conv() -> T; }
+		struct N { n: Int; }
+		impl Conv<Int> for N { fn conv() -> Int { return self.n; } }
+		struct Box<T> { v: T; }
+	`, `
+		let x: Any = Box<Conv<Int>> { v: N { n: 1 } };
+		println(x is Box<Conv<String>>, x is Box<Conv<Int>>, reflect.typeOfValue(x));
+	`, `false true Box<Conv<Int>>
+`)
+}
+
+// TestWritesThroughTestsKeepTypesTrue checks that a value tested for a
+// type it is not cannot be written through as one: a Box<Int> is never a
+// Box<Int?>, so null cannot be put in it.
+func TestWritesThroughTestsKeepTypesTrue(t *testing.T) {
+	expectOutput(t, `
+		struct Box<T> { v: T; }
+		fn clear(b: Box<Int?>) { b.v = null; }
+	`, `
+		let x: Any = Box<Int> { v: 1 };
+		if x is Box<Int?> { clear(x); }
+		println(x is Box<Int>, (x as Box<Int>).v);
+	`, `true 1
 `)
 }
