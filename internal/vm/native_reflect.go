@@ -25,8 +25,8 @@ func (vm *VM) codeParts(code string) (kind string, parts []string) {
 	case code == "fn" || strings.HasPrefix(code, "fn("):
 		return "Function", nil
 	case strings.HasPrefix(code, "trait:"):
-		name, _ := codeArgs(strings.TrimPrefix(code, "trait:"))
-		return "Trait", []string{name}
+		name, args := codeArgs(strings.TrimPrefix(code, "trait:"))
+		return "Trait", append([]string{name}, args...)
 	case strings.HasPrefix(code, "?"):
 		return "Optional", []string{code[1:]}
 	case strings.HasPrefix(code, "[") && strings.HasSuffix(code, "]"):

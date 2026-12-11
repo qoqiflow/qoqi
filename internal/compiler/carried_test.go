@@ -1,6 +1,9 @@
 package compiler
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestTestsByCarriedTypes checks that a value made of a generic struct is
 // of the type it was made of and of no other: a Box<Int> is not a
@@ -206,24 +209,36 @@ Sac<Int>.prendre
 }
 
 // TestTypesMadeOverAndOver checks that a program making a value of a
-// larger type from each one before goes on, its values past a depth
-// carrying no type and told by what they hold.
+// larger type from each one before is exact as deep as its types go, and
+// stops, saying why, past the depth the machine keeps types to, rather
+// than answer for its values as for values of a type unknown.
 func TestTypesMadeOverAndOver(t *testing.T) {
-	expectOutput(t, `
-		trait Wrapping { fn wrapped() -> Wrapping; }
+	decls := `
+		trait Wrapping { fn wrapped() -> Wrapping; fn holds(x: Any) -> Bool; }
 		struct Box<T> { v: T?; }
 		impl<T> Wrapping for Box<T> {
 			fn wrapped() -> Wrapping { return Box<Box<T>> { v: self }; }
+			fn holds(x: Any) -> Bool { return x is T && self.v != null; }
 		}
-	`, `
+	`
+	expectOutput(t, decls, `
 		let w: Wrapping = Box<Int> { v: 1 };
-		for i in 0..200 {
+		for i in 0..40 {
 			w = w.wrapped();
 		}
-		let x: Any = w;
-		println(reflect.typeOfValue(w), x is Box<Any>, x is Box<Int>);
-	`, `Box<Any> true false
+		println(w.holds("a"), w.holds(1));
+	`, `false false
 `)
+	_, _, err := runProgram(t, "import std.arrays;\n"+decls+`
+fn main() -> Int {
+	let w: Wrapping = Box<Int> { v: 1 };
+	for i in 0..200 { w = w.wrapped(); }
+	return 0;
+}
+`)
+	if err == nil || !strings.Contains(err.Error(), "nested more than 64 deep") {
+		t.Errorf("expected the program to stop past the depth, got %v", err)
+	}
 }
 
 // TestEqualityWhateverTheTypeArguments checks that two values of one
@@ -274,7 +289,9 @@ func TestTraitArgumentsInTypes(t *testing.T) {
 	`, `
 		let x: Any = Box<Conv<Int>> { v: N { n: 1 } };
 		println(x is Box<Conv<String>>, x is Box<Conv<Int>>, reflect.typeOfValue(x));
+		println(reflect.typeOfValue(x).args()[0].args(), reflect.typeOfValue(x).args()[0].name());
 	`, `false true Box<Conv<Int>>
+[Int] Conv
 `)
 }
 
@@ -290,5 +307,36 @@ func TestWritesThroughTestsKeepTypesTrue(t *testing.T) {
 		if x is Box<Int?> { clear(x); }
 		println(x is Box<Int>, (x as Box<Int>).v);
 	`, `true 1
+`)
+}
+
+// TestUnionsInAnyOrder checks that a type written with the members of a
+// union in another order is the same type when the program runs.
+func TestUnionsInAnyOrder(t *testing.T) {
+	expectOutput(t, `
+		struct Box<T> { v: T; }
+	`, `
+		let x: Any = Box<Int | String> { v: 1 };
+		let y: Any = Box<(String | Int)?> { v: null };
+		println(x is Box<String | Int>, y is Box<(Int | String)?>, reflect.typeOfValue(x));
+	`, `true true Box<Int | String>
+`)
+}
+
+// TestTypesAskedOfValuesMadeOfData checks a method called on a value
+// whose type arguments nothing says: what its type parameters are is not
+// known, and a struct its tests name is told by what it holds.
+func TestTypesAskedOfValuesMadeOfData(t *testing.T) {
+	expectOutput(t, `
+		struct Box<T> { v: T; }
+		impl<T> Box<T> {
+			fn same(x: Any) -> Bool { return x is Box<T> && self.v != null; }
+		}
+	`, `
+		let made = reflect.typeOf<Box<Int>>().make(["s"]);
+		if made is Box<String> {
+			println(reflect.typeOfValue(made), made.same(Box<Int> { v: 1 }), made.same(3));
+		}
+	`, `Box<Any> true false
 `)
 }

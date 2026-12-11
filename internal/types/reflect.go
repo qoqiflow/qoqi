@@ -22,7 +22,9 @@ import (
 //	Int, Float, String, Bool, Null, Any     the types built in
 //	[Int]                                   an array
 //	?String                                 an optional value
-//	(Int|String)                            any other union
+//	(Int|String)                            any other union, its members
+//	                                        in the order of their codes,
+//	                                        Null last
 //	fn(Int,String):Bool                     a function, of what it takes
 //	                                        and returns (Null for nothing),
 //	                                        ...Int for a variadic one
@@ -390,10 +392,19 @@ func codeWith(t Type, params []string) string {
 				return "?" + codeWith(value, params)
 			}
 		}
+		// In one order whatever the order written, so that a type has
+		// one code: Int | String and String | Int are one type. Null
+		// comes last, as it is written
 		members := make([]string, len(t.Types))
 		for i, member := range t.Types {
 			members[i] = codeWith(member, params)
 		}
+		sort.Slice(members, func(i, j int) bool {
+			if (members[i] == "Null") != (members[j] == "Null") {
+				return members[j] == "Null"
+			}
+			return members[i] < members[j]
+		})
 		return "(" + strings.Join(members, "|") + ")"
 	}
 	return "Any"

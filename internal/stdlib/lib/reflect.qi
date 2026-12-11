@@ -163,14 +163,15 @@ impl Type {
         return null;
     }
 
-    // The type arguments of a struct or an enum, the members of a union.
+    // The type arguments of a struct, an enum or a trait, the members of
+    // a union.
     pub fn args() -> [Type] {
         let kind = kindOf(self.code);
         let parts = partsOf(self.code);
-        let from = kind == "Struct" || kind == "Enum" ? 1 : 0;
+        let from = kind == "Struct" || kind == "Enum" || kind == "Trait" ? 1 : 0;
         let args: [Type] = [];
 
-        if kind != "Struct" && kind != "Enum" && kind != "Union" {
+        if kind != "Struct" && kind != "Enum" && kind != "Trait" && kind != "Union" {
             return args;
         }
 

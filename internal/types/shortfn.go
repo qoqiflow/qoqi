@@ -192,6 +192,7 @@ func (c *Checker) shortFnResult(e *ast.FnExpr, params []Type) Type {
 	c.noteWrittenIn(fn)
 	c.enteringFnExpr = true
 	c.checkFnDecl(fn)
+	delete(c.writtenIn, fn)
 	c.errs, c.said = reported, said
 
 	// What its returns give: the first type that says something, made
