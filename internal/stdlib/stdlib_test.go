@@ -88,7 +88,7 @@ func expectFailureInProgram(t *testing.T, imports, body, want, source string) {
 func TestModulesAreEmbedded(t *testing.T) {
 	want := []string{
 		"std.arrays", "std.compiler", "std.csv", "std.dict", "std.encoding", "std.flow", "std.format", "std.formatter", "std.fs", "std.hash", "std.http", "std.io", "std.json",
-		"std.layout", "std.list", "std.log", "std.map",
+		"std.layout", "std.list", "std.llm", "std.log", "std.map",
 		"std.math", "std.ops", "std.option", "std.os", "std.path", "std.random", "std.reflect", "std.regex", "std.result", "std.semver", "std.set", "std.sql", "std.strings", "std.task", "std.test", "std.time", "std.url",
 	}
 	if got := stdlib.Modules(); strings.Join(got, " ") != strings.Join(want, " ") {

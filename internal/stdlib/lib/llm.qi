@@ -1,0 +1,1271 @@
+// Language models: asking one for a text, for data of a type, or for a
+// task it carries out with the tools a program gives it.
+//
+//     let model = llm.anthropic();                       // claude-opus-5-5, ANTHROPIC_API_KEY
+//     let text = model.ask("A two-line welcome for ${name}")?;
+//
+//     struct Notice {
+//         @llm.Describe { text: "At most 40 characters" }
+//         title: String;
+//         body: String;
+//         urgent: Bool;
+//     }
+//     let notice = model.extract<Notice>("A notice for this order: ${order}")?;
+//
+// extract asks for an answer in the shape of the type, worked out from
+// the type with std.reflect, and reads it with json.decodeValue: an
+// answer that does not fit is sent back with what is wrong, as many times
+// as `attempts` says.
+//
+// A model may also use tools: functions of the program it calls with
+// arguments of their type, read and checked before the function runs.
+//
+//     struct Lookup { orderId: String; }
+//     let status = llm.tool("order_status", "The status of an order", fn(asked: Lookup) -> String {
+//         return orders.statusOf(asked.orderId);
+//     });
+//     let chat = model.chat().system("You answer the customers of a shop.").tool(status);
+//     let answer = chat.send("Where is my order 1042?")?;
+//
+// A call that fails for a while (too many requests, the service
+// overloaded, the network) is made again a few times, as long as the
+// service says it may be. What still fails is an Error whose
+// retryable() says whether later may work: in a flow, flow.retry after
+// error.retryAfter waits without holding anything.
+//
+// The models of Anthropic and those that answer as OpenAI does
+// (llm.openai, with the address of the service for the others) are
+// providers; llm.fake answers without the network, for tests.
+
+import std.http;
+import std.http.{Method, Response};
+import std.json;
+import std.json.{Json};
+import std.reflect;
+import std.reflect.{Annotation, Target, Type, Kind};
+import std.dict;
+import std.dict.{Dict};
+import std.result;
+import std.result.{Result};
+import std.time;
+import std.io;
+import std.ops.{Show};
+
+// What a field or a struct is for, said to the model in the shape it is
+// asked for, and for a tool, in what it is given:
+//
+//     struct Notice {
+//         @llm.Describe { text: "At most 40 characters" }
+//         title: String;
+//     }
+@Annotation { on: [Target.Struct, Target.Field] }
+pub struct Describe {
+    text: String;
+}
+
+// --- Conversations ---
+
+pub enum Role { User, Assistant }
+
+// A tool the model asks to be called, with what it gives it.
+pub struct ToolCall {
+    id: String;
+    name: String;
+    input: Json;
+}
+
+// What a tool gave, or why it could not.
+pub struct ToolResult {
+    id: String;
+    content: String;
+    isError: Bool = false;
+}
+
+// A message of a conversation: a text, the tools the model asks for, or
+// what the tools gave.
+pub struct Message {
+    role: Role;
+    text: String = "";
+    calls: [ToolCall] = [];
+    results: [ToolResult] = [];
+    priv raw: Json? = null;  // the message as its provider wrote it, given back to it as it was
+    priv from: String = "";  // which provider
+}
+
+pub fn user(text: String) -> Message {
+    return Message { role: Role.User, text: text };
+}
+
+pub fn assistant(text: String) -> Message {
+    return Message { role: Role.Assistant, text: text };
+}
+
+// The tokens a call used, as the provider counts them.
+pub struct Usage {
+    input: Int = 0;
+    output: Int = 0;
+    cacheRead: Int = 0;   // read from the cache, cheaper
+    cacheWrite: Int = 0;  // written to the cache
+}
+
+impl Usage {
+    // The two counts together.
+    pub fn plus(other: Usage) -> Usage {
+        return Usage {
+            input: self.input + other.input,
+            output: self.output + other.output,
+            cacheRead: self.cacheRead + other.cacheRead,
+            cacheWrite: self.cacheWrite + other.cacheWrite,
+        };
+    }
+}
+
+// Why the model stopped.
+pub enum Stop {
+    End,        // it said what it had to say
+    MaxTokens,  // it was cut short: give it more tokens
+    ToolUse,    // it asks for tools
+    Refusal,    // it declined to answer
+    Other(String),
+}
+
+// What a model answered to a request.
+pub struct Reply {
+    text: String;
+    calls: [ToolCall] = [];
+    stop: Stop = Stop.End;
+    usage: Usage = Usage {};
+    model: String = "";     // the model that answered
+    raw: Json = Json.Null;  // the answer as the provider wrote it
+    priv from: String = "";
+}
+
+impl Reply {
+    // The reply as a message of the conversation.
+    pub fn message() -> Message {
+        let raw: Json? = null;
+
+        if self.from != "" {
+            raw = self.raw;
+        }
+
+        return Message {
+            role: Role.Assistant,
+            text: self.text,
+            calls: self.calls,
+            raw: raw,
+            from: self.from,
+        };
+    }
+}
+
+// A reply that says a text, as a fake model gives one.
+pub fn answer(text: String) -> Reply {
+    return Reply { text: text };
+}
+
+// A reply that asks for tools, as a fake model gives one.
+pub fn asking(calls: [ToolCall]) -> Reply {
+    return Reply { text: "", calls: calls, stop: Stop.ToolUse };
+}
+
+// The description of a tool sent to a model.
+pub struct ToolSpec {
+    name: String;
+    description: String;
+    schema: Json;
+}
+
+// What is sent to a model.
+pub struct Request {
+    model: String = "";
+    system: String = "";
+    messages: [Message] = [];
+    tools: [ToolSpec] = [];
+    shape: Json? = null;  // the JSON Schema the answer has to follow
+    maxTokens: Int = 16000;
+    effort: String = "";  // "low", "medium", "high", "xhigh", "max"; "" for the model's own
+    cache: Bool = false;  // keep the tools and the system text in the provider's cache
+}
+
+// --- Failures ---
+
+pub enum ErrorKind {
+    Network,      // no answer: the address, the network, the time it took
+    Auth,         // the key is missing, wrong, or does not allow this
+    RateLimited,  // too many requests: later
+    Overloaded,   // the service is busy: later
+    Server,       // the service failed
+    BadRequest,   // the request is wrong: the model's name, the parameters
+    TooLarge,     // the request is too large for the model
+    Refused,      // the model declined to answer
+    Shape,        // the answer never fitted the type asked for
+    Other,
+}
+
+pub struct Error {
+    kind: ErrorKind;
+    message: String;
+    status: Int = 0;          // the HTTP status, 0 without an answer
+    retryAfter: Int? = null;  // milliseconds to wait before trying again, when the service says
+}
+
+impl Error {
+    // Whether the same request may work later.
+    pub fn retryable() -> Bool {
+        return match self.kind {
+            case ErrorKind.Network: true;
+            case ErrorKind.RateLimited: true;
+            case ErrorKind.Overloaded: true;
+            case ErrorKind.Server: true;
+            default: false;
+        };
+    }
+
+    // "rate limited (429): ..."
+    pub fn describe() -> String {
+        let kind = toString(self.kind);
+
+        if self.status != 0 {
+            return "${kind} (${self.status}): ${self.message}";
+        }
+
+        return "${kind}: ${self.message}";
+    }
+}
+
+impl Show for Error {
+    fn show() -> String {
+        return self.describe();
+    }
+}
+
+// --- Providers ---
+
+// Who answers: a service and the way it is asked.
+pub trait Provider {
+    fn name() -> String;
+    fn complete(request: Request) -> Result<Reply, Error>;
+}
+
+// A model of a provider, and how it is asked.
+pub struct Model {
+    priv provider: Provider;
+    name: String;
+    system: String = "";
+    maxTokens: Int = 16000;
+    effort: String = "";
+    retries: Int = 2;  // more tries of a call that failed for a while
+    cache: Bool = false;
+}
+
+// A model of Anthropic: claude-opus-5-5 unless named, with the key in
+// ANTHROPIC_API_KEY unless given, at the address in ANTHROPIC_BASE_URL
+// unless given (a proxy, a gateway), or Anthropic's own.
+pub fn anthropic(
+    model: String = "claude-opus-5-5",
+    key: String = "",
+    address: String = "",
+) -> Model {
+    let at = address;
+
+    if at == "" {
+        at = io.env("ANTHROPIC_BASE_URL") ?? "https://api.anthropic.com";
+    }
+
+    return Model { provider: Anthropic { key: key, address: at }, name: model };
+}
+
+// A model of a service that answers as OpenAI's chat completions do:
+// OpenAI with the key in OPENAI_API_KEY, or another at its address
+// (Mistral, Groq, a model of your own behind vLLM or Ollama).
+pub fn openai(
+    model: String,
+    key: String = "",
+    address: String = "https://api.openai.com/v1",
+) -> Model {
+    return Model { provider: OpenAI { key: key, address: address }, name: model };
+}
+
+// A model that answers what a function says, without the network: for
+// the tests of what a program does with the answers.
+//
+//     let model = llm.fake(fn(request: llm.Request) -> llm.Reply { return llm.answer("Hello"); });
+pub fn fake(respond: fn(Request) -> Reply) -> Model {
+    return Model { provider: Fake { respond: respond }, name: "fake" };
+}
+
+impl Model {
+    // The same model with a system text: what it is and how it answers.
+    pub fn withSystem(text: String) -> Model {
+        self.system = text;
+        return self;
+    }
+
+    // The same model, thinking as much as that: "low" to "max".
+    pub fn withEffort(effort: String) -> Model {
+        self.effort = effort;
+        return self;
+    }
+
+    pub fn withMaxTokens(count: Int) -> Model {
+        self.maxTokens = count;
+        return self;
+    }
+
+    // The same model keeping its system text and tools in the provider's
+    // cache, for a long text sent again and again.
+    pub fn cached() -> Model {
+        self.cache = true;
+        return self;
+    }
+
+    // The text the model answers to a prompt.
+    pub fn ask(prompt: String) -> Result<String, Error> {
+        return self.chat().send(prompt);
+    }
+
+    // Data of a type the model answers a prompt with.
+    pub fn extract<T>(prompt: String, attempts: Int = 3) -> Result<T, Error> {
+        return self.chat().sendFor<T>(prompt, attempts);
+    }
+
+    // A conversation with the model.
+    pub fn chat() -> Chat {
+        return Chat { model: self, system: self.system };
+    }
+
+    // One request, made again while it fails for a while and the
+    // service says it may be: after what it says to wait, or a little
+    // longer each time.
+    pub fn complete(request: Request) -> Result<Reply, Error> {
+        if request.model == "" {
+            request.model = self.name;
+        }
+
+        let tries = 0;
+
+        while true {
+            let made = self.provider.complete(request);
+
+            if made is Ok {
+                return made;
+            }
+
+            let error = made.reason()!;
+
+            if !error.retryable() || tries >= self.retries {
+                return Err(error);
+            }
+
+            let pause = error.retryAfter ?? 500 * (1 << tries);
+
+            if pause > 60000 {
+                return Err(error);
+            }
+
+            wait time.after(pause.milliseconds());
+            tries++;
+        }
+    }
+}
+
+// --- Chats ---
+
+// A conversation with a model, and the tools it may use. The messages
+// grow with each exchange; send goes on until the model has an answer.
+pub struct Chat {
+    priv model: Model;
+    system: String = "";
+    messages: [Message] = [];
+    tools: [Tool] = [];
+    usage: Usage = Usage {};  // what every call of the conversation used
+    maxTurns: Int = 10;       // calls of one send, with the tools it runs
+}
+
+impl Chat {
+    pub fn system(text: String) -> Chat {
+        self.system = text;
+        return self;
+    }
+
+    // A tool the model may use. Returns the chat, to chain.
+    pub fn tool(tool: Tool) -> Chat {
+        self.tools.push(tool);
+        return self;
+    }
+
+    // Says something, runs the tools the model asks for, and gives what
+    // the model answers in the end.
+    pub fn send(text: String) -> Result<String, Error> {
+        self.messages.push(user(text));
+        let reply = self.run(null)?;
+        return Ok(reply.text);
+    }
+
+    // Says something, and gives the answer as data of a type: an answer
+    // that does not fit is sent back with what is wrong, `attempts`
+    // times in all.
+    pub fn sendFor<T>(text: String, attempts: Int = 3) -> Result<T, Error> {
+        let type = reflect.typeOf<T>();
+        let wrapped = type.kind() != Kind.Struct || isLibraryCollection(type);
+        let shape = schemaOfType(type);
+
+        // A schema says an object: anything else goes in one
+        if wrapped {
+            shape = objectOf([("value", shape)]);
+        }
+
+        self.messages.push(user(text));
+        let left = attempts;
+        let problem = "";
+
+        while left > 0 {
+            let reply = self.run(shape)?;
+            let document = json.parse(reply.text);
+
+            if document is Ok(found) {
+                let value = found;
+
+                if wrapped {
+                    value = found.get("value") ?? Json.Null;
+                }
+
+                match json.decodeValue<T>(value) {
+                    case Ok(made): {
+                        return Ok(made);
+                    }
+
+                    case Err(wrong): {
+                        problem = wrong.describe();
+                    }
+                }
+            } else {
+                problem = "the answer is not JSON";
+            }
+
+            left--;
+
+            if left > 0 {
+                self.messages.push(
+                    user("That answer does not fit what was asked: ${problem}. Answer again, in the shape asked for."),
+                );
+            }
+        }
+
+        return Err(Error {
+            kind: ErrorKind.Shape,
+            message: "after ${attempts} answers: ${problem}",
+        });
+    }
+
+    // One call with the conversation as it is, without the tools being
+    // run: the reply is added to the conversation.
+    pub fn reply() -> Result<Reply, Error> {
+        let reply = self.model.complete(self.request(null))?;
+        self.usage = self.usage.plus(reply.usage);
+        self.messages.push(reply.message());
+        return Ok(reply);
+    }
+
+    fn request(shape: Json?) -> Request {
+        return Request {
+            model: self.model.name,
+            system: self.system,
+            messages: self.messages,
+            tools: self.tools.map(tool -> tool.spec()),
+            shape: shape,
+            maxTokens: self.model.maxTokens,
+            effort: self.model.effort,
+            cache: self.model.cache,
+        };
+    }
+
+    // Calls until the model stops asking for tools.
+    fn run(shape: Json?) -> Result<Reply, Error> {
+        let turn = 0;
+
+        while turn < self.maxTurns {
+            let reply = self.model.complete(self.request(shape))?;
+            self.usage = self.usage.plus(reply.usage);
+            self.messages.push(reply.message());
+
+            match reply.stop {
+                case Stop.Refusal: {
+                    return Err(Error {
+                        kind: ErrorKind.Refused,
+                        message: "the model declined to answer",
+                    });
+                }
+
+                case Stop.MaxTokens: {
+                    return Err(Error {
+                        kind: ErrorKind.Other,
+                        message: "the answer was cut at ${self.model.maxTokens} tokens: give the model more with withMaxTokens",
+                    });
+                }
+
+                default: {}
+            }
+
+            if reply.calls.isEmpty() {
+                return Ok(reply);
+            }
+
+            let results = reply.calls.map(call -> self.carryOut(call));
+            self.messages.push(Message { role: Role.User, results: results });
+            turn++;
+        }
+
+        return Err(Error {
+            kind: ErrorKind.Other,
+            message: "the model still asked for tools after ${self.maxTurns} calls",
+        });
+    }
+
+    fn carryOut(call: ToolCall) -> ToolResult {
+        let tool = self.tools.find(t -> t.name == call.name);
+
+        if tool == null {
+            return ToolResult {
+                id: call.id,
+                content: "there is no tool called ${call.name}",
+                isError: true,
+            };
+        }
+
+        match result.attempt(() -> tool.run(call.input)) {
+            case Ok(Ok(given)): {
+                let text = given.text() ?? given.stringify();
+                return ToolResult { id: call.id, content: text };
+            }
+
+            case Ok(Err(reason)): {
+                return ToolResult { id: call.id, content: reason, isError: true };
+            }
+
+            case Err(failure): {
+                return ToolResult {
+                    id: call.id,
+                    content: "the tool failed: ${failure.message}",
+                    isError: true,
+                };
+            }
+        }
+    }
+}
+
+// --- Tools ---
+
+// A function the model may call.
+pub struct Tool {
+    name: String;
+    description: String;
+    priv schema: Json;
+    priv run: fn(Json) -> Result<Json, String>;
+}
+
+impl Tool {
+    pub fn spec() -> ToolSpec {
+        return ToolSpec { name: self.name, description: self.description, schema: self.schema };
+    }
+}
+
+// A tool made of a function of one argument, a struct whose fields are
+// what the model gives it: their types, keys (@json.Key) and
+// descriptions (@llm.Describe) are what the model is told. What the
+// model gives is read into the struct before the function runs; one that
+// does not fit, or a function that fails, is said to the model, which
+// may try again. What the function returns is sent back as JSON, or as
+// it is for a String.
+pub fn tool<A, R>(name: String, description: String, action: fn(A) -> R) -> Tool {
+    let run = fn(input: Json) -> Result<Json, String> {
+        match json.decodeValue<A>(input) {
+            case Ok(argument): {
+                return Ok(json.encode<R>(action(argument)));
+            }
+
+            case Err(wrong): {
+                return Err("the input does not fit: ${wrong.describe()}");
+            }
+        }
+    };
+
+    return Tool { name: name, description: description, schema: schemaOf<A>(), run: run };
+}
+
+// --- Shapes ---
+
+// The JSON Schema of a type, as a model is told it: a struct is an object
+// with all its fields required (null for an optional one), an enum whose
+// variants hold nothing is one of their names, Dict<V> an object of V.
+// What @json.Key and @json.Skip say of a field is followed, and what
+// @llm.Describe says of it is its description.
+pub fn schemaOf<T>() -> Json {
+    return schemaOfType(reflect.typeOf<T>());
+}
+
+fn schemaOfType(type: Type) -> Json {
+    return schemaIn(type, []);
+}
+
+fn schemaIn(type: Type, inside: [String]) -> Json {
+    match type.kind() {
+        case Kind.Int: {
+            return typed("integer");
+        }
+
+        case Kind.Float: {
+            return typed("number");
+        }
+
+        case Kind.String: {
+            return typed("string");
+        }
+
+        case Kind.Bool: {
+            return typed("boolean");
+        }
+
+        case Kind.Null: {
+            return typed("null");
+        }
+
+        case Kind.Optional: {
+            return anyOf([schemaIn(type.element()!, inside), typed("null")]);
+        }
+
+        case Kind.Array: {
+            return json.object()
+                .text("type", "array")
+                .set("items", schemaIn(type.element()!, inside))
+                .done();
+        }
+
+        case Kind.Union: {
+            return anyOf(type.args().map(member -> schemaIn(member, inside)));
+        }
+
+        case Kind.Struct: {
+            let name = type.name();
+
+            if name == "std.dict.Dict" {
+                return json.object()
+                    .text("type", "object")
+                    .set("additionalProperties", schemaIn(type.args()[0], inside))
+                    .done();
+            }
+
+            if name == "std.list.List" || name == "std.set.Set" {
+                return json.object()
+                    .text("type", "array")
+                    .set("items", schemaIn(type.args()[0], inside))
+                    .done();
+            }
+
+            // A type inside itself cannot be said to a model
+            if inside.contains(type.code()) || name == "std.map.Map" {
+                return json.object().done();
+            }
+
+            let deeper = inside.copy();
+            deeper.push(type.code());
+
+            let fields: [(String, Json)] = [];
+
+            for field in type.fields() {
+                if field.isPrivate() || field.annotation<json.Skip>() != null {
+                    continue;
+                }
+
+                let schema = schemaIn(field.type, deeper);
+                let said = field.annotation<Describe>();
+
+                if said != null {
+                    schema = described(schema, said.text);
+                }
+
+                fields.push((field.annotation<json.Key>()?.name ?? field.name, schema));
+            }
+
+            let made = objectOf(fields);
+            let said = type.annotation<Describe>();
+
+            if said != null {
+                made = described(made, said.text);
+            }
+
+            return made;
+        }
+
+        case Kind.Enum: {
+            if type.name() == "std.json.Json" {
+                return json.object().done();
+            }
+
+            let variants = type.variants();
+
+            if variants.all(variant -> variant.values.isEmpty()) {
+                return json.object()
+                    .text("type", "string")
+                    .set("enum", json.texts(variants.map(variant -> variant.name)))
+                    .done();
+            }
+
+            // As json.encode writes it: the name of a variant that holds
+            // nothing, {"Name": [values]} for one that holds some
+            let choices: [Json] = [];
+
+            for variant in variants {
+                if variant.values.isEmpty() {
+                    choices.push(json.object().text("const", variant.name).done());
+                    continue;
+                }
+
+                let values = Json.Array(variant.values.map(value -> schemaIn(value, inside)));
+
+                let held = json.object()
+                    .text("type", "array")
+                    .set("prefixItems", values)
+                    .int("minItems", variant.values.len())
+                    .int("maxItems", variant.values.len())
+                    .done();
+
+                choices.push(objectOf([(variant.name, held)]));
+            }
+
+            return anyOf(choices);
+        }
+
+        default: {
+            return json.object().done();
+        }
+    }
+}
+
+fn typed(name: String) -> Json {
+    return json.object().text("type", name).done();
+}
+
+fn anyOf(choices: [Json]) -> Json {
+    return json.object().set("anyOf", Json.Array(choices)).done();
+}
+
+// An object of those properties, all required, and no other.
+fn objectOf(properties: [(String, Json)]) -> Json {
+    let all = dict.empty<Json>();
+
+    for (name, schema) in properties {
+        all.set(name, schema);
+    }
+
+    return json.object()
+        .text("type", "object")
+        .set("properties", Json.Object(all))
+        .set("required", json.texts(properties.map(pair -> pair.0)))
+        .bool("additionalProperties", false)
+        .done();
+}
+
+fn described(schema: Json, text: String) -> Json {
+    let fields = schema.fields();
+
+    if fields == null {
+        return schema;
+    }
+
+    let copy = fields.copy();
+    copy.set("description", json.text(text));
+    return Json.Object(copy);
+}
+
+fn isLibraryCollection(type: Type) -> Bool {
+    let name = type.name();
+
+    return name == "std.dict.Dict"
+        || name == "std.list.List"
+        || name == "std.set.Set"
+        || name == "std.map.Map";
+}
+
+// --- Anthropic ---
+
+// The models that take a fallback when one declines (server-side
+// fallbacks): the request is then answered by another in the same call.
+const fallbackModels = [
+    "claude-fable-5-2", "claude-fable-5-1", "claude-mythos-5-2", "claude-mythos-5-1",
+    "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
+];
+
+struct Anthropic {
+    priv key: String = "";
+    address: String = "https://api.anthropic.com";
+    version: String = "2026-10-21";
+    timeout: Int = 600000;
+}
+
+impl Provider for Anthropic {
+    fn name() -> String {
+        return "anthropic";
+    }
+
+    fn complete(request: Request) -> Result<Reply, Error> {
+        let key = self.key;
+
+        if key == "" {
+            key = io.env("ANTHROPIC_API_KEY") ?? "";
+        }
+
+        if key == "" {
+            return Err(Error {
+                kind: ErrorKind.Auth,
+                message: "no key: set ANTHROPIC_API_KEY, or give one to llm.anthropic",
+            });
+        }
+
+        let body = json.object().text("model", request.model).int("max_tokens", request.maxTokens);
+
+        if request.system != "" {
+            let system = json.object().text("type", "text").text("text", request.system);
+
+            if request.cache {
+                system.set("cache_control", json.object().text("type", "ephemeral").done());
+            }
+
+            body.set("system", Json.Array([system.done()]));
+        }
+
+        body.set(
+            "messages",
+            Json.Array(request.messages.map(message -> anthropicMessage(message))),
+        );
+
+        if request.tools.len() > 0 {
+            body.set(
+                "tools",
+                Json.Array(
+                    request.tools.map(
+                        tool -> json.object()
+                            .text("name", tool.name)
+                            .text("description", tool.description)
+                            .set("input_schema", tool.schema)
+                            .done(),
+                    ),
+                ),
+            );
+        }
+
+        let config = json.object();
+        let configured = false;
+        let shape = request.shape;
+
+        if shape != null {
+            config.set(
+                "format",
+                json.object().text("type", "json_schema").set("schema", shape).done(),
+            );
+
+            configured = true;
+        }
+
+        if request.effort != "" {
+            config.text("effort", request.effort);
+            configured = true;
+        }
+
+        if configured {
+            body.set("output_config", config.done());
+        }
+
+        let call = http.to(Method.Post, self.address + "/v1/messages")
+            .header("x-api-key", key)
+            .header("anthropic-version", self.version)
+            .timeout(self.timeout);
+
+        if fallbackModels.contains(request.model) {
+            body.text("fallbacks", "default");
+            call.header("anthropic-beta", "server-side-fallback-2026-07-01");
+        }
+
+        let answer = sent(call.json(body.done()))?;
+        let document = documentOf(answer)?;
+
+        if !answer.ok() {
+            let error = document.get("error");
+            return Err(errorOf(answer, error?.get("message")?.text() ?? answer.body));
+        }
+
+        let texts: [String] = [];
+        let calls: [ToolCall] = [];
+
+        for block in document.get("content")?.items() ?? [] {
+            let type = block.get("type")?.text() ?? "";
+
+            if type == "text" {
+                texts.push(block.get("text")?.text() ?? "");
+            } else if type == "tool_use" {
+                calls.push(ToolCall {
+                    id: block.get("id")?.text() ?? "",
+                    name: block.get("name")?.text() ?? "",
+                    input: block.get("input") ?? json.object().done(),
+                });
+            }
+        }
+
+        let reason = document.get("stop_reason")?.text() ?? "";
+
+        let stop = match reason {
+            case "end_turn": Stop.End;
+            case "stop_sequence": Stop.End;
+            case "max_tokens": Stop.MaxTokens;
+            case "tool_use": Stop.ToolUse;
+            case "refusal": Stop.Refusal;
+            default: Stop.Other(reason);
+        };
+
+        let usage = document.get("usage");
+
+        return Ok(Reply {
+            text: texts.join(""),
+            calls: calls,
+            stop: stop,
+            usage: Usage {
+                input: usage?.find("input_tokens")?.int() ?? 0,
+                output: usage?.find("output_tokens")?.int() ?? 0,
+                cacheRead: usage?.find("cache_read_input_tokens")?.int() ?? 0,
+                cacheWrite: usage?.find("cache_creation_input_tokens")?.int() ?? 0,
+            },
+            model: document.get("model")?.text() ?? request.model,
+            raw: document,
+            from: "anthropic",
+        });
+    }
+}
+
+// A message as the Messages API takes it. One that came from it goes
+// back as it was, its thinking with it.
+fn anthropicMessage(message: Message) -> Json {
+    let role = if message.role == Role.User { "user" } else { "assistant" };
+    let raw = message.raw;
+
+    if message.from == "anthropic" && raw != null {
+        let content = raw.get("content");
+
+        if content != null {
+            return json.object().text("role", role).set("content", content).done();
+        }
+    }
+
+    let blocks: [Json] = [];
+
+    for given in message.results {
+        blocks.push(
+            json.object()
+                .text("type", "tool_result")
+                .text("tool_use_id", given.id)
+                .text("content", given.content)
+                .bool("is_error", given.isError)
+                .done(),
+        );
+    }
+
+    if message.text != "" {
+        blocks.push(json.object().text("type", "text").text("text", message.text).done());
+    }
+
+    for call in message.calls {
+        blocks.push(
+            json.object()
+                .text("type", "tool_use")
+                .text("id", call.id)
+                .text("name", call.name)
+                .set("input", call.input)
+                .done(),
+        );
+    }
+
+    return json.object().text("role", role).set("content", Json.Array(blocks)).done();
+}
+
+// --- OpenAI and the services that answer as it does ---
+
+struct OpenAI {
+    priv key: String = "";
+    address: String = "https://api.openai.com/v1";
+    timeout: Int = 600000;
+}
+
+impl Provider for OpenAI {
+    fn name() -> String {
+        return "openai";
+    }
+
+    fn complete(request: Request) -> Result<Reply, Error> {
+        let key = self.key;
+
+        if key == "" && self.address == "https://api.openai.com/v1" {
+            key = io.env("OPENAI_API_KEY") ?? "";
+
+            if key == "" {
+                return Err(Error {
+                    kind: ErrorKind.Auth,
+                    message: "no key: set OPENAI_API_KEY, or give one to llm.openai",
+                });
+            }
+        }
+
+        let messages: [Json] = [];
+
+        if request.system != "" {
+            messages.push(
+                json.object().text("role", "system").text("content", request.system).done(),
+            );
+        }
+
+        for message in request.messages {
+            for given in message.results {
+                messages.push(
+                    json.object()
+                        .text("role", "tool")
+                        .text("tool_call_id", given.id)
+                        .text("content", given.content)
+                        .done(),
+                );
+            }
+
+            if message.role == Role.User {
+                if message.text != "" || message.results.isEmpty() {
+                    messages.push(
+                        json.object().text("role", "user").text("content", message.text).done(),
+                    );
+                }
+
+                continue;
+            }
+
+            let said = json.object().text("role", "assistant").text("content", message.text);
+
+            if message.calls.len() > 0 {
+                said.set(
+                    "tool_calls",
+                    Json.Array(
+                        message.calls.map(
+                            call -> json.object()
+                                .text("id", call.id)
+                                .text("type", "function")
+                                .set(
+                                    "function",
+                                    json.object()
+                                        .text("name", call.name)
+                                        .text("arguments", call.input.stringify())
+                                        .done(),
+                                )
+                                .done(),
+                        ),
+                    ),
+                );
+            }
+
+            messages.push(said.done());
+        }
+
+        let body = json.object()
+            .text("model", request.model)
+            .int("max_tokens", request.maxTokens)
+            .set("messages", Json.Array(messages));
+
+        if request.tools.len() > 0 {
+            body.set(
+                "tools",
+                Json.Array(
+                    request.tools.map(
+                        tool -> json.object()
+                            .text("type", "function")
+                            .set(
+                                "function",
+                                json.object()
+                                    .text("name", tool.name)
+                                    .text("description", tool.description)
+                                    .set("parameters", tool.schema)
+                                    .done(),
+                            )
+                            .done(),
+                    ),
+                ),
+            );
+        }
+
+        let shape = request.shape;
+
+        if shape != null {
+            body.set(
+                "response_format",
+                json.object()
+                    .text("type", "json_schema")
+                    .set(
+                        "json_schema",
+                        json.object()
+                            .text("name", "answer")
+                            .set("schema", shape)
+                            .bool("strict", true)
+                            .done(),
+                    )
+                    .done(),
+            );
+        }
+
+        if request.effort != "" {
+            body.text("reasoning_effort", request.effort);
+        }
+
+        let call = http.to(Method.Post, self.address + "/chat/completions").timeout(self.timeout);
+
+        if key != "" {
+            call.header("Authorization", "Bearer " + key);
+        }
+
+        let answer = sent(call.json(body.done()))?;
+        let document = documentOf(answer)?;
+
+        if !answer.ok() {
+            return Err(errorOf(answer, document.find("error.message")?.text() ?? answer.body));
+        }
+
+        let choice = document.get("choices")?.at(0);
+        let said = choice?.get("message");
+        let calls: [ToolCall] = [];
+
+        for asked in said?.get("tool_calls")?.items() ?? [] {
+            let arguments = asked.find("function.arguments")?.text() ?? "{}";
+
+            calls.push(ToolCall {
+                id: asked.get("id")?.text() ?? "",
+                name: asked.find("function.name")?.text() ?? "",
+                input: json.parse(arguments).value() ?? json.object().done(),
+            });
+        }
+
+        let reason = choice?.get("finish_reason")?.text() ?? "";
+
+        let stop = match reason {
+            case "stop": Stop.End;
+            case "length": Stop.MaxTokens;
+            case "tool_calls": Stop.ToolUse;
+            case "content_filter": Stop.Refusal;
+            default: Stop.Other(reason);
+        };
+
+        if said?.get("refusal")?.text() != null {
+            stop = Stop.Refusal;
+        }
+
+        let usage = document.get("usage");
+
+        return Ok(Reply {
+            text: said?.get("content")?.text() ?? "",
+            calls: calls,
+            stop: stop,
+            usage: Usage {
+                input: usage?.find("prompt_tokens")?.int() ?? 0,
+                output: usage?.find("completion_tokens")?.int() ?? 0,
+                cacheRead: usage?.find("prompt_tokens_details.cached_tokens")?.int() ?? 0,
+            },
+            model: document.get("model")?.text() ?? request.model,
+            raw: document,
+        });
+    }
+}
+
+// --- Fake ---
+
+struct Fake {
+    priv respond: fn(Request) -> Reply;
+}
+
+impl Provider for Fake {
+    fn name() -> String {
+        return "fake";
+    }
+
+    fn complete(request: Request) -> Result<Reply, Error> {
+        return Ok(self.respond(request));
+    }
+}
+
+// --- What providers have in common ---
+
+fn sent(call: http.Call) -> Result<Response, Error> {
+    match call.send() {
+        case Ok(answer): {
+            return Ok(answer);
+        }
+
+        case Err(problem): {
+            return Err(Error { kind: ErrorKind.Network, message: problem.describe() });
+        }
+    }
+}
+
+// The body of an answer read as JSON.
+fn documentOf(answer: Response) -> Result<Json, Error> {
+    match json.parse(answer.body) {
+        case Ok(document): {
+            return Ok(document);
+        }
+
+        case Err(_): {
+            if answer.ok() {
+                return Err(Error {
+                    kind: ErrorKind.Other,
+                    status: answer.status,
+                    message: "the answer is not JSON",
+                });
+            }
+
+            return Err(errorOf(answer, answer.body));
+        }
+    }
+}
+
+// What an answer that did not go well says, by its status: 429 and
+// the 5xx may work later, as retry-after and x-should-retry say.
+fn errorOf(answer: Response, message: String) -> Error {
+    let kind = match answer.status {
+        case 400: ErrorKind.BadRequest;
+        case 401 | 403: ErrorKind.Auth;
+        case 404: ErrorKind.BadRequest;
+        case 408: ErrorKind.Network;
+        case 413: ErrorKind.TooLarge;
+        case 429: ErrorKind.RateLimited;
+        case 529: ErrorKind.Overloaded;
+        case 500..600: ErrorKind.Server;
+        default: ErrorKind.Other;
+    };
+
+    let should = answer.header("x-should-retry");
+
+    if should == "false"
+        && (
+            kind == ErrorKind.RateLimited
+                || kind == ErrorKind.Server
+                || kind == ErrorKind.Overloaded
+        )
+    {
+        kind = ErrorKind.Other;
+    }
+
+    let after: Int? = null;
+    let seconds = answer.header("retry-after")?.parseInt();
+
+    if seconds != null {
+        after = seconds * 1000;
+    }
+
+    let short = message.trim();
+
+    if short.len() > 500 {
+        short = short[..500] + "...";
+    }
+
+    return Error { kind: kind, message: short, status: answer.status, retryAfter: after };
+}
