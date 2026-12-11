@@ -442,20 +442,20 @@ func TestNativeHttpClient(t *testing.T) {
 	defer server.Close()
 
 	s := newSession(t)
-	got := s.call("std.http.exchange", "POST", server.URL+"/echo?q=1", []string{"X-Token", "secret"}, "héllo", 5000)
+	got := s.call("std.http.transfer", "POST", server.URL+"/echo?q=1", []string{"X-Token", "secret"}, "héllo", "", []string{}, "", 5000)
 	for _, want := range []string{`["201", "got héllo", `, `"x-seen", "POST q=1 secret"`, `"x-twice", "a, b"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("expected %s in the answer, got %s", want, got)
 		}
 	}
 	// A status that says no is still an answer
-	if got := s.call("std.http.exchange", "GET", server.URL+"/missing", []string{}, "", 5000); !strings.HasPrefix(got, `["404", ""`) {
+	if got := s.call("std.http.transfer", "GET", server.URL+"/missing", []string{}, "", "", []string{}, "", 5000); !strings.HasPrefix(got, `["404", ""`) {
 		t.Errorf("expected a 404, got %s", got)
 	}
 
 	problem := func(kind string, method, address string, timeout int) {
 		t.Helper()
-		s.expect("null", "std.http.exchange", method, address, []string{}, "", timeout)
+		s.expect("null", "std.http.transfer", method, address, []string{}, "", "", []string{}, "", timeout)
 		if got := s.call("std.http.problem"); !strings.HasPrefix(got, fmt.Sprintf("[%q, ", kind)) {
 			t.Errorf("%s: expected a problem of kind %q, got %s", address, kind, got)
 		}

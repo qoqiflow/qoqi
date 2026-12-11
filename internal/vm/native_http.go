@@ -2,13 +2,17 @@ package vm
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"net/textproto"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -150,7 +154,13 @@ func init() {
 		// Sends a request and waits for the answer: the status, the body,
 		// then the headers as name, value, name, value. Null if there was
 		// no answer, the reason being kept.
-		native{"exchange", 5, func(vm *VM, args []Value) (Value, error) {
+		//
+		// What is sent is the body, or the file at `file` read as it goes,
+		// or the form `parts` (kind, name, value or path, content type, for
+		// each part). With `saveTo`, the body of an answer that went well is
+		// written to that file rather than given, however large; the body
+		// of any other answer is given, to say what went wrong.
+		native{"transfer", 8, func(vm *VM, args []Value) (Value, error) {
 			method, err := argString(args, 0)
 			if err != nil {
 				return NewNull(), err
@@ -167,7 +177,23 @@ func init() {
 			if err != nil {
 				return NewNull(), err
 			}
-			timeout, err := argInt(args, 4)
+			file, err := argString(args, 4)
+			if err != nil {
+				return NewNull(), err
+			}
+			flat, err := argStrings(args, 5)
+			if err != nil {
+				return NewNull(), err
+			}
+			saveTo, err := argString(args, 6)
+			if err != nil {
+				return NewNull(), err
+			}
+			timeout, err := argInt(args, 7)
+			if err != nil {
+				return NewNull(), err
+			}
+			parts, err := formParts(flat)
 			if err != nil {
 				return NewNull(), err
 			}
@@ -176,17 +202,34 @@ func init() {
 			if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 				return vm.refused("bad url", "an address starts with http:// or https:// and names a host")
 			}
-			request, err := http.NewRequest(method, address, strings.NewReader(body))
+			content, length, contentType, done, err := requestBody(body, file, parts)
+			if err != nil {
+				// A file of this machine that cannot be read: the path says which
+				return vm.refused("other", err.Error())
+			}
+			defer done()
+			request, err := http.NewRequest(method, address, content)
 			if err != nil {
 				return vm.refused("bad url", err.Error())
 			}
+			request.ContentLength = length
+			if length == 0 {
+				request.Body = http.NoBody
+			}
+			if contentType != "" {
+				request.Header.Set("Content-Type", contentType)
+			}
 			for i := 0; i+1 < len(headers); i += 2 {
+				// A form says its own type: its boundary is in it
+				if len(parts) > 0 && strings.EqualFold(headers[i], "Content-Type") {
+					continue
+				}
 				request.Header.Set(headers[i], headers[i+1])
 			}
 
 			// Other tasks go on while the answer is on its way
 			client := &http.Client{Timeout: time.Duration(timeout) * time.Millisecond}
-			var parts []string
+			var answer []string
 			var kind, reason string
 			gone := vm.blocking(func() {
 				response, err := client.Do(request)
@@ -199,20 +242,29 @@ func init() {
 					return
 				}
 				defer response.Body.Close()
-				content, err := io.ReadAll(io.LimitReader(response.Body, maxBody))
-				if err != nil {
-					kind, reason = kindOfNetworkError(err), err.Error()
-					return
+				text := ""
+				if saveTo != "" && response.StatusCode >= 200 && response.StatusCode < 300 {
+					if err := saveBody(response.Body, saveTo); err != nil {
+						kind, reason = kindOfNetworkError(err), err.Error()
+						return
+					}
+				} else {
+					read, err := io.ReadAll(io.LimitReader(response.Body, maxBody))
+					if err != nil {
+						kind, reason = kindOfNetworkError(err), err.Error()
+						return
+					}
+					text = string(read)
 				}
-				parts = append([]string{strconv.Itoa(response.StatusCode), string(content)}, headerPairs(response.Header)...)
+				answer = append([]string{strconv.Itoa(response.StatusCode), text}, headerPairs(response.Header)...)
 			})
 			if gone != nil {
 				return NewNull(), gone
 			}
-			if parts == nil {
+			if answer == nil {
 				return vm.refused(kind, reason)
 			}
-			return vm.newStringArray(parts)
+			return vm.newStringArray(answer)
 		}},
 
 		// Starts listening on a port of an address of this machine, an IP
@@ -416,4 +468,157 @@ func badHost(host string) string {
 		}
 	}
 	return ""
+}
+
+// A part of a form sent as multipart/form-data: a value, or a file read
+// from the disk as it is sent.
+type formPart struct {
+	file        bool
+	name        string
+	value       string // the value, or the path of the file
+	contentType string
+}
+
+// formParts reads the parts std.http gives: kind, name, value, content
+// type, for each part.
+func formParts(flat []string) ([]formPart, error) {
+	if len(flat)%4 != 0 {
+		return nil, fmt.Errorf("the parts of a form come in fours, got %d texts", len(flat))
+	}
+	parts := make([]formPart, 0, len(flat)/4)
+	for i := 0; i < len(flat); i += 4 {
+		parts = append(parts, formPart{file: flat[i] == "file", name: flat[i+1], value: flat[i+2], contentType: flat[i+3]})
+	}
+	return parts, nil
+}
+
+// writeForm writes a form with its boundary. With sizes only, a file is
+// counted rather than read: what it gives is then the length of the body
+// the same call writes with the files, which servers that refuse a body
+// of unknown length need to be told first.
+func writeForm(w io.Writer, boundary string, parts []formPart, sizesOnly bool) error {
+	form := multipart.NewWriter(w)
+	if err := form.SetBoundary(boundary); err != nil {
+		return err
+	}
+	for _, part := range parts {
+		if !part.file {
+			if err := form.WriteField(part.name, part.value); err != nil {
+				return err
+			}
+			continue
+		}
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`,
+			quoteEscaper.Replace(part.name), quoteEscaper.Replace(filepath.Base(part.value))))
+		contentType := part.contentType
+		if contentType == "" {
+			contentType = typeOfFile(part.value)
+		}
+		header.Set("Content-Type", contentType)
+		into, err := form.CreatePart(header)
+		if err != nil {
+			return err
+		}
+		if sizesOnly {
+			info, err := os.Stat(part.value)
+			if err != nil {
+				return err
+			}
+			if counter, ok := w.(*byteCounter); ok {
+				counter.n += info.Size()
+			}
+			continue
+		}
+		file, err := os.Open(part.value)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(into, file)
+		file.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return form.Close()
+}
+
+var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
+
+// byteCounter counts what is written to it.
+type byteCounter struct{ n int64 }
+
+func (c *byteCounter) Write(p []byte) (int, error) {
+	c.n += int64(len(p))
+	return len(p), nil
+}
+
+// typeOfFile is what a file's name says it holds, or bytes.
+func typeOfFile(path string) string {
+	if t := mime.TypeByExtension(filepath.Ext(path)); t != "" {
+		return t
+	}
+	return "application/octet-stream"
+}
+
+// requestBody is what a request sends: a text, a file read as it goes, or
+// a form, and its length, -1 when unknown.
+func requestBody(body, file string, parts []formPart) (io.Reader, int64, string, func(), error) {
+	switch {
+	case len(parts) > 0:
+		boundary := randomBoundary()
+		counter := &byteCounter{}
+		if err := writeForm(counter, boundary, parts, true); err != nil {
+			return nil, 0, "", nil, err
+		}
+		reader, writer := io.Pipe()
+		go func() {
+			writer.CloseWithError(writeForm(writer, boundary, parts, false))
+		}()
+		return reader, counter.n, "multipart/form-data; boundary=" + boundary, func() { reader.Close() }, nil
+	case file != "":
+		opened, err := os.Open(file)
+		if err != nil {
+			return nil, 0, "", nil, err
+		}
+		info, err := opened.Stat()
+		if err != nil {
+			opened.Close()
+			return nil, 0, "", nil, err
+		}
+		if info.IsDir() {
+			opened.Close()
+			return nil, 0, "", nil, fmt.Errorf("%s is a folder", file)
+		}
+		return opened, info.Size(), typeOfFile(file), func() { opened.Close() }, nil
+	}
+	return strings.NewReader(body), int64(len(body)), "", func() {}, nil
+}
+
+func randomBoundary() string {
+	var b [24]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("qoqi%x", b[:])
+}
+
+// saveBody writes the body of an answer to a file, by way of a file next
+// to it renamed at the end: the file is never there half written.
+func saveBody(body io.Reader, path string) error {
+	partial, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".part*")
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(partial, body)
+	if closed := partial.Close(); err == nil {
+		err = closed
+	}
+	if err == nil {
+		err = os.Rename(partial.Name(), path)
+	}
+	if err != nil {
+		os.Remove(partial.Name())
+	}
+	return err
 }

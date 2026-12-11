@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/csv"
 	"encoding/hex"
@@ -593,6 +594,33 @@ func init() {
 			mac := hmac.New(sha256.New, []byte(key))
 			mac.Write([]byte(s))
 			return vm.newString(hex.EncodeToString(mac.Sum(nil)))
+		}},
+		// The 32 bytes themselves, as a text that holds them, for a key
+		// made of another signature (AWS) or for base64 (webhooks, PKCE)
+		text("sha256Raw", func(s string) string { sum := sha256.Sum256([]byte(s)); return string(sum[:]) }),
+		native{"hmacSha256Raw", 2, func(vm *VM, args []Value) (Value, error) {
+			key, err := argString(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			s, err := argString(args, 1)
+			if err != nil {
+				return NewNull(), err
+			}
+			mac := hmac.New(sha256.New, []byte(key))
+			mac.Write([]byte(s))
+			return vm.newString(string(mac.Sum(nil)))
+		}},
+		native{"equal", 2, func(vm *VM, args []Value) (Value, error) {
+			a, err := argString(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			b, err := argString(args, 1)
+			if err != nil {
+				return NewNull(), err
+			}
+			return NewBool(subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1), nil
 		}},
 	)
 

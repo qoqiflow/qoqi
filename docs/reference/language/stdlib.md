@@ -1211,6 +1211,8 @@ A number is written without zeros in front, as semver.org has it: `01.2.3` and `
 | `hash.sha256(text)`, `sha1`, `md5` | Hexadecimal digits |
 | `hash.crc32(text) -> Int` | |
 | `hash.hmacSha256(key, text)` | A signature |
+| `hash.sha256Raw(text)`, `hmacSha256Raw(key, text)` | The 32 bytes themselves, not in hexadecimal: the key of the next signature when one is made of another (AWS), or what `toBase64` takes for a signature given in base64 |
+| `hash.equal(a, b) -> Bool` | Whether two secrets are the same, in a time that does not depend on where they differ: how a signature received is checked |
 | `hash.matches(text, sha256Sum) -> Bool` | Whether the text has that `sha256`: for checking a download against its published sum |
 
 These hashes are made to be fast: they are for telling contents apart and for signing, not for storing passwords.
@@ -1263,9 +1265,69 @@ A server that answers "not found" has answered: that is a `Response` with status
 | Function / method | Result |
 |-------------------|--------|
 | `http.get(url)`, `post(url, body, contentType)`, `postJson(url, document)` | `Result<Response, Error>` |
-| `http.to(method, url)` | A request built a part at a time: `.header`, `.query`, `.body`, `.json`, `.timeout`, then `.send()` |
+| `http.to(method, url)` | A request built a part at a time: `.header`, `.query`, `.body`, `.json`, `.fields`, `.file`, `.form`, `.saveTo`, `.auth`, `.timeout`, then `.send()` |
+| `http.download(url, path)` | `.saveTo(path)` with ten minutes to do it |
 | `response.status`, `body`, `headers` | Header names are in lower case |
 | `response.ok()`, `header(name)`, `json()` | |
+
+**Files and forms.** A file goes to a server and comes from one as it is read, however large, never held whole in memory; a body held in memory weighs 32 MB at most.
+
+```rust
+http.to(Method.Put, url).file("clip.mp4").timeout(600000).send()           // the body: video/mp4, its length told
+let form = http.form().field("title", "Demo").file("video", "clip.mp4");
+http.to(Method.Post, url).form(form).send()                                 // multipart/form-data, its length told
+http.download(url, "clip.mp4")                                              // written whole, or not at all
+http.to(Method.Post, tokenUrl).fields({"grant_type": "client_credentials"}).send()   // application/x-www-form-urlencoded
+```
+
+| Method | Result |
+|--------|--------|
+| `call.file(path)` | The file as the body, its type told by its name unless a `Content-Type` header says otherwise |
+| `call.form(form)`, `http.form().field(name, value).file(name, path, contentType = "")` | A form; a file's type is told by its name when none is given, and the server is told its name without the folders |
+| `call.fields(values: Dict<String>)` | Names and values, encoded as a form without files |
+| `call.saveTo(path)` | The body of an answer that goes well is written to the file, by way of a file next to it renamed at the end, and the `Response` has an empty body; the body of any other answer is given, to say what went wrong |
+
+The timeout is that of the whole exchange: a large file needs more than the 30 seconds a call has. A file that cannot be read is an `Error` of kind `Other` that names it.
+
+**Proving who asks.** `call.auth(a)` applies what proves who sends the call as it is sent, after everything else is set: an `Auth`, a trait whose `sign(call) -> Result<Call, Error>` a program can implement for another scheme.
+
+```rust
+http.to(Method.Get, url).auth(http.bearer(token)).send()
+http.to(Method.Get, url).auth(http.basic("ada", password)).send()
+http.to(Method.Get, url).auth(http.apiKey("x-api-key", key)).send()          // or in the query: apiKey("key", key, true)
+```
+
+*OAuth2.* A client asks the server for a token and keeps it until a minute before it runs out:
+
+```rust
+let api = http.clientCredentials(tokenUrl, clientId, secret, ["read"]);      // a service acting for itself
+http.to(Method.Get, url).auth(api).send()
+
+let person = http.refreshing(tokenUrl, clientId, secret, refreshToken);      // acting for a person
+person.refreshToken()                                                         // the one to keep: a server may replace it with each token
+```
+
+A person agrees once, in their browser: send them to `http.authorizeUrl(endpoint, clientId, redirectUri, scopes, state, http.pkce())`, keep the `Pkce` and the `state` (`random.token(16)`), and when the server sends the browser back to `redirectUri` with a code and the same state, `client.exchangeCode(code, redirectUri, pkce.verifier)` gives the first token and the refresh token.
+
+| Function / method | Result |
+|-------------------|--------|
+| `client.token() -> Result<Token, Error>` | The token kept, or a new one: `access`, `type`, `expiresAt: Int?`, `refresh: String?`, `scope` |
+| `client.secretInHeader()` | The client proves itself with `Authorization: Basic` rather than in the body, as the server's documentation says |
+| `client.with(name, value)` | One more value with each request for a token: `audience`, `resource` |
+| `client.forget()` | The next call asks for a new token, as after an answer 401 |
+| `http.pkce() -> Pkce` | A `verifier` the client keeps and its `challenge` (S256) |
+
+A server that gives no token is an `Error` of kind `Other` that says what it said: `no token (status 401): invalid_client: ...`.
+
+*AWS Signature Version 4*, for S3 and the stores that took it up (Cloudflare R2, Backblaze B2, MinIO, Scaleway):
+
+```rust
+let store = http.sigv4(key, secret, "auto", "s3");                            // region, service; sessionToken = "" for a key of its own
+http.to(Method.Put, "https://${account}.r2.cloudflarestorage.com/videos/clip.mp4").file("clip.mp4").auth(store).send()
+store.presign(Method.Get, address, 1.hours())                                 // an address anyone can use for an hour, without the key
+```
+
+A text body is signed; a file or a form is sent `UNSIGNED-PAYLOAD`, which S3 allows, so that it is read once, as it is sent. `signAt(call, moment)` and `presignAt(method, address, valid, moment)` sign as at a moment, for tests.
 
 **Being one.** A handler is a function from a `Request` to a `Response`. A `Router` chooses one from the method and the path:
 
