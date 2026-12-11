@@ -192,10 +192,11 @@ its name and type arguments, and so does every type annotation mentioning
     variable types, `impl<T> Box<T>`). Renaming only the literal to `Box$Int`
     would make the value a different type from every place it is used, and
     its methods, which belong to `Box`, would not be found.
-*   Nothing is gained at runtime: a struct value does not carry its type
-    arguments, so one `Box` serves all instantiations. Likewise the methods
-    of `impl<T> Box<T>` are compiled once, not per instantiation, except
-    one that casts to or tests a type parameter (below).
+*   Nothing is gained at runtime: a struct value carries the code of its
+    type with its arguments (`Box<Int>`, written by `NEW_STRUCT`), so one
+    `Box` declaration serves all instantiations. The methods of
+    `impl<T> Box<T>` are compiled once, for any type, and made again per
+    instantiation only when they read a type parameter (below).
 
 The concrete struct declarations (`Box$Int`) are still generated in phase 3
 and appended to the program; what is made of them is what the default
@@ -214,16 +215,29 @@ the arguments nor the expected result type determine a type parameter.
 lambda is discovered and rewritten, and the type in `value as T` is
 substituted when a generic function is instantiated.
 
-**Methods that cast to their type parameters** (`internal/monomorph/methods.go`)
-are made again for each type they are called with, since `value as T` in
-`impl<T> Box<T> { fn get() -> T }` cannot be checked once for every `T`. The
-checker marks such a call with the receiver's type (`MemberExpr.Receiver`),
-and the pass clones the method with the impl's parameters and the method's own
-replaced (`get$Int`), then points the call at the copy. A copy may itself call
-generic functions or other such methods, so the passes run again until nothing
-new is made (at most 16 rounds). Methods of a trait impl are not made again:
-a call through the trait does not know the type, so a cast to their type
-parameters is refused (`E2021`).
+**Methods that read their type parameters** (`internal/monomorph/methods.go`)
+are made again for the types they are used with, in two ways. For the
+parameters of the impl, by the values: every instantiation the program makes
+values of (struct literals, variants, types looked at with `reflect.typeOf`)
+gets a copy, `Box.get$Box<Int>`, and a call finds on the value the copy made
+for the type it carries, whether it is written on a `Box<Int>`, through a
+trait the `Box` implements or on `Any` (`vm.chunkCache.methodNamed`). A trait
+method may so ask `typeOf<T>()`. For the method's own parameters, by the
+calls: `box.as<Int>()` goes to `Box.as$Int`. A copy may itself call generic
+functions or other such methods, so the passes run again until nothing new is
+made; types nested deeper than `maxNesting` (12) get no copy.
+
+The method compiled for any type remains, for a value whose type arguments
+nothing says (made of data) and past `maxNesting`. In it, a test or a cast to
+an impl parameter (`x is T`, `x as T`, `case [T]:`) reads the parameter from
+`self`: the checker writes its descriptor as `#T=<code with $0>` and passes
+`self` to `__is`/`__cast` (`types.selfDescriptor`), and a struct literal that
+names the parameters (`Box<Box<T>> { v: self }`) is given its type from `self`
+by `__carry`. For a value that carries no arguments, `T` reads as `Any`.
+
+Each copy keeps the name the program would write (`FnDecl.Written`:
+`first<Box<Int>>`, `Box<Int>.get`, `Box.as<Int>`), which stack traces show in
+place of the copy's own name.
 
 ## Name Mangling Scheme
 
