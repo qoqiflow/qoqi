@@ -201,6 +201,11 @@ func jsonTokens(text string) (tokens []string, offset int, err error) {
 			return nil, 0, err
 		}
 		at := max(int(syntax.Offset)-1, 0)
+		// To the start of the character: versions of Go point at one byte
+		// or another of a character written in several
+		for at > 0 && at < len(text) && !utf8.RuneStart(text[at]) {
+			at--
+		}
 		if at >= len(text) || strings.Contains(syntax.Error(), "unexpected end") {
 			return nil, len(text), errors.New("the text ends before the value does")
 		}
