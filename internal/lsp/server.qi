@@ -15,6 +15,7 @@ import std.json.{Json};
 import std.dict;
 import std.dict.{Dict};
 import std.encoding;
+import std.path;
 import std.result;
 import std.task;
 import std.time;
@@ -82,19 +83,46 @@ fn notify(method: String, params: Json) {
 // counts lines and columns from 0; the compiler takes paths and counts
 // from 1.
 
+// An address of a file is written as RFC 8089 says: its parts with /,
+// each encoded, and on Windows the drive after a slash of its own,
+// file:///C:/Users/ada/main.qi.
 fn pathOf(uri: String) -> String {
-    let path = uri;
+    let file = uri;
 
-    if path.startsWith("file://") {
-        path = path.from(7);
+    if file.startsWith("file://") {
+        file = file.from(7);
     }
 
-    return encoding.fromUrl(path) ?? path;
+    // A + stands for itself in a path, where fromUrl would read a space
+    file = encoding.fromUrl(file.replace("+", "%2B")) ?? file;
+
+    if isDrive(file.from(1)) && file.startsWith("/") {
+        file = file.from(1);
+    }
+
+    // The path as the system writes it, the name the compiler gives the file
+    return file.replace("/", path.separator());
 }
 
-fn uriOf(path: String) -> String {
-    let parts = path.split("/").map(part -> encoding.toUrl(part));
-    return "file://" + parts.join("/");
+fn uriOf(file: String) -> String {
+    let parts = file.replace(path.separator(), "/").split("/");
+
+    let encoded = parts.map(
+        part -> if isDrive(part) { part } else { encoding.toUrl(part).replace("+", "%20") },
+    );
+
+    let joined = encoded.join("/");
+
+    if !joined.startsWith("/") {
+        joined = "/" + joined;
+    }
+
+    return "file://" + joined;
+}
+
+// Whether a path starts with the drive of Windows: C:
+fn isDrive(text: String) -> Bool {
+    return text.len() >= 2 && text[1] == ":" && text[0].isLetters();
 }
 
 fn position(line: Int, column: Int) -> Json {

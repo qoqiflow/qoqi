@@ -792,18 +792,6 @@ func shortVersion(version string) string {
 	return version
 }
 
-// alive reports whether a process is running.
-func alive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	process, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	return process.Signal(syscall.Signal(0)) == nil
-}
-
 // lockedOut is the output of a daemon's workers: one line at a time.
 type lockedOut struct {
 	mu sync.Mutex

@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -70,7 +69,7 @@ func TestDeployingToADaemonThatRuns(t *testing.T) {
 	out := &lockedWriter{}
 	daemon := serveIn(t, dir, out)
 	defer func() {
-		daemon.Process.Signal(syscall.SIGTERM)
+		terminate(daemon)
 		daemon.Wait()
 	}()
 	waitOut(t, out, "qoqi: no program yet: qoqi deploy <program> gives it one")
@@ -128,7 +127,7 @@ func TestDeployingToADaemonThatRuns(t *testing.T) {
 	waitOut(t, out, "Bonjour cy")
 
 	// Started again on its store, with no program: what it served
-	daemon.Process.Signal(syscall.SIGTERM)
+	terminate(daemon)
 	daemon.Wait()
 	again := &lockedWriter{}
 	daemon = serveIn(t, dir, again)
@@ -158,7 +157,7 @@ func TestWatching(t *testing.T) {
 	out := &lockedWriter{}
 	daemon := serveIn(t, dir, out)
 	defer func() {
-		daemon.Process.Signal(syscall.SIGTERM)
+		terminate(daemon)
 		daemon.Wait()
 	}()
 
@@ -172,7 +171,7 @@ func TestWatching(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		watch.Process.Signal(syscall.SIGTERM)
+		terminate(watch)
 		watch.Wait()
 	}()
 	waitOut(t, watched, "greeter deployed, version")

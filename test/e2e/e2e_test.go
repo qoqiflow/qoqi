@@ -26,13 +26,37 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
 var update = flag.Bool("update", false, "rewrite the expected .out files")
+
+// casePath is a path of a file of the cases, in what a case expects.
+var casePath = regexp.MustCompile(`test/e2e/cases/[\w./-]*`)
+
+// exeSuffix is what the name of a program ends with on this system.
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
+// terminate asks a program to stop as a service manager does: SIGTERM.
+// Windows has no signal one program can send another: there it is
+// stopped, as the end of its service would.
+func terminate(cmd *exec.Cmd) {
+	if runtime.GOOS == "windows" {
+		cmd.Process.Kill()
+		return
+	}
+	cmd.Process.Signal(syscall.SIGTERM)
+}
 
 // qoqi is the path of the binary built for this test run.
 var qoqi string
@@ -51,7 +75,8 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
-	qoqi = filepath.Join(dir, "qoqi")
+	// Windows runs a program by its name with .exe only
+	qoqi = filepath.Join(dir, "qoqi"+exeSuffix())
 	build := exec.Command("go", "build", "-o", qoqi, "./cmd/qoqi")
 	build.Dir = repoRoot
 	if out, err := build.CombinedOutput(); err != nil {
@@ -192,6 +217,8 @@ func TestCases(t *testing.T) {
 				t.Errorf("expected nothing on stderr, got:\n%s", res.stderr)
 			}
 			for _, line := range strings.Split(wantErr, "\n") {
+				// The files of a case are named as the system writes paths
+				line = casePath.ReplaceAllStringFunc(line, filepath.FromSlash)
 				if line = strings.TrimSpace(line); line != "" && !strings.Contains(res.stderr, line) {
 					t.Errorf("expected stderr to contain %q, got:\n%s", line, res.stderr)
 				}
@@ -608,7 +635,7 @@ func TestExampleProject(t *testing.T) {
 
 	// The project sets max_depth to 2000; the command line wins over it
 	res := runQoqi(t, "run", "--max-depth=5", "examples/project")
-	if res.exit != 1 || !strings.Contains(res.stderr, "max call depth 5 exceeded") || !strings.Contains(res.stderr, "examples/project/packages/textkit/format/pad.qi") {
+	if res.exit != 1 || !strings.Contains(res.stderr, "max call depth 5 exceeded") || !strings.Contains(slashed(res.stderr), "examples/project/packages/textkit/format/pad.qi") {
 		t.Errorf("expected a stack overflow in the package, got exit %d:\n%s", res.exit, res.stderr)
 	}
 }
@@ -801,7 +828,8 @@ fn main() -> Int {
 	}
 
 	// Files: written by one run, read by the next
-	notes := filepath.Join(dir, "notes.txt")
+	// Written with /, which every system opens, to stand in a text of Qoqi
+	notes := filepath.ToSlash(filepath.Join(dir, "notes.txt"))
 	files := project(t, map[string]string{
 		"save.qi": "import std.io;\nfn main() -> Int {\n    if io.appendFile(\"" + notes + "\", \"a line\\n\").isOk() { return 0; }\n    return 1;\n}\n",
 		"load.qi": "import std.io;\nimport std.strings;\nfn main() -> Int {\n    println(io.readFileLines(\"" + notes + "\").or([]).len());\n    return 0;\n}\n",
