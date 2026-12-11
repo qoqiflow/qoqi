@@ -38,6 +38,8 @@ func places(t *testing.T) []place {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Before its folder goes: Windows does not remove a file in use
+			t.Cleanup(func() { store.Close() })
 			return store
 		},
 	}}

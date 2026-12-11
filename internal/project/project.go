@@ -303,7 +303,11 @@ func describe(err error, data []byte) error {
 		return fmt.Errorf("line %d, column %d: not valid JSON: %s", line, col, syntax.Error())
 	case errors.As(err, &mismatch):
 		line, _ := position(data, mismatch.Offset)
-		return fmt.Errorf("line %d: %q must be %s", line, mismatch.Field, expected(mismatch.Field))
+		// The key of the file the value is under: what is said of it is
+		// said of the whole key, and versions of Go do not name what is
+		// inside a key alike (require, or require.acme~1log)
+		key := strings.SplitN(mismatch.Field, ".", 2)[0]
+		return fmt.Errorf("line %d: %q must be %s", line, key, expected(key))
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return errors.New("the file is empty or ends too early; the smallest project file is {}")
 	case strings.HasPrefix(err.Error(), "json: unknown field "):
@@ -423,9 +427,11 @@ func isIdentifier(s string) bool {
 	return s != ""
 }
 
-// resolve returns a path of the project file relative to its folder.
+// resolve returns a path of the project file relative to its folder. One
+// that starts at the root of a disk is kept: /opt/kits is absolute on
+// Unix, and on Windows the folder of that name on the current drive.
 func (c *Config) resolve(path string) string {
-	if filepath.IsAbs(path) {
+	if filepath.IsAbs(path) || strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`) {
 		return filepath.Clean(path)
 	}
 	return filepath.Join(c.Dir, path)

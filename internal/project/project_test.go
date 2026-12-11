@@ -126,7 +126,7 @@ func TestLoadResolvesPathsFromTheProjectFile(t *testing.T) {
 	if dirs["std"] != filepath.Join(dir, "shared", "std") {
 		t.Errorf("expected a relative package folder to start at the project file, got %s", dirs["std"])
 	}
-	if dirs["abs"] != "/opt/qoqi/abs" {
+	if dirs["abs"] != filepath.Clean("/opt/qoqi/abs") {
 		t.Errorf("expected an absolute package folder to be kept, got %s", dirs["abs"])
 	}
 }
@@ -285,7 +285,7 @@ func TestInstalledPackages(t *testing.T) {
 		t.Errorf("expected an install without require-dev to be enough, got %v", err)
 	}
 	dirs := cfg.PackageDirs()
-	if dirs["log"] != filepath.Join(shop, "vendor", "acme", "log", "log") || dirs["text_kit"] != "/opt/kits/text_kit" || dirs["local"] != filepath.Join(shop, "lib", "local") {
+	if dirs["log"] != filepath.Join(shop, "vendor", "acme", "log", "log") || dirs["text_kit"] != filepath.Clean("/opt/kits/text_kit") || dirs["local"] != filepath.Join(shop, "lib", "local") {
 		t.Errorf("unexpected folders: %v", dirs)
 	}
 
@@ -303,7 +303,7 @@ func TestInstalledPackages(t *testing.T) {
 	}
 
 	broken := []struct{ installed, want string }{
-		{`{"packages": [`, "vendor/installed.json: unexpected end of JSON input; run qoqi pkg install to write it again"},
+		{`{"packages": [`, filepath.Join("vendor", "installed.json") + ": unexpected end of JSON input; run qoqi pkg install to write it again"},
 		{`{"packages": [{"name": "acme/log", "import": "a-b", "dir": "x"}]}`, `package "acme/log" has no import name or no folder`},
 		{`{"packages": [{"name": "acme/log", "import": "log"}]}`, `package "acme/log" has no import name or no folder`},
 		{`{"packages": [{"name": "acme/local", "import": "local", "dir": "x"}]}`, `the package acme/local is imported as local, which "packages" of qoqi.json gives to a folder already`},

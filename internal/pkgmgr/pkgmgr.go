@@ -42,9 +42,9 @@ func Options() compiler.Options {
 	return compiler.Options{
 		Root: Root,
 		Read: func(file string) (string, error) {
-			name := strings.ReplaceAll(strings.TrimPrefix(file, Root+"/"), "\\", "/")
+			name := strings.TrimPrefix(file, Root+"/")
 			data, err := files.ReadFile(path.Join("lib", name))
-			if !strings.HasPrefix(file, Root+"/") || strings.Contains(name, "/") || err != nil {
+			if !strings.HasPrefix(file, Root+"/") || strings.ContainsAny(name, `/\`) || err != nil {
 				return "", &fs.PathError{Op: "read", Path: file, Err: fs.ErrNotExist}
 			}
 			return string(data), nil

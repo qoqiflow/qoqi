@@ -686,7 +686,8 @@ func TestTime(t *testing.T) {
 }
 
 func TestIO(t *testing.T) {
-	dir := t.TempDir()
+	// Written with /, which every system opens, to stand in a text of Qoqi
+	dir := strings.ReplaceAll(t.TempDir(), `\`, "/")
 	body := strings.ReplaceAll(`
 		let path = "DIR/notes.txt";
 

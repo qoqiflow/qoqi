@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -17,7 +18,12 @@ import (
 // reasonOf says why the operating system refused something, without the
 // name of the operation and the path, which the program already knows:
 // "no such file or directory", "permission denied", "is a directory".
+// A refusal of a kind the library tells apart is said in the same words
+// on every system; another in the system's own.
 func reasonOf(err error) string {
+	if reason, ok := reasons[kindOfFileError(err)]; ok {
+		return reason
+	}
 	for {
 		inner := errors.Unwrap(err)
 		if inner == nil {
@@ -27,22 +33,59 @@ func reasonOf(err error) string {
 	}
 }
 
+// reasons are the words of each kind of refusal.
+var reasons = map[string]string{
+	"not found":         "no such file or directory",
+	"permission denied": "permission denied",
+	"is a directory":    "is a directory",
+	"not a directory":   "not a directory",
+	"already exists":    "file exists",
+}
+
 // kindOfFileError sorts a failure of the file system into the kinds the
-// standard library tells apart (std.io.ErrorKind).
+// standard library tells apart (std.io.ErrorKind). Where the system says
+// less, the path says the rest: Windows reads a folder as an "incorrect
+// function", and finds no file under a path that goes through a file.
 func kindOfFileError(err error) string {
+	var failed *fs.PathError
+	at := ""
+	if errors.As(err, &failed) {
+		at = failed.Path
+	}
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return "not found"
-	case errors.Is(err, fs.ErrPermission):
-		return "permission denied"
 	case errors.Is(err, syscall.EISDIR):
 		return "is a directory"
+	// Windows says a path it cannot find both ways: the path tells which
+	case errors.Is(err, fs.ErrNotExist):
+		if at != "" && throughFile(at) {
+			return "not a directory"
+		}
+		return "not found"
 	case errors.Is(err, syscall.ENOTDIR):
 		return "not a directory"
+	case errors.Is(err, fs.ErrPermission):
+		return "permission denied"
 	case errors.Is(err, fs.ErrExist):
 		return "already exists"
 	}
+	if info, statErr := os.Stat(at); at != "" && statErr == nil && info.IsDir() {
+		return "is a directory"
+	}
 	return "other"
+}
+
+// throughFile reports whether a path goes through a file, as if it were
+// a folder: its nearest part that is there, itself included (MkdirAll
+// names the file in the way), is not a folder.
+func throughFile(path string) bool {
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if info, err := os.Stat(dir); err == nil {
+			return !info.IsDir()
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			return false
+		}
+	}
 }
 
 var errIsDirectory = syscall.EISDIR

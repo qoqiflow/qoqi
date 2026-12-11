@@ -30,18 +30,17 @@ const Root = "<std>"
 //go:embed lib/*.qi
 var files embed.FS
 
-// IsPath reports whether a path names a file of the library, written
-// with either separator: the loader joins with the system's.
+// IsPath reports whether a path names a file of the library. The loader
+// writes the paths of a folder kept in the binary with / on every system.
 func IsPath(file string) bool {
-	return strings.HasPrefix(file, Root+"/") || strings.HasPrefix(file, Root+"\\")
+	return strings.HasPrefix(file, Root+"/")
 }
 
 // Read returns the source of a file of the library, given as Root/name.qi.
 func Read(file string) (string, error) {
-	// The loader builds the path with the separator of the system
-	name := strings.TrimPrefix(strings.ReplaceAll(file, "\\", "/"), Root+"/")
+	name := strings.TrimPrefix(file, Root+"/")
 	data, err := files.ReadFile(path.Join("lib", name))
-	if !IsPath(file) || strings.Contains(name, "/") {
+	if !IsPath(file) || strings.ContainsAny(name, `/\`) {
 		err = fs.ErrNotExist
 	}
 	if err != nil {

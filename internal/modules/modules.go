@@ -21,6 +21,7 @@ package modules
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -393,12 +394,24 @@ func (l *loader) path(dotted string) string {
 	base, rest := l.rootDir, dotted
 	if first, after, _ := strings.Cut(dotted, "."); l.packages[first] != "" {
 		if after == "" {
-			return l.packages[first] + Extension
+			return joinPath(l.packages[first]) + Extension
 		}
 		base, rest = l.packages[first], after
 	}
-	parts := append([]string{base}, strings.Split(rest, ".")...)
-	return filepath.Join(parts...) + Extension
+	return joinPath(base, strings.Split(rest, ".")...) + Extension
+}
+
+// joinPath joins a folder and names. Under an absolute folder the path is
+// written as the system writes paths, the name of a file on its disk.
+// Under a relative one, or a folder kept in the binary (<std>, <pkg>), it
+// is written with / on every system: Windows opens it as well, it is how
+// a program names its modules in its messages, and how the libraries
+// kept in the binary find their files.
+func joinPath(base string, names ...string) string {
+	if filepath.IsAbs(base) {
+		return filepath.Join(append([]string{base}, names...)...)
+	}
+	return path.Join(append([]string{filepath.ToSlash(base)}, names...)...)
 }
 
 // sameFile reports whether two paths name one file.

@@ -125,7 +125,7 @@ func kindOfNetworkError(err error) string {
 		return "unknown host"
 	case errors.As(err, &network) && network.Timeout():
 		return "timeout"
-	case strings.Contains(err.Error(), "connection refused"):
+	case refusedConnection(err):
 		return "refused"
 	case errors.As(err, &address) && address.Op == "parse":
 		return "bad url"
@@ -242,7 +242,7 @@ func init() {
 			}
 			listener, err := net.Listen(network, net.JoinHostPort(host, strconv.FormatInt(port, 10)))
 			if err != nil {
-				if strings.Contains(err.Error(), "address already in use") {
+				if addressInUse(err) {
 					return vm.refused("in use", "the port is taken")
 				}
 				var notFound *net.DNSError

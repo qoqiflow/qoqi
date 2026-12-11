@@ -2209,6 +2209,7 @@ func OnDisk(file string) string {
 	dir := filepath.Join(base, "qoqi", "std")
 	path := filepath.Join(dir, strings.TrimPrefix(file, stdlib.Root+"/"))
 	if had, err := os.ReadFile(path); err == nil && string(had) == text {
+		os.Chmod(path, 0o444) // Made writable since, by someone
 		return path
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -2218,6 +2219,9 @@ func OnDisk(file string) string {
 	if err := os.WriteFile(path, []byte(text), 0o444); err != nil {
 		return ""
 	}
+	// WriteFile gives a file it makes its mode, and leaves one that was
+	// there with the mode it had
+	os.Chmod(path, 0o444)
 	return path
 }
 
