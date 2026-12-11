@@ -791,8 +791,18 @@ func (s *SQL) Version(fingerprint string) ([]byte, bool) {
 
 func (s *SQL) Send(id, inbox, key string, data []byte, capacity int) (bool, error) {
 	already := false
-	err := s.tx(func(tx *sql.Tx) error {
-		already = false
+	err := s.tx(func(tx *sql.Tx) (err error) {
+		already, err = s.send(tx, id, inbox, key, data, capacity, nil)
+		return err
+	})
+	return already, err
+}
+
+// send keeps a message in a write, unless its key came before; allowed,
+// when set, may refuse it before it is kept.
+func (s *SQL) send(tx *sql.Tx, id, inbox, key string, data []byte, capacity int, allowed func() error) (bool, error) {
+	already := false
+	err := func() error {
 		var status string
 		if err := tx.QueryRow(s.q(`SELECT status FROM instances WHERE id = ?`), id).Scan(&status); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -813,6 +823,11 @@ func (s *SQL) Send(id, inbox, key string, data []byte, capacity int) (bool, erro
 				return nil
 			}
 		}
+		if allowed != nil {
+			if err := allowed(); err != nil {
+				return err
+			}
+		}
 		var waiting int
 		if err := tx.QueryRow(s.q(`SELECT COUNT(*) FROM messages WHERE instance = ? AND inbox = ? AND taken = 0`), id, inbox).Scan(&waiting); err != nil {
 			return err
@@ -824,6 +839,77 @@ func (s *SQL) Send(id, inbox, key string, data []byte, capacity int) (bool, erro
 			return err
 		}
 		_, err := tx.Exec(s.q(`UPDATE instances SET wake_at = 0, changed = ? WHERE id = ? AND status = 'waiting'`), changeStamp(), id)
+		return err
+	}()
+	return already, err
+}
+
+func (s *SQL) Hook(h Hook) (Hook, error) {
+	var kept Hook
+	err := s.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(s.q(`INSERT INTO hooks (token, instance, inbox, calls, ends, came) VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT (instance, inbox) DO NOTHING`), h.Token, h.Instance, h.Inbox, h.Calls, h.Ends); err != nil {
+			return err
+		}
+		kept = Hook{Instance: h.Instance, Inbox: h.Inbox}
+		return tx.QueryRow(s.q(`SELECT token, calls, ends, came FROM hooks WHERE instance = ? AND inbox = ?`), h.Instance, h.Inbox).Scan(&kept.Token, &kept.Calls, &kept.Ends, &kept.Came)
+	})
+	return kept, err
+}
+
+func (s *SQL) HookOf(token string) (Hook, bool, error) {
+	h := Hook{Token: token}
+	err := s.db.QueryRow(s.q(`SELECT instance, inbox, calls, ends, came FROM hooks WHERE token = ?`), token).Scan(&h.Instance, &h.Inbox, &h.Calls, &h.Ends, &h.Came)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Hook{}, false, nil
+	}
+	if err != nil {
+		return Hook{}, false, err
+	}
+	return h, true, nil
+}
+
+func (s *SQL) Hooks(id string) []Hook {
+	rows, err := s.db.Query(s.q(`SELECT token, inbox, calls, ends, came FROM hooks WHERE instance = ? ORDER BY inbox`), id)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []Hook
+	for rows.Next() {
+		h := Hook{Instance: id}
+		if rows.Scan(&h.Token, &h.Inbox, &h.Calls, &h.Ends, &h.Came) == nil {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func (s *SQL) Call(token, key string, data []byte, capacity int, now int64) (bool, error) {
+	already := false
+	err := s.tx(func(tx *sql.Tx) error {
+		h := Hook{Token: token}
+		err := tx.QueryRow(s.q(`SELECT instance, inbox, calls, ends, came FROM hooks WHERE token = ?`), token).Scan(&h.Instance, &h.Inbox, &h.Calls, &h.Ends, &h.Came)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoHook
+		}
+		if err != nil {
+			return err
+		}
+		if key != "" {
+			// A call sent again, its answer lost on the way: taken, even
+			// once the instance has ended
+			var n int
+			if err := tx.QueryRow(s.q(`SELECT COUNT(*) FROM messages WHERE instance = ? AND inbox = ? AND key = ?`), h.Instance, h.Inbox, key).Scan(&n); err != nil {
+				return err
+			}
+			if already = n > 0; already {
+				return nil
+			}
+		}
+		if already, err = s.send(tx, h.Instance, h.Inbox, key, data, capacity, func() error { return h.open(now) }); err != nil || already {
+			return err
+		}
+		_, err = tx.Exec(s.q(`UPDATE hooks SET came = came + 1 WHERE token = ?`), token)
 		return err
 	})
 	return already, err

@@ -610,3 +610,97 @@ fn main() {
 		}
 	}
 }
+
+// A trial calls the address an inbox gave, as a provider would: what the
+// daemon would answer, then what that wakes. The address is the same in
+// every run, so that everyCrash finds every stop ending the same.
+func TestATrialCallsTheAddressOfAnInbox(t *testing.T) {
+	out, err := run(t, `
+import std.dict;
+import std.flow;
+import std.flow.{Flow, Inbox, Request};
+import std.time;
+
+struct Rendered { job: String; video: String; }
+
+struct Video {
+    prompt: String;
+    rendered: Inbox<Rendered> = flow.inbox<Rendered>(1);
+}
+
+impl Flow<String> for Video {
+    fn run() -> String {
+        let job = render(self.prompt, self.rendered.url(1, 1.days()));
+        let done = wait self.rendered.receive();
+        return "${job}: ${done.video}";
+    }
+}
+
+step fn render(prompt: String, callback: String) -> String {
+    return "job";
+}
+
+struct Signed {
+    events: Inbox<Request> = flow.inbox<Request>(2);
+}
+
+impl Flow<String> for Signed {
+    fn run() -> String {
+        let at = self.events.url();
+        let request = wait self.events.receive();
+        return "${request.header("X-Signature") ?? "?"} ${request.body}";
+    }
+}
+
+fn main() {
+    let trial = flow.test(Video { prompt: "a cat" });
+    let given = "";
+    trial.replace(render, fn(prompt: String, callback: String) -> String {
+        given = callback;
+        return "job-1";
+    });
+    trial.go();
+    println(given, given == trial.url("rendered"), trial.url("other"));
+    println(trial.call(given + "x", Rendered { job: "job-1", video: "x.mp4" }));
+    println(trial.call(given, Rendered { job: "job-1", video: "cat.mp4" }));
+    println(trial.status(), trial.result());
+    println(trial.call(given, Rendered { job: "job-1", video: "cat.mp4" }));
+
+    let late = flow.test(Video { prompt: "a dog" });
+    late.go();
+    late.advance(2.days());
+    println(late.call(late.url("rendered") ?? "", Rendered { job: "job", video: "dog.mp4" }));
+
+    flow.test(Video { prompt: "a cow" }).everyCrash(fn(t: flow.Trial<String>) {
+        t.go();
+        t.call(t.url("rendered") ?? "", Rendered { job: "job", video: "cow.mp4" });
+        if t.result() != "job: cow.mp4" {
+            panic("got ${t.result()}");
+        }
+    });
+
+    let signed = flow.test(Signed {});
+    signed.go();
+    let headers = dict.empty<String>();
+    headers.set("x-signature", "abc");
+    println(signed.call(signed.url("events") ?? "", Request { headers: headers, query: dict.empty<String>(), body: "{}" }));
+    println(signed.result());
+}
+`)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	want := strings.Join([]string{
+		"https://hooks.test/hooks/trial-rendered true null",
+		"404",
+		"202",
+		"done job-1: cat.mp4",
+		"404",
+		"410",
+		"202",
+		"abc {}",
+	}, "\n")
+	if got := strings.TrimSpace(strings.ReplaceAll(out, "\r", "")); got != want {
+		t.Errorf("want\n%s\ngot\n%s", want, got)
+	}
+}

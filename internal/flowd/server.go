@@ -55,6 +55,15 @@ type Daemon struct {
 	// happened. Without it, the daemon answers to its token alone
 	Keep *Keep
 
+	// PublicURL is where the daemon is reached from outside, behind a
+	// proxy as a provider calls it: https://flows.example.com. The
+	// address an inbox gives with url is PublicURL/hooks/<token>. It is
+	// given to the runtimes of the programs deployed after it is set.
+	// HookLimit is the largest body a call to such an address may have,
+	// in bytes: 1 MB when not said
+	PublicURL string
+	HookLimit int64
+
 	looks map[string]look // by program: when its instances were last looked at
 
 	accountsMu sync.Mutex // one change of the users at a time
@@ -191,8 +200,12 @@ func (d *Daemon) find(id string) (*flowrt.Runtime, *flowrt.Instance, bool) {
 }
 
 // observe keeps what a runtime's instances print, each with the instance
-// that printed it, and tells of the steps that leave as they leave.
+// that printed it, and tells of the steps that leave as they leave. It
+// gives the runtime the daemon's address from outside.
 func (d *Daemon) observe(rt *flowrt.Runtime) {
+	if d.PublicURL != "" {
+		rt.HookBase = d.PublicURL
+	}
 	out := rt.Out
 	rt.OutOf = func(id string) io.Writer {
 		if out == nil {
@@ -339,7 +352,8 @@ func (d *Daemon) poke() {
 
 // Handler is the HTTP API. Every request carries the token; the host a
 // request names has to be the daemon's own, so that a page of another
-// site cannot reach it under a name of its own.
+// site cannot reach it under a name of its own. A call to the address of
+// an inbox, /hooks/{token}, is the exception: its token is its secret.
 //
 // What changes code or people is for admins alone: the token, or a user
 // who is not an operator. Code deployed runs on the daemon's host with
@@ -392,6 +406,13 @@ func (d *Daemon) Handler(hosts ...string) http.Handler {
 	public.HandleFunc("POST /api/auth/login", d.login)
 	public.HandleFunc("POST /api/auth/logout", d.logout)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, flowrt.HookPath) {
+			// A call to the address of an inbox, by a provider: the
+			// address is the secret, and the call comes by whatever name
+			// the daemon is reached by, through a proxy
+			d.hook(w, r)
+			return
+		}
 		if !allowedHost(r.Host, hosts) {
 			fail(w, http.StatusForbidden, "host", "this daemon answers to its own address only, not to "+r.Host)
 			return
@@ -647,6 +668,8 @@ type Detail struct {
 	// Stays is, for one behind, why it stays on its version until its
 	// next stage
 	Stays string `json:"stays,omitempty"`
+	// Hooks are the addresses its inboxes gave with url, by inbox
+	Hooks map[string]string `json:"hooks,omitempty"`
 }
 
 // behind says whether an instance is alive on an older version than the
@@ -667,7 +690,7 @@ type Sending struct {
 }
 
 func (d *Daemon) detailOf(rt *flowrt.Runtime, inst *flowrt.Instance) Detail {
-	detail := Detail{View: viewOf(inst), Tasks: []vm.Place{}, Kept: []flowrt.Listed{}, Tries: inst.Tries, Output: d.hub.output(inst.ID, 200)}
+	detail := Detail{View: viewOf(inst), Tasks: []vm.Place{}, Kept: []flowrt.Listed{}, Tries: inst.Tries, Output: d.hub.output(inst.ID, 200), Hooks: rt.Hooks(inst.ID)}
 	if newest, _ := rt.Version(); behind(inst, newest) {
 		detail.Behind = true
 		// Asked, and not moved: what keeps it there

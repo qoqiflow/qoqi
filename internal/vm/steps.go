@@ -109,6 +109,10 @@ type FlowHost interface {
 	// Cancelled gives why the instance is cancelled, taking it or not:
 	// it is not, or was taken already, while ok is false.
 	Cancelled(take bool) (reason string, ok bool)
+	// Hook gives the address the world calls an inbox of the instance
+	// at, made the first time with how many calls it takes and how long
+	// it lasts, in milliseconds (0 for no end to either).
+	Hook(inbox string, calls int, lasts int64) (url string, err error)
 }
 
 // SetFlowHost gives the program of an instance the runtime it runs in.
@@ -483,6 +487,25 @@ func init() {
 		native{"inboxTake", 1, func(vm *VM, args []Value) (Value, error) {
 			return vm.message(args, true)
 		}},
+		// The address an inbox is called at from outside
+		native{"hookURL", 3, func(vm *VM, args []Value) (Value, error) {
+			host, err := vm.host("the address of an inbox")
+			if err != nil {
+				return NewNull(), err
+			}
+			inbox, err := argString(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			if !args[1].IsInt() || !args[2].IsInt() {
+				return NewNull(), fmt.Errorf("the address of an inbox takes a number of calls and a length in milliseconds")
+			}
+			url, err := host.Hook(inbox, int(args[1].AsInt()), args[2].AsInt())
+			if err != nil {
+				return NewNull(), err
+			}
+			return vm.newString(url)
+		}},
 		// Asks that the task that asks be woken when an instance ends
 		native{"watchInstance", 1, func(vm *VM, args []Value) (Value, error) {
 			name, err := argString(args, 0)
@@ -525,6 +548,7 @@ func init() {
 		"trialStart": 1, "trialReplace": 3, "trialGo": 1, "trialAdvance": 2,
 		"trialCalls": 2, "trialResult": 1, "trialStatus": 1, "trialStopped": 1,
 		"trialWrites": 1, "trialCopy": 2, "trialCompare": 3, "trialCancel": 2, "trialSend": 3,
+		"trialURL": 2, "trialCall": 3,
 	} {
 		registerNatives("std.flow", native{name, args, func(vm *VM, args []Value) (Value, error) {
 			return NewNull(), fmt.Errorf("flow.test runs under qoqi test")
