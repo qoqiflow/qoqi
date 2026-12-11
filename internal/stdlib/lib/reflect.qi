@@ -439,14 +439,14 @@ impl Field {
 pub struct Method {
     name: String;
     params: [Param];
-    returns: Type;          // Null for one that returns nothing
-    priv owner: String;     // The code of the type
-    priv index: Int;        // Where it is among the methods
-    priv alone: Bool;       // Written static
-    priv public: Bool;      // pub, or of a trait
-    priv generic: Bool;     // With type parameters of its own
-    priv trait: String;     // The trait it is of, "" for one of the type's own
-    priv callable: Bool;    // What calls it was written
+    returns: Type;        // Null for one that returns nothing
+    priv owner: String;   // The code of the type
+    priv index: Int;      // Where it is among the methods
+    priv alone: Bool;     // Written static
+    priv public: Bool;    // pub, or of a trait
+    priv generic: Bool;   // With type parameters of its own
+    priv trait: String;   // The trait it is of, "" for one of the type's own
+    priv callable: Bool;  // What calls it was written
 }
 
 impl Method {
@@ -583,20 +583,28 @@ extern fn writtenOf(code: String) -> String;
 extern fn partsOf(code: String) -> [String];
 extern fn fieldsOf(code: String) -> [Any];
 extern fn variantsOf(code: String) -> [Any];
+
 @Needs { what: Need.Defaults }
 extern fn defaultOf(code: String, field: Int) -> Any;
+
 @Needs { what: Need.Annotations }
 extern fn annotationsOf(code: String, field: Int) -> [Any];
+
 @Needs { what: Need.Defaults }
 extern fn make(code: String, values: [Any]) -> Any;
+
 extern fn variant(code: String, name: String, values: [Any]) -> Any;
 extern fn get(value: Any, field: String) -> Any;
 extern fn look(value: Any) -> [Any]?;
+
 @Needs { what: Need.Methods }
 extern fn methodsOf(code: String) -> [Any];
+
 @Needs { what: Need.Methods }
 extern fn traitsOf(code: String) -> [String];
+
 @Needs { what: Need.Callers }
 extern fn invoke(code: String, method: Int, value: Any, args: [Any]) -> [Any];
+
 @Needs { what: Need.EveryType }
 extern fn valueCode(value: Any) -> String;
