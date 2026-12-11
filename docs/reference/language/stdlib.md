@@ -43,7 +43,7 @@ Whole programs built on it: a [report on a web server's log](../../../examples/l
 | [`std.semver`](#stdsemver) | Versions, 1.4.2, and the constraints on them, `^1.2 \|\| ^2.0` |
 | [`std.encoding`, `std.hash`](#stdencoding-and-stdhash) | Base64, hex, URL encoding; SHA, MD5, HMAC |
 | [`std.http`](#stdhttp) | Asking web servers, and being one; files, forms, OAuth2, AWS signatures |
-| [`std.llm`](#stdllm) | Language models: texts, data of a type, tools; Anthropic and OpenAI |
+| [`std.llm`](#stdllm) | Language models: texts, data of a type, tools, answers as they come, images and PDFs; Anthropic and OpenAI |
 | [`std.url`](#stdurl) | Addresses taken apart, changed and resolved |
 | [`std.sql`](#stdsql) | Databases: SQLite, Postgres and MySQL, rows and transactions |
 | [`std.task`](#stdtask) | Doing several things at once: tasks and channels |
@@ -611,6 +611,7 @@ Output goes through the builtins `print` and `println`. Reading and writing a fi
 | `readLines() -> [String]` | Every remaining line of the input |
 | `readFile(path) -> Result<String, Error>` | The whole content of a file, or why it cannot be read |
 | `readFileLines(path) -> Result<[String], Error>` | Its lines |
+| `readBase64(path) -> Result<String, Error>` | The bytes of a file in base64, whatever they are, without being read as a text: an image or a PDF put in a JSON document |
 | `writeFile(path, text) -> Result<Int, Error>` | Writes the text, replacing what was in the file. How many characters were written |
 | `appendFile(path, text) -> Result<Int, Error>` | Adds to the end of the file, creating it if needed |
 | `exists(path) -> Bool` | |
@@ -1267,7 +1268,7 @@ A server that answers "not found" has answered: that is a `Response` with status
 | Function / method | Result |
 |-------------------|--------|
 | `http.get(url)`, `post(url, body, contentType)`, `postJson(url, document)` | `Result<Response, Error>` |
-| `http.to(method, url)` | A request built a part at a time: `.header`, `.query`, `.body`, `.json`, `.fields`, `.file`, `.form`, `.saveTo`, `.auth`, `.timeout`, then `.send()` |
+| `http.to(method, url)` | A request built a part at a time: `.header`, `.query`, `.body`, `.json`, `.fields`, `.file`, `.form`, `.saveTo`, `.auth`, `.timeout`, then `.send()`, or `.stream()` to read the answer as it comes |
 | `http.download(url, path)` | `.saveTo(path)` with ten minutes to do it |
 | `response.status`, `body`, `headers` | Header names are in lower case |
 | `response.ok()`, `header(name)`, `json()` | |
@@ -1290,6 +1291,30 @@ http.to(Method.Post, tokenUrl).fields({"grant_type": "client_credentials"}).send
 | `call.saveTo(path)` | The body of an answer that goes well is written to the file, by way of a file next to it renamed at the end, and the `Response` has an empty body; the body of any other answer is given, to say what went wrong |
 
 The timeout is that of the whole exchange: a large file needs more than the 30 seconds a call has. A file that cannot be read is an `Error` of kind `Other` that names it.
+
+**Reading an answer as it comes.** `call.stream()` gives the answer as soon as its headers have come, a `Stream` whose body is read a line or an event at a time, as a server that streams sends it: Server-Sent Events, a language model writing its answer. Reading waits for what has not come yet while the other [tasks](#stdtask) go on.
+
+```rust
+let answer = http.to(Method.Post, url).header("Accept", "text/event-stream").json(question).stream()?;
+defer answer.close();                         // a stream left half read is closed
+let event = answer.nextEvent()?;
+while event != null {
+    println(event.name, event.data);
+    event = answer.nextEvent()?;
+}
+```
+
+| Method | Result |
+|--------|--------|
+| `call.stream() -> Result<Stream, Error>` | The answer, its body still to read. The timeout is how long to wait for the headers, then for each line |
+| `stream.status`, `headers`, `url`, `ok()`, `header(name)` | As a `Response` has them |
+| `stream.nextLine() -> Result<String?, Error>` | The next line, without its end (`\n`, `\r\n` or `\r`); `null` at the end of the body |
+| `stream.nextEvent() -> Result<Event?, Error>` | The next event of Server-Sent Events: `name` (`"message"` unless the server says another), `data` (its lines joined by `\n`), `id` (the last the server gave). Comments are passed over, and so is an event the body ends in the middle of; `null` at the end |
+| `stream.events(capacity = 16) -> Channel<Event>` | The events sent to a [channel](#stdtask) by a task of their own as they come; the channel is closed at the end of the body, or when it cannot be read further, which `stream.failure()` then says |
+| `stream.response() -> Result<Response, Error>` | What is left of the body read whole, and the answer as `send` would have given it: for an answer that did not go well, whose body says why |
+| `stream.close()` | Stops reading; what is left is not read. The end of the body, and a body that cannot be read further, close the stream too |
+
+A body that stops before its end, the connection gone, is an `Error` of kind `Other`; a line that does not come in time, one of kind `Timeout`: `nothing came for 30000 ms`.
 
 **Proving who asks.** `call.auth(a)` applies what proves who sends the call as it is sent, after everything else is set: an `Auth`, a trait whose `sign(call) -> Result<Call, Error>` a program can implement for another scheme.
 
@@ -1428,11 +1453,39 @@ chat.usage                                              // the tokens of every c
 | `llm.openai(model, key = "", address = "https://api.openai.com/v1")` | A model of a service that answers as OpenAI's chat completions do: OpenAI with the key in `OPENAI_API_KEY`, or another at its address (Mistral, Groq, vLLM, Ollama) |
 | `llm.fake(respond: fn(Request) -> Reply)` | A model that answers what a function says, without the network: for tests. `llm.answer(text)` and `llm.asking(calls)` make its replies |
 | `model.withSystem(text)`, `withEffort("low" ... "max")`, `withMaxTokens(n)`, `cached()` | The same model, changed. `cached` keeps the system text and the tools in the provider's cache |
-| `model.ask(prompt) -> Result<String, Error>`, `extract<T>(prompt, attempts = 3) -> Result<T, Error>` | One question |
-| `model.chat() -> Chat` | A conversation: `.system(text)`, `.tool(tool)`, `send(text)`, `sendFor<T>(text, attempts = 3)`, `reply()` for one call without the tools run; `messages`, `usage`, `maxTurns` (10) |
-| `model.complete(request) -> Result<Reply, Error>` | One request as it is: `Reply` has `text`, `calls`, `stop`, `usage`, `model`, `raw` |
+| `model.ask(prompt, attachments = []) -> Result<String, Error>`, `extract<T>(prompt, attempts = 3, attachments = []) -> Result<T, Error>` | One question, with the images and documents it shows |
+| `model.stream(prompt, each: fn(Event) -> Void, attachments = []) -> Result<String, Error>` | One question, the answer given to `each` as it comes |
+| `model.chat() -> Chat` | A conversation: `.system(text)`, `.tool(tool)`, `send(text, attachments = [])`, `sendFor<T>(text, attempts = 3, attachments = [])`, `stream(text, each, attachments = [])`, `reply()` for one call without the tools run; `messages`, `usage`, `maxTurns` (10) |
+| `model.complete(request) -> Result<Reply, Error>`, `completeStreaming(request, each)` | One request as it is: `Reply` has `text`, `calls`, `stop`, `usage`, `model`, `raw` |
+| `llm.image(path) -> Result<Attachment, Error>`, `document(path)`, `imageAt(url)`, `documentAt(url)` | An image or a PDF, of the disk or at an address |
+| `llm.user(text, attachments = [])`, `assistant(text)` | Messages, to build a conversation by hand |
 | `llm.tool<A, R>(name, description, action: fn(A) -> R) -> Tool` | A tool |
 | `llm.schemaOf<T>() -> Json` | The JSON Schema a model is told for a type |
+
+**Streaming.** `stream` gives what comes to a function as it comes, then the whole answer, as `send` would: the text, the tools run between the calls, the usage of every call in `chat.usage`. What the function is given is an `Event`: `Text(piece)`, a piece of the answer's text; `Thinking(piece)`, a piece of the model's thinking when the provider shows it; `Calling(call)`, a tool the model asks for, once what it gives the tool is whole; `Called(result)`, what a tool gave.
+
+```rust
+let answer = chat.stream("Write the description of this video", fn(event: Event) {
+    match event {
+        case Event.Text(piece): { print(piece); }
+        case Event.Calling(call): { log.info("tool", {"name": call.name}); }
+        default: {}
+    }
+})?;
+```
+
+The reply a stream puts together is the one the provider gives without streaming: Anthropic's events (`message_start`, `content_block_start`, the deltas of text, thinking, signatures and tool inputs, `message_delta`, `message_stop`) are made into the document of the Messages API, the blocks of thinking with it, which go back to the model as they came; OpenAI's chunks are made into a chat completion, the pieces of each tool's arguments put together by its index, the usage asked for in a last chunk (`stream_options.include_usage`). A provider that does not stream, as `llm.fake`, gives the whole answer at once. A stream that fails before anything came is made again as a call is; one that fails after, an `error` event in the middle of it or a body that stops (`Network`: `the answer ended before it was whole`), is an `Error`, so that the function is never given the same pieces twice.
+
+**Images and documents.** A message may show the model images (PNG, JPEG, GIF, WebP) and PDFs, given whole in base64 or by their address:
+
+```rust
+let scan = llm.document("invoice.pdf")?;                   // read from the disk, in base64
+let photo = llm.image("parcel.jpg")?;
+let total = model.extract<Total>("The total of this invoice", 3, [scan])?;
+let said = chat.send("Is the parcel damaged?", [photo, llm.imageAt("https://example.com/label.png")])?;
+```
+
+An `Attachment` has its `media` (`Media.Image` or `Media.Document`), its `type` (`"image/png"`, `"application/pdf"`), its content in base64 in `data` or its address in `url`, and the `name` of its file. Anthropic is sent blocks `image` and `document` of `source` `base64` or `url`; OpenAI a content in parts, the text then an `image_url` for each image, with a `data:` address for one given whole, and a `file` for each PDF, which it takes whole only. The file is read into base64 by the runtime (`io.readBase64`), its bytes never read as a text. A file of another kind is an `Error` of kind `BadRequest`, one that cannot be read of kind `Other`.
 
 **Failures.** A call that fails for a while, too many requests (429), the service overloaded (529) or failing (5xx), the network, is made again `model.retries` times (2), after what the service says to wait or a little longer each time, as long as it says it may be. What still fails is an `Error`: its `kind` (`Network`, `Auth`, `RateLimited`, `Overloaded`, `Server`, `BadRequest`, `TooLarge`, `Refused`, `Shape`, `Other`), `status`, `message`, `retryAfter: Int?` in milliseconds, and `retryable()`. In a flow, a model is asked in a step, like anything else that reaches the network; a step that gets a retryable error can call `flow.retry(error.describe(), (error.retryAfter ?? 30000).milliseconds())`, which waits without holding anything.
 
