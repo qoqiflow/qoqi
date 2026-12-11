@@ -45,6 +45,9 @@ type SQL struct {
 	// was taken as. A lease lost is kept until it is let go of, so that
 	// the store's saves of that instance are refused meanwhile
 	holds map[string]string
+	// prepared are the statements of the queries asked at every tick,
+	// shared by the stores of one database
+	prepared *prepared
 
 	mu     sync.Mutex
 	writes int
@@ -68,7 +71,7 @@ func OpenStore(address string) (*SQL, error) {
 		db.SetMaxOpenConns(32)
 		db.SetMaxIdleConns(8)
 	}
-	s := &SQL{db: db, kind: kind, owner: true}
+	s := &SQL{db: db, kind: kind, owner: true, prepared: &prepared{}}
 	if err := s.makeTables(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("cannot make the store in %s: %v", sqldb.Redacted(address), err)
@@ -83,7 +86,7 @@ func (s *SQL) Kind() sqldb.Kind { return s.kind }
 // tables, named after it, in the same database, made if they are not
 // there.
 func (s *SQL) Program(name string) (*SQL, error) {
-	program := &SQL{db: s.db, kind: s.kind, prefix: s.prefix + TablesOf(name) + "_", holder: s.holder}
+	program := &SQL{db: s.db, kind: s.kind, prefix: s.prefix + TablesOf(name) + "_", holder: s.holder, prepared: s.prepared}
 	if err := program.makeTables(); err != nil {
 		return nil, fmt.Errorf("cannot make the tables of %s: %v", name, err)
 	}
@@ -263,7 +266,54 @@ func (s *SQL) Close() error {
 	if !s.owner {
 		return nil
 	}
+	s.prepared.close()
 	return s.db.Close()
+}
+
+// prepared are the statements of the queries a daemon asks at every tick
+// (Due, ChangedSince), by program, prepared at their first call. Parsed
+// again at each call, they were a third of what an idle daemon did. The
+// same program opened again finds its statements: they are as many as
+// the programs, and closed with the database.
+type prepared struct {
+	mu    sync.Mutex
+	stmts map[string]*sql.Stmt
+}
+
+// query asks a query on the store's own tables by its prepared statement.
+func (s *SQL) query(query string, args ...any) (*sql.Rows, error) {
+	p := s.prepared
+	if p == nil {
+		return s.db.Query(s.q(query), args...)
+	}
+	key := s.prefix + "\x00" + query
+	p.mu.Lock()
+	stmt, ok := p.stmts[key]
+	if !ok {
+		var err error
+		if stmt, err = s.db.Prepare(s.q(query)); err != nil {
+			p.mu.Unlock()
+			return nil, err
+		}
+		if p.stmts == nil {
+			p.stmts = map[string]*sql.Stmt{}
+		}
+		p.stmts[key] = stmt
+	}
+	p.mu.Unlock()
+	return stmt.Query(args...)
+}
+
+func (p *prepared) close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, stmt := range p.stmts {
+		stmt.Close()
+	}
+	p.stmts = nil
 }
 
 // tx runs a write in one transaction. On a server, it is serializable,
@@ -567,10 +617,10 @@ func (s *SQL) Get(id string) (*Instance, bool, error) {
 // On a store several daemons share, an instance another holds is not
 // due to this one, until its lease runs out.
 func (s *SQL) Due(now int64) []string {
-	rows, err := s.db.Query(s.q(`SELECT id FROM instances
+	rows, err := s.query(`SELECT id FROM instances
 		WHERE (status = 'running' OR (status = 'waiting' AND wake_at <= ?))
 		AND (held_by = '' OR held_by = ? OR held_until <= ?)
-		ORDER BY id`), now, s.holder, now)
+		ORDER BY id`, now, s.holder, now)
 	if err != nil {
 		return nil
 	}
@@ -692,8 +742,9 @@ func (s *SQL) List(flow string, status Status) []*Instance {
 
 // ChangedSince gives the instances written since a moment, by the index
 // on changed: what a daemon that looked at them all then has not seen.
+// They come in the order of their ids, as List gives them.
 func (s *SQL) ChangedSince(since int64) []*Instance {
-	rows, err := s.db.Query(s.q(changedSince), since)
+	rows, err := s.query(changedSince, since)
 	if err != nil {
 		return nil
 	}
