@@ -752,7 +752,7 @@ function DeployDialog({
           <div className="grid gap-3 text-sm">
             {report && (
               <p>
-                {report.new
+                {report.new && report.moved + report.moving === 0
                   ? `A new program: the daemon starts to serve ${plan.flows.join(', ')}.`
                   : report.same
                     ? 'This is the version served already: there is nothing to deploy.'

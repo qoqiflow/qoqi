@@ -101,8 +101,8 @@ func (r *Runtime) backToStage(inst, w *Instance) (*Instance, error) {
 	}
 	at := w.AtStage
 	if at != nil && w.Version != "" && w.Version != newest {
-		old, err := r.chunkOf(inst)
-		if err != nil {
+		old, ok, err := r.stageShape(inst, at.Name)
+		if err != nil || !ok {
 			return nil, err
 		}
 		if !sameShape(old, r.Chunk, w.Flow, at.Name) {
