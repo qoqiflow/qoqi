@@ -332,7 +332,7 @@ fn main() {}
 	if moves := rt.MoveAll(true); len(moves) != 1 || !moves[0].Moved {
 		t.Fatalf("expected r1 to move, dry, got %+v", moves)
 	}
-	if moves := flowrt.WouldMove(rt.Chunk, store); len(moves) != 1 || !moves[0].Moved {
+	if moves := flowrt.WouldMove(rt.Chunk, store, nil); len(moves) != 1 || !moves[0].Moved {
 		t.Fatalf("expected r1 to move, before a deploy, got %+v", moves)
 	}
 	if inst, _, _ := store.Get("r1"); inst.Version != before.Version || inst.WakeAt != before.WakeAt {

@@ -483,7 +483,7 @@ func flowServe(options map[string]string) {
 	sayf("serving from %s, store %s, at %s", home, shown, address.URL)
 	if flows := daemon.Flows; len(flows) > 0 {
 		sayf("flows: %s", strings.Join(flows, ", "))
-	} else {
+	} else if len(daemon.Held()) == 0 {
 		sayf("no program yet: qoqi deploy <program> gives it one")
 	}
 	if madeAdmin {
@@ -645,9 +645,18 @@ func flowList(path string, raw bool) {
 		if v.Behind {
 			stage += " (version " + shortVersion(v.Version) + ")"
 		}
-		rows = append(rows, []string{v.ID, v.Flow, v.Status, stage, flowd.Doing(v, now)})
+		rows = append(rows, []string{v.ID, v.Flow, statusOf(v), stage, flowd.Doing(v, now)})
 	}
 	printColumns(rows)
+}
+
+// statusOf is the status of an instance as a person reads it: one set
+// aside, its version unread, is aside rather than waiting.
+func statusOf(v flowd.View) string {
+	if v.Aside != "" {
+		return "aside"
+	}
+	return v.Status
 }
 
 // printColumns prints rows with their columns lined up; the last is as
@@ -697,7 +706,7 @@ func flowShow(id string) {
 
 	var rows [][]string
 	row := func(name, value string) { rows = append(rows, []string{"  " + name, value}) }
-	row(detail.Status, flowd.Doing(detail.View, time.Now()))
+	row(statusOf(detail.View), flowd.Doing(detail.View, time.Now()))
 	if detail.Stays != "" {
 		row("stays", detail.Stays)
 	}

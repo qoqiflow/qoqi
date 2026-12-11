@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,5 +134,37 @@ fn main() {}
 	_, called := shapeOf("let found = lookup(self.id);\n        println(found);\n        return self.id;")
 	if uncalled["lookup"] == "" || uncalled["lookup"] != called["lookup"].Shape {
 		t.Errorf("got the shape %q, want %q, as the daemon sends it", uncalled["lookup"], called["lookup"].Shape)
+	}
+}
+
+// printed is what f prints.
+func printed(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = w
+	f()
+	os.Stdout = stdout
+	w.Close()
+	data, _ := io.ReadAll(r)
+	return string(data)
+}
+
+// A deploy of a program the daemon held, its bytecode of a format it did
+// not read, says of each instance set aside whether it would move, and
+// why one would stay.
+func TestADryDeploySaysWhatEachInstanceSetAsideWouldDo(t *testing.T) {
+	report := &flowd.Report{Program: "main", Version: "sha256:30134db7aa", New: true, Moved: 2, Passing: []string{"c2", "c3"}, Moving: 1,
+		Staying: []flowrt.Move{{ID: "c1", Flow: "Chat", From: "sha256:0123456789", Why: "played again from stage idle, the newest version asks a step for something else (F0102)"}}}
+	want := `main would be deployed, version 30134db7: 2 instances would move to it, 1 would stay aside
+  c2 would move to it
+  c3 would move to it
+  c1 (Chat, version 01234567): played again from stage idle, the newest version asks a step for something else (F0102)
+`
+	if got := printed(t, func() { said(report, true) }); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

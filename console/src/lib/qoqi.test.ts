@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { doing } from './describe';
+import { doing, movesSaid } from './describe';
 import { givenFields, keyParts, qoqi, outcomeOf, toPlain } from './qoqi';
 import { initial } from '@/features/instances/fields';
 import type { Data, Program, View } from './types';
@@ -95,6 +95,18 @@ describe('doing', () => {
     expect(doing({ ...base, status: 'failed', cancel: 'enough' }, now).text).toBe('cancelled: enough');
     expect(doing({ ...base, cancel: 'enough' }, now).text).toBe('cancelling: enough');
     expect(doing({ ...base, status: 'failed', cancel: 'looked at', ended: 'looked at' }, now)).toMatchObject({ text: 'ended as it was: looked at', tone: 'fail' });
+  });
+
+  it('says why an instance is set aside, whatever it waits for', () => {
+    const aside = 'main was deployed with bytecode format 11, which this qoqi does not read: deploy it again (qoqi deploy)';
+    expect(doing({ ...base, awaits: ['inbox:notes'], aside }, now)).toEqual({ text: aside, tone: 'stop' });
+  });
+});
+
+describe('movesSaid', () => {
+  it('says what a deploy does of the instances set aside', () => {
+    expect(movesSaid({ program: 'main', version: 'sha256:30134db7', new: true, moved: 95, moving: 1 }, true)).toBe('Its instances set aside: 95 instances would move to it, 1 would stay aside.');
+    expect(movesSaid({ program: 'main', version: 'sha256:30134db7', before: 'sha256:e6a9037d', moved: 1, moving: 0 }, false)).toBe('In place of version e6a9037d: 1 instance moved to it, 0 at their next stage.');
   });
 });
 

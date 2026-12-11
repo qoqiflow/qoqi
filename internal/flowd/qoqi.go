@@ -252,6 +252,9 @@ func Answers(v View) []string {
 // Doing is what an instance is doing now, in a few words: what qoqi flow
 // ls says beside each one, as the pages do.
 func Doing(v View, now time.Time) string {
+	if v.Aside != "" {
+		return v.Aside
+	}
 	switch flowrt.Status(v.Status) {
 	case flowrt.Done:
 		return "returned " + Qoqi(v.Result)
