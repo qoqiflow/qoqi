@@ -286,9 +286,14 @@ taken for a `Box<Any>` could be given a `String` through it. A variant of
 an enum, which nothing changes, and a value that carries no arguments
 (made of data: a flow state written before values carried them, a `$type`
 JSON object, `make` given what does not fit) are checked by what they hold
-instead. Values made while the program runs from the type of `self`
-(`__carry`) carry none past 32 nested type arguments, so a program making
-ever larger types does not make them without end. Two values of one
+instead. In a method compiled for any type called on a value that carries
+no arguments, `T` reads as `Any` and the structs a test names are told by
+what they hold (`VM.selfType`, a "loose" type). A value made from the type of
+`self` while the program runs (`__carry`) whose type arguments would be
+nested more than 64 deep stops the program: every type a value carries is
+kept, by a code that grows with its depth. Union members are written in one
+order in a code (Null last), so `Int | String` and `String | Int` are one
+type. Two values of one
 variant are equal by what they hold, whatever type arguments they carry. A shape's
 `typeName` is the declaration's name whatever its arguments, so methods,
 fields and a flow's persisted state are found by it as before; a method

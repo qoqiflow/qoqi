@@ -328,7 +328,9 @@ func (vm *VM) registerBuiltins() {
 		if !ok {
 			return NewNull(), fmt.Errorf("__carry expects a type descriptor")
 		}
-		vm.carry(args[0], descriptor, args[2])
+		if err := vm.carry(args[0], descriptor, args[2]); err != nil {
+			return NewNull(), err
+		}
 		return args[0], nil
 	})
 
