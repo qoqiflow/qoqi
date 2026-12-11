@@ -1079,7 +1079,10 @@ fn write(type: Type, value: Any) -> Json {
             if name == "std.list.List" || name == "std.set.Set" {
                 let element = type.args()[0];
                 let items: [Json] = [];
-                let all = name == "std.list.List" ? (untyped(value) as List<Any>).toArray() : (untyped(value) as Set<Any>).items();
+
+                let all = name == "std.list.List"
+                    ? (untyped(value) as List<Any>).toArray()
+                    : (untyped(value) as Set<Any>).items();
 
                 for item in all {
                     items.push(write(element, item));
