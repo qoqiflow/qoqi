@@ -719,7 +719,7 @@ fn read(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
                     made.set(key, read(element, item, keyPath(path, key))?);
                 }
 
-                return Ok(type.typed(made));
+                return Ok(typed(type.code(), made));
             }
 
             if name == "std.list.List" || name == "std.set.Set" {
@@ -737,10 +737,10 @@ fn read(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
                 }
 
                 if name == "std.list.List" {
-                    return Ok(type.typed(list.of(made)));
+                    return Ok(typed(type.code(), list.of(made)));
                 }
 
-                return Ok(type.typed(set.of(made)));
+                return Ok(typed(type.code(), set.of(made)));
             }
 
             if name == "std.map.Map" {
@@ -858,7 +858,7 @@ fn readMap(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
             made.set(key, read(values, item, keyPath(path, key))?);
         }
 
-        return Ok(type.typed(made));
+        return Ok(typed(type.code(), made));
     }
 
     let pairs = value.items();
@@ -878,7 +878,7 @@ fn readMap(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
         made.set(read(keys, both[0], "${here}[0]")?, read(values, both[1], "${here}[1]")?);
     }
 
-    return Ok(type.typed(made));
+    return Ok(typed(type.code(), made));
 }
 
 // A value of an enum, from what encode writes of it: the name of a
@@ -1069,7 +1069,7 @@ fn write(type: Type, value: Any) -> Json {
                 let element = type.args()[0];
                 let fields = dict.empty<Json>();
 
-                for (key, item) in (value as Dict<Any>).entries() {
+                for (key, item) in (untyped(value) as Dict<Any>).entries() {
                     fields.set(key, write(element, item));
                 }
 
@@ -1079,7 +1079,7 @@ fn write(type: Type, value: Any) -> Json {
             if name == "std.list.List" || name == "std.set.Set" {
                 let element = type.args()[0];
                 let items: [Json] = [];
-                let all = name == "std.list.List" ? (value as List<Any>).toArray() : (value as Set<Any>).items();
+                let all = name == "std.list.List" ? (untyped(value) as List<Any>).toArray() : (untyped(value) as Set<Any>).items();
 
                 for item in all {
                     items.push(write(element, item));
@@ -1091,7 +1091,7 @@ fn write(type: Type, value: Any) -> Json {
             if name == "std.map.Map" {
                 let keys = type.args()[0];
                 let values = type.args()[1];
-                let entries = (value as Map<Any, Any>).entries();
+                let entries = (untyped(value) as Map<Any, Any>).entries();
 
                 if keys.kind() == Kind.String {
                     let fields = dict.empty<Json>();
@@ -1248,6 +1248,13 @@ fn variantJson(enum: String, name: String, values: [Json]) -> Json {
     return Json.Object(fields);
 }
 
+// A value decode just made, carrying the type of the code when what it
+// holds is of it: a Dict<Any> of Ints is made a Dict<Int>.
+extern fn typed(code: String, value: Any) -> Any;
+// A value of a generic type as one whose type arguments nothing says, to
+// be read as the type for any (a Dict<Int> as a Dict<Any>) and not
+// written: a value is only of the type it carries.
+extern fn untyped(value: Any) -> Any;
 extern fn tokens(text: String) -> [String]?;
 extern fn quote(text: String) -> String;
 extern fn numeral(x: Float) -> String;

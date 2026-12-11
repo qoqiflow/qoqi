@@ -25,7 +25,8 @@ func (vm *VM) codeParts(code string) (kind string, parts []string) {
 	case code == "fn" || strings.HasPrefix(code, "fn("):
 		return "Function", nil
 	case strings.HasPrefix(code, "trait:"):
-		return "Trait", []string{strings.TrimPrefix(code, "trait:")}
+		name, _ := codeArgs(strings.TrimPrefix(code, "trait:"))
+		return "Trait", []string{name}
 	case strings.HasPrefix(code, "?"):
 		return "Optional", []string{code[1:]}
 	case strings.HasPrefix(code, "[") && strings.HasSuffix(code, "]"):
@@ -104,7 +105,7 @@ func written(code string) string {
 		}
 		return "fn(" + strings.Join(params, ", ") + ") -> " + written(returns)
 	case strings.HasPrefix(code, "trait:"):
-		return strings.TrimPrefix(code, "trait:")
+		return written(strings.TrimPrefix(code, "trait:"))
 	case strings.HasPrefix(code, "?"):
 		inner := written(code[1:])
 		if strings.HasPrefix(code[1:], "(") {
@@ -436,15 +437,6 @@ func init() {
 			}
 			return vm.invoke(decl, int(i), args[2], given)
 		}},
-		// typed(code, value): the value, carrying the type of the code
-		// when what it holds is of that type (see VM.typed)
-		native{"typed", 2, func(vm *VM, args []Value) (Value, error) {
-			code, err := argString(args, 0)
-			if err != nil {
-				return NewNull(), err
-			}
-			return vm.typed(args[1], code)
-		}},
 		native{"valueCode", 1, func(vm *VM, args []Value) (Value, error) {
 			return vm.newString(vm.valueCode(args[0]))
 		}},
@@ -714,6 +706,9 @@ func (vm *VM) newObject(decl *TypeDecl, typeName string, variant bool, values ma
 // typed is a value of a struct or an enum, carrying the type of a code
 // of its declaration, when what it holds is of the types that code gives
 // its fields: a shallow copy of it, unless it carries that type already.
+// The copy shares the arrays the value holds, so this is only for a value
+// nothing else holds, just made: a value of reflect make, a collection
+// json.decode made.
 // A value it holds of another type of a generic declaration than the one
 // its field has there is made to carry that one too, the same way: a
 // Set<Any> whose values are all Ints is made a Set<Int>, with a Map<Int,
@@ -722,6 +717,41 @@ func (vm *VM) newObject(decl *TypeDecl, typeName string, variant bool, values ma
 func (vm *VM) typed(v Value, code string) (Value, error) {
 	typed, _, err := vm.retyped(v, code, map[*ObjectObj]bool{})
 	return typed, err
+}
+
+// untyped is a value of a generic struct seen as one whose type
+// arguments nothing says: a shallow copy of it that carries none, which a
+// test then tells by what it holds, as a value made of data; the structs
+// of generic types its fields hold are seen the same way, so a Set<Int>
+// read as a Set<Any> holds a Map read as a Map<Any, Bool>. It claims no
+// type, so what it shares with the value cannot make it lie. Any other
+// value is given back as it is.
+func (vm *VM) untyped(v Value) (Value, error) {
+	return vm.untypedIn(v, map[*ObjectObj]Value{})
+}
+
+func (vm *VM) untypedIn(v Value, done map[*ObjectObj]Value) (Value, error) {
+	obj := objectOf(v)
+	if obj == nil || obj.shape.of == "" || obj.shape.variant {
+		return v, nil
+	}
+	if copied, ok := done[obj]; ok {
+		return copied, nil
+	}
+	copied, _, err := vm.heap.AllocObjectOf(vm.heap.RootShape(obj.shape.typeName, false), len(obj.shape.keys))
+	if err != nil {
+		return NewNull(), err
+	}
+	made := vm.pin(valueOf(&copied.header))
+	done[obj] = made
+	for i, key := range obj.shape.keys {
+		held, err := vm.untypedIn(obj.slots[i], done)
+		if err != nil {
+			return NewNull(), err
+		}
+		copied.Set(key, held)
+	}
+	return made, nil
 }
 
 func (vm *VM) retyped(v Value, code string, inside map[*ObjectObj]bool) (Value, bool, error) {

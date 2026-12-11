@@ -364,15 +364,6 @@ impl Type {
     pub fn variant(name: String, values: [Any]) -> Any {
         return variant(self.code, name, values);
     }
-
-    // The value, made to carry this type when it is a value of the same
-    // generic struct or enum, of other type arguments or of none, and
-    // what it holds is of the types this one gives: a copy of it then,
-    // the value itself otherwise. A Dict<Any> holding Ints is given back
-    // as a Dict<Int>, which a test of it then knows by its type.
-    pub fn typed(value: Any) -> Any {
-        return typed(self.code, value);
-    }
 }
 
 // Printed as it is written: std.dict.Dict<Int>, [String], Int?
@@ -599,7 +590,6 @@ extern fn annotationsOf(code: String, field: Int) -> [Any];
 @Needs { what: Need.Defaults }
 extern fn make(code: String, values: [Any]) -> Any;
 extern fn variant(code: String, name: String, values: [Any]) -> Any;
-extern fn typed(code: String, value: Any) -> Any;
 extern fn get(value: Any, field: String) -> Any;
 extern fn look(value: Any) -> [Any]?;
 @Needs { what: Need.Methods }

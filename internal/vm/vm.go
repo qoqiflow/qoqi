@@ -562,8 +562,8 @@ func valuesEqual(a, b Value) bool {
 		}
 
 		va, vb := (*ObjectObj)(unsafe.Pointer(ha)), (*ObjectObj)(unsafe.Pointer(hb))
-		// Values of one variant start from the same shape
-		if !va.shape.variant || va.shape.root != vb.shape.root || len(va.slots) != len(vb.slots) {
+		// Values of one variant, whatever type arguments they carry
+		if !va.shape.variant || !vb.shape.variant || va.shape.root.typeName != vb.shape.root.typeName || len(va.slots) != len(vb.slots) {
 			return false
 		}
 		last := len(va.slots) - 1

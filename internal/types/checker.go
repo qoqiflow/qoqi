@@ -134,10 +134,11 @@ type Checker struct {
 	narrowedPaths  map[string]pathFact // field paths such as `node.next`
 	pathEpoch      int                 // advanced whenever field facts are dropped
 	writes         map[*resolve.Symbol]int
-	shared         map[*resolve.Symbol]bool // assigned by a lambda that does not own them
-	reassigned     map[*resolve.Symbol]bool // assigned somewhere after being declared
-	miscounted     map[string]bool          // tuples taken apart with the wrong number of names
-	enteringFnExpr bool                     // the function about to be checked is a function expression
+	shared         map[*resolve.Symbol]bool    // assigned by a lambda that does not own them
+	reassigned     map[*resolve.Symbol]bool    // assigned somewhere after being declared
+	miscounted     map[string]bool             // tuples taken apart with the wrong number of names
+	enteringFnExpr bool                        // the function about to be checked is a function expression
+	writtenIn      map[*ast.FnDecl]*ast.FnDecl // a function expression -> the function it is written in
 
 	// Which functions may assign a field when called (see findFieldWriters)
 	fieldWriters map[*ast.FnDecl]bool
@@ -2001,10 +2002,34 @@ func (c *Checker) checkFnExpr(e *ast.FnExpr) Type {
 		// A lambda belongs to the module of the function it is written in
 		fn.Module = c.currentFn.Module
 	}
+	c.noteWrittenIn(fn)
 	c.enteringFnExpr = true
 	c.checkFnDecl(fn)
 	c.recordSignature(e, fn)
 	return c.resolveFnType(fn)
+}
+
+// noteWrittenIn remembers the function a function expression is written
+// in, before it is checked.
+func (c *Checker) noteWrittenIn(fn *ast.FnDecl) {
+	if c.currentFn == nil {
+		return
+	}
+	if c.writtenIn == nil {
+		c.writtenIn = map[*ast.FnDecl]*ast.FnDecl{}
+	}
+	c.writtenIn[fn] = c.currentFn
+}
+
+// declaredFn is the function declared at the top level or in an impl
+// that the code being checked is in, through the function expressions it
+// is written in.
+func (c *Checker) declaredFn() *ast.FnDecl {
+	fn := c.currentFn
+	for fn != nil && c.writtenIn[fn] != nil {
+		fn = c.writtenIn[fn]
+	}
+	return fn
 }
 
 func findField(decl *ast.StructDecl, name string) *ast.Field {

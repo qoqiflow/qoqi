@@ -1040,7 +1040,6 @@ for field in reflect.typeOf<Issue>().fields() {
 | `methods() -> [Method]`, `method(name) -> Method?` | The methods of a struct or an enum, and the functions of its type (`static`), in the order they are written, those of its traits after its own. Of a type of the library, only those the program calls |
 | `traits() -> [Type]` | The traits a struct or an enum implements |
 | `make(values: [Any]) -> Any` | A value of the struct, from the values of its fields in their order. A `priv` field has its default value whatever it is given. Nothing is checked: cast what is made, `as T`, before using it. A value of a generic struct carries the type, `Box<Int>`, when what it is given is of the types the type arguments give its fields; otherwise it carries none, as one made of data |
-| `typed(value: Any) -> Any` | The value, carrying this type, when it is of the same generic struct or enum and what it holds is of the types this one gives (a copy of it then); the value itself otherwise. `json.decode` gives its collections their types with it: a `Dict<Any>` holding `Int`s comes back a `Dict<Int>` |
 | `variant(name, values) -> Any` | A value of the enum |
 | `code() -> String` | A text that names the type, the same for the same type |
 

@@ -176,9 +176,9 @@ func TestCastMismatch(t *testing.T) {
 		// One carrying them is told by them: what it carries is read as
 		// what is asked when each type argument is
 		{"carried type", typedBox, "{Box#Box<Int>}", ""},
-		{"carried type read as Any", typedBox, "{Box#Box<Any>}", ""},
-		{"carried type read as optional", typedBox, "{Box#Box<?Int>}", ""},
-		{"carried type read as union", typedBox, "{Box#Box<(Int|String)>}", ""},
+		{"carried type is not read as Any", typedBox, "{Box#Box<Any>}", "Box<Int> is not a Box<Any>"},
+		{"carried type is not read as optional", typedBox, "{Box#Box<?Int>}", "Box<Int> is not a Box<Int?>"},
+		{"carried type is not read as union", typedBox, "{Box#Box<(Int|String)>}", "Box<Int> is not a Box<Int | String>"},
 		{"carried type of another argument", typedBox, "{Box#Box<String>}", "Box<Int> is not a Box<String>"},
 		{"Any is never read as Int", anyBox, "{Box#Box<Int>}", "Box<Any> is not a Box<Int>"},
 

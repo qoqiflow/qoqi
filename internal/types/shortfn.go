@@ -189,6 +189,7 @@ func (c *Checker) shortFnResult(e *ast.FnExpr, params []Type) Type {
 	if c.currentFn != nil {
 		fn.Module = c.currentFn.Module
 	}
+	c.noteWrittenIn(fn)
 	c.enteringFnExpr = true
 	c.checkFnDecl(fn)
 	c.errs, c.said = reported, said
