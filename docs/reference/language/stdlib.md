@@ -42,7 +42,8 @@ Whole programs built on it: a [report on a web server's log](../../../examples/l
 | [`std.set`](#stdset) | `Set<T>`: values without repeats |
 | [`std.semver`](#stdsemver) | Versions, 1.4.2, and the constraints on them, `^1.2 \|\| ^2.0` |
 | [`std.encoding`, `std.hash`](#stdencoding-and-stdhash) | Base64, hex, URL encoding; SHA, MD5, HMAC |
-| [`std.http`](#stdhttp) | Asking web servers, and being one |
+| [`std.http`](#stdhttp) | Asking web servers, and being one; files, forms, OAuth2, AWS signatures |
+| [`std.llm`](#stdllm) | Language models: texts, data of a type, tools; Anthropic and OpenAI |
 | [`std.url`](#stdurl) | Addresses taken apart, changed and resolved |
 | [`std.sql`](#stdsql) | Databases: SQLite, Postgres and MySQL, rows and transactions |
 | [`std.task`](#stdtask) | Doing several things at once: tasks and channels |
@@ -1385,6 +1386,56 @@ http.serve(8080, app.handler(), "0.0.0.0").expect("a free port");
 
 A server listening on another address than `127.0.0.1` can be asked by anyone who can reach the machine: check who asks (a token, a signature) before doing what they ask. A host that is not one is an `Error` of kind `BadUrl`, a name no machine has `UnknownHost`, an address that is not this machine's `Other`; the error says `cannot listen on port 8080 of 10.1.2.3: ...`.
 
+
+---
+
+## `std.llm`
+
+Asking a language model for a text, for data of a type, or for a task it carries out with the tools a program gives it.
+
+```rust
+let model = llm.anthropic();                                  // claude-opus-5-5, the key in ANTHROPIC_API_KEY
+let text = model.ask("A two-line welcome for ${name}")?;
+
+struct Notice {
+    @llm.Describe { text: "At most 40 characters" }
+    title: String;
+    body: String;
+    urgent: Bool;
+}
+let notice = model.extract<Notice>("A notice for this order: ${order}")?;
+```
+
+`extract` asks for an answer in the shape of the type, worked out from the type with [`std.reflect`](#stdreflect), and reads it with `json.decodeValue`. An answer that does not fit is sent back to the model with what is wrong, three times in all unless told otherwise: `extract<Notice>(prompt, 5)`. A struct is an object with every field required (`null` for an optional one); an enum whose variants hold nothing is one of their names; `@json.Key` and `@json.Skip` are followed; `@llm.Describe` says what a field or a struct is for. Anything but a struct is asked inside an object, and given back as it is: `extract<[String]>(...)`.
+
+**Tools.** A tool is a function of one argument, a struct whose fields are what the model gives it. What the model gives is read into the struct before the function runs; one that does not fit, or a function that fails, is said to the model, which may try again. What the function returns goes back as JSON, or as it is for a `String`.
+
+```rust
+struct Lookup { orderId: String; }
+
+let status = llm.tool("order_status", "The status of an order", fn(asked: Lookup) -> String {
+    return orders.statusOf(asked.orderId);
+});
+let chat = model.chat().system("You answer the customers of a shop.").tool(status);
+let answer = chat.send("Where is my order 1042?")?;     // the tools run until the model has an answer
+chat.usage                                              // the tokens of every call so far
+```
+
+| Function / method | Result |
+|-------------------|--------|
+| `llm.anthropic(model = "claude-opus-5-5", key = "", address = "")` | A model of Anthropic. The key is `ANTHROPIC_API_KEY` and the address `ANTHROPIC_BASE_URL` unless given. The models that take them are given server-side fallbacks: a request one of them declines is answered by another in the same call |
+| `llm.openai(model, key = "", address = "https://api.openai.com/v1")` | A model of a service that answers as OpenAI's chat completions do: OpenAI with the key in `OPENAI_API_KEY`, or another at its address (Mistral, Groq, vLLM, Ollama) |
+| `llm.fake(respond: fn(Request) -> Reply)` | A model that answers what a function says, without the network: for tests. `llm.answer(text)` and `llm.asking(calls)` make its replies |
+| `model.withSystem(text)`, `withEffort("low" ... "max")`, `withMaxTokens(n)`, `cached()` | The same model, changed. `cached` keeps the system text and the tools in the provider's cache |
+| `model.ask(prompt) -> Result<String, Error>`, `extract<T>(prompt, attempts = 3) -> Result<T, Error>` | One question |
+| `model.chat() -> Chat` | A conversation: `.system(text)`, `.tool(tool)`, `send(text)`, `sendFor<T>(text, attempts = 3)`, `reply()` for one call without the tools run; `messages`, `usage`, `maxTurns` (10) |
+| `model.complete(request) -> Result<Reply, Error>` | One request as it is: `Reply` has `text`, `calls`, `stop`, `usage`, `model`, `raw` |
+| `llm.tool<A, R>(name, description, action: fn(A) -> R) -> Tool` | A tool |
+| `llm.schemaOf<T>() -> Json` | The JSON Schema a model is told for a type |
+
+**Failures.** A call that fails for a while, too many requests (429), the service overloaded (529) or failing (5xx), the network, is made again `model.retries` times (2), after what the service says to wait or a little longer each time, as long as it says it may be. What still fails is an `Error`: its `kind` (`Network`, `Auth`, `RateLimited`, `Overloaded`, `Server`, `BadRequest`, `TooLarge`, `Refused`, `Shape`, `Other`), `status`, `message`, `retryAfter: Int?` in milliseconds, and `retryable()`. In a flow, a model is asked in a step, like anything else that reaches the network; a step that gets a retryable error can call `flow.retry(error.describe(), (error.retryAfter ?? 30000).milliseconds())`, which waits without holding anything.
+
+A model that declines (`Stop.Refusal`) is an `Error` of kind `Refused`; an answer cut short (`Stop.MaxTokens`) one of kind `Other` that says to give it more tokens.
 
 ---
 
