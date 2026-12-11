@@ -32,17 +32,17 @@ fn main() -> Int {
 
 Monomorphization produces:
 ```rust
-fn identity_Int(x: Int) -> Int {
+fn identity$Int(x: Int) -> Int {
     return x;
 }
 
-fn identity_String(x: String) -> String {
+fn identity$String(x: String) -> String {
     return x;
 }
 
 fn main() -> Int {
-    let a = identity_Int(42);
-    let b = identity_String("hello");
+    let a = identity$Int(42);
+    let b = identity$String("hello");
     return a;
 }
 ```
@@ -109,7 +109,7 @@ fn double(x: Int) -> Int { return x * 2; }
 
 fn main() -> [Int] {
     let nums = [1, 2, 3];
-    return map<Int, Int>(nums, double);  // Instantiates map_Int_Int
+    return map<Int, Int>(nums, double);  // Instantiates map$Int_Int
 }
 ```
 
@@ -122,10 +122,12 @@ fn main() -> [Int] {
 For each instantiation:
 
 1. **Clone the AST** of the generic declaration
-2. **Create a unique name**: `original_name` + `_` + mangled type args
-   - Example: `identity<Int>` → `identity_Int`
-   - Example: `Vec<Int>` → `Vec_Int`
-   - Example: `map<Int, String>` → `map_Int_String`
+2. **Create a unique name**: `original_name` + `$` + mangled type args. No
+   name written in a program has a `$`, so a copy is never named as one of
+   its functions, types or variables
+   - Example: `identity<Int>` → `identity$Int`
+   - Example: `Vec<Int>` → `Vec$Int`
+   - Example: `map<Int, String>` → `map$Int_String`
 3. **Substitute type parameters** throughout the cloned AST:
    - Replace all `TypeParam` nodes with concrete types
    - Update type annotations in parameters, return types, and local variables
@@ -179,7 +181,7 @@ func (s TypeSubstitution) Apply(t types.Type) types.Type {
 let result = identity<Int>(42);
 
 // After
-let result = identity_Int(42);
+let result = identity$Int(42);
 ```
 
 **Generic structs are not rewritten.** A literal `Box<Int> { value: 1 }` keeps
@@ -187,7 +189,7 @@ its name and type arguments, and so does every type annotation mentioning
 `Box<Int>`. The reasons:
 
 *   The rest of the program refers to the struct as `Box<...>` (parameter and
-    variable types, `impl<T> Box<T>`). Renaming only the literal to `Box_Int`
+    variable types, `impl<T> Box<T>`). Renaming only the literal to `Box$Int`
     would make the value a different type from every place it is used, and
     its methods, which belong to `Box`, would not be found.
 *   Nothing is gained at runtime: a struct value does not carry its type
@@ -195,8 +197,11 @@ its name and type arguments, and so does every type annotation mentioning
     of `impl<T> Box<T>` are compiled once, not per instantiation, except
     one that casts to or tests a type parameter (below).
 
-The concrete struct declarations (`Box_Int`) are still generated in phase 3
-and appended to the program; they are currently unused. Generic *functions*
+The concrete struct declarations (`Box$Int`) are still generated in phase 3
+and appended to the program; what is made of them is what the default
+values of their fields call: a literal `H<Int> { v: 1 }` is given, in
+phase 4, the defaults it leaves out as they read for `Int`
+(`name: String = nameOf<T>()` calls `nameOf$Int`). Generic *functions*
 are rewritten as described above.
 
 **Type arguments come from the checker.** A call written without type
@@ -224,15 +229,16 @@ parameters is refused (`E2021`).
 
 To generate unique names for monomorphized instances:
 
-**Format**: `{base_name}_{type1}_{type2}_..._typeN}`
+**Format**: `{base_name}${type1}_{type2}_..._{typeN}` (`ast.CopyName`;
+`ast.IsCopyOf` tells a copy by its name)
 
 **Rules**:
 1. Built-in types use their name: `Int`, `Float`, `String`, `Bool`
 2. Arrays use `Array_{element_type}`: `[Int]` → `Array_Int`
 3. Structs use their name: `Point` → `Point`
-4. Generic structs flatten: `Vec<Int>` → `Vec_Int`
+4. Generic structs flatten: `Vec<Int>` → `Vec$Int`
 5. Functions encode params and return: `fn(Int) -> String` → `Fn_Int_String`
-6. Nested generics flatten recursively: `Vec<Vec<Int>>` → `Vec_Vec_Int`
+6. Nested generics flatten recursively: `Vec<Vec<Int>>` → `Vec$Vec_Int`
 
 **Collision Handling**: If two different generic functions have the same base name and type arguments, they will collide. This is a name resolution error that should be caught earlier.
 
@@ -354,7 +360,7 @@ fn main() -> Int {
     let a = identity<Int>(1);
     let b = identity<Int>(2);
     let c = identity<Int>(3);
-    // All three calls use the same identity_Int function
+    // All three calls use the same identity$Int function
     return a + b + c;
 }
 ```

@@ -250,11 +250,13 @@ func (vm *VM) valueCode(v Value) string {
 	return name
 }
 
-// What the function the compiler wrote answers instead of the position of
-// an argument (compiler.CallerTarget, compiler.CallerUntestable).
+// What the function the compiler writes to call a method through
+// reflection answers, beside whether it may and the position of an
+// argument it refuses: CallerTarget when it is the value the method is
+// called on, CallerUntestable when the method takes a type no test tells.
 const (
-	callerTarget     = -1
-	callerUntestable = -2
+	CallerTarget     = -1
+	CallerUntestable = -2
 )
 
 // invoke calls a method of a type through the function the compiler wrote
@@ -304,9 +306,9 @@ func (vm *VM) invoke(decl *TypeDecl, i int, target Value, given *ArrayObj) (Valu
 		return vm.newArrayOf([]Value{NewNull(), vm.pin(answer.Get(1))})
 	}
 	switch which := int(answer.Get(1).AsInt()); {
-	case which == callerTarget:
+	case which == CallerTarget:
 		return refuse("%s is called on %s, given %s", called, written(decl.Code), typeName(target))
-	case which == callerUntestable || which < 0 || which >= len(m.Params):
+	case which == CallerUntestable || which < 0 || which >= len(m.Params):
 		return refuse("%s takes a value whose type cannot be tested when the program runs", called)
 	}
 	which := int(answer.Get(1).AsInt())

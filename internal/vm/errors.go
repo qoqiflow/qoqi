@@ -311,19 +311,11 @@ func (e *RuntimeError) atTheCall() {
 
 // unspecialized is the name of a function of the library as its module
 // writes it, without the types a generic one was made for: the copy of
-// std.arrays.swap for [Int] is std.arrays.swap_Int. The library names
-// nothing with an underscore, so one followed by a capital starts them.
+// std.arrays.swap for [Int] is std.arrays.swap$Int, and no name written
+// in a module has a $.
 func unspecialized(name string) string {
-	parts := strings.Split(name, ".")
-	for i, part := range parts {
-		for at := 0; at+1 < len(part); at++ {
-			if part[at] == '_' && part[at+1] >= 'A' && part[at+1] <= 'Z' {
-				parts[i] = part[:at]
-				break
-			}
-		}
-	}
-	return strings.Join(parts, ".")
+	name, _, _ = strings.Cut(name, "$")
+	return name
 }
 
 // panicError is what the builtin `panic` returns to the VM, which turns it

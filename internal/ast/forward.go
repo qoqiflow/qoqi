@@ -23,9 +23,7 @@ func UsesSelf(m *FnDecl) bool {
 	return uses
 }
 
-// StaticName is the name of a function of a type, Point::origin, which no
-// method or function of a program can have.
-// Library is the name the standard library is imported by (stdlib.Package).
+// Library is the name the standard library is imported by.
 const Library = "std"
 
 // InLibrary says whether a module is one of the standard library.
@@ -39,12 +37,14 @@ func LibraryName(name string) bool {
 	return strings.HasPrefix(name, Library+".")
 }
 
+// StaticName is the name of a function of a type, Point::origin, which no
+// method or function of a program can have.
 func StaticName(typeName, name string) string {
 	return typeName + "::" + name
 }
 
 func ForwardedTo(m *FnDecl) string {
-	if !strings.HasPrefix(m.Module, "std.") || m.Body == nil || len(m.Body.Stmts) != 1 {
+	if !LibraryName(m.Module) || m.Body == nil || len(m.Body.Stmts) != 1 {
 		return ""
 	}
 	var call *CallExpr
@@ -73,4 +73,16 @@ func ForwardedTo(m *FnDecl) string {
 		}
 	}
 	return callee.Name
+}
+
+// CopyName is the name of a generic function made for types: f$Int,
+// f$Box_String. No name a program writes has a $.
+func CopyName(name, types string) string {
+	return name + "$" + types
+}
+
+// IsCopyOf says whether a function's name is that of a function or of a
+// copy of it made for types.
+func IsCopyOf(name, function string) bool {
+	return name == function || strings.HasPrefix(name, function+"$")
 }

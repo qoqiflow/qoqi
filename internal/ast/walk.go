@@ -198,23 +198,27 @@ func CastsToParams(method *FnDecl, implParams []string, needsTypes map[string]bo
 	return found || AsksTypes(method, params, needsTypes)
 }
 
-// AsksTypes says whether a method calls a function that needs to know its
-// types (needsTypes, by name: a generic extern function such as
-// reflect.codeOf<T>, or a generic function calling one) with types that
-// name one of the type parameters given.
+// AsksTypes says whether what a method answers depends on what one of the
+// type parameters given is: it tests a value for one (`value is T`), or
+// calls a function that needs to know its types (needsTypes, by name: a
+// generic extern function such as reflect.codeOf<T>, or a generic function
+// calling one) with types that name one. A cast to one (`value as T`) does
+// not: it gives the value, or fails.
 func AsksTypes(method *FnDecl, params map[string]bool, needsTypes map[string]bool) bool {
 	if len(params) == 0 || method.Body == nil {
 		return false
 	}
 	found := false
 	Walk(method.Body, func(e Expr) {
-		call, ok := e.(*CallExpr)
-		if !ok || found {
-			return
-		}
-		if ident, ok := call.Func.(*Ident); ok && needsTypes[ident.Name] {
-			for _, t := range ident.TypeArgs {
-				found = found || Mentions(t, params)
+		switch e := e.(type) {
+		case *TypeTestExpr:
+			// What `value is T` answers is what T is
+			found = found || Mentions(e.Type, params)
+		case *CallExpr:
+			if ident, ok := e.Func.(*Ident); ok && needsTypes[ident.Name] {
+				for _, t := range ident.TypeArgs {
+					found = found || Mentions(t, params)
+				}
 			}
 		}
 	}, func(Stmt) {})

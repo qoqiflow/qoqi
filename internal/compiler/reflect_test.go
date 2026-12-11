@@ -757,3 +757,79 @@ func TestMethodValuesAndDeclaredNames(t *testing.T) {
 	`, `Int f<Int> plain
 `)
 }
+
+// TestMethodsCallingThoseMadeForTypes checks that a method calling one
+// made for its types, which tests or casts to them, is made for them too:
+// it answers for the types of the value it is called on.
+func TestMethodsCallingThoseMadeForTypes(t *testing.T) {
+	expectOutput(t, `
+		import std.result.{attempt, Result};
+		struct Bag<T> { items: [Any]; }
+		impl<T> Bag<T> {
+			fn has(x: Any) -> Bool { return x is T; }
+			fn hasVia(x: Any) -> Bool { return self.has(x); }
+			fn count() -> Int { return self.items.filter(x -> self.hasVia(x)).len(); }
+			fn get(i: Int) -> T { return self.items[i] as T; }
+			fn getVia(i: Int) -> T { return self.get(i); }
+			fn tester() -> fn(Any) -> Bool { return self.has; }
+		}
+	`, `
+		let b = Bag<String> { items: [1, "a", 2.5, "b"] };
+		let test = b.tester();
+		println(b.hasVia(1), b.hasVia("x"), b.count(), test(1), test("y"), b.getVia(1));
+		let r = attempt(() -> b.getVia(0));
+		println(r is Result.Err);
+	`, `false true 2 false true a
+true
+`)
+
+	errs := errors.NewHandler()
+	Compile(`
+		trait Checks { fn accepts(x: Any) -> Bool; }
+		struct Bag<T> { items: [Any]; }
+		impl<T> Bag<T> { fn has(x: Any) -> Bool { return x is T; } }
+		impl<T> Checks for Bag<T> { fn accepts(x: Any) -> Bool { return self.has(x); } }
+		fn main() { println(Bag<Int> { items: [] }.accepts(1)); }
+	`, "test.qi", errs)
+	if len(errs.Diagnostics) == 0 || errs.Diagnostics[0].Code != "E2049" {
+		t.Fatalf("expected E2049 for Bag.accepts, whose answer depends on T, got %v", errs.Diagnostics)
+	}
+}
+
+// TestDefaultsOfGenericStructs checks that the default values of the
+// fields of a generic struct are those of its types, in a literal and in a
+// generic function, each literal with values of its own.
+func TestDefaultsOfGenericStructs(t *testing.T) {
+	expectOutput(t, `
+		fn nameOf<T>() -> String { return reflect.typeOf<T>().name(); }
+		struct Point { x: Int = 0; }
+		impl Point { pub fn moved() -> Point { return self; } }
+		struct H<T> {
+			v: T;
+			name: String = nameOf<T>();
+			methods: Int = reflect.typeOf<Point>().methods().len();
+			tags: [String] = [];
+		}
+		fn make<T>(v: T) -> H<T> { return H<T> { v: v }; }
+	`, `
+		let a = H<Int> { v: 1 };
+		a.tags.push("x");
+		let b = H<String> { v: "s" };
+		println(a.name, a.methods, a.tags, b.name, b.tags, make<Bool>(true).name);
+	`, `Int 1 ["x"] String [] Bool
+`)
+}
+
+// TestCopiesAreNotNamedAsVariables checks that a copy of a generic
+// function made for types is never named as a variable the program has.
+func TestCopiesAreNotNamedAsVariables(t *testing.T) {
+	expectOutput(t, `
+		fn f<T>(x: T) -> String { return "f ${x}"; }
+		let f_Int = 7;
+		fn g(f_String: String) -> String { return f<String>(f_String); }
+	`, `
+		let f_Bool = "local";
+		println(f<Int>(f_Int), g("p"), f<String>(f_Bool), f<Bool>(true));
+	`, `f 7 f p f local f true
+`)
+}

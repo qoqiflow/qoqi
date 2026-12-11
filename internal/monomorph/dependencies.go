@@ -65,10 +65,14 @@ func (m *Monomorphizer) findDependencies(inst *Instantiation) []InstantiationKey
 			deps = m.findDepsInStmt(decl.Body, inst.TypeArgs, decl.TypeParams)
 		}
 	case *ast.StructDecl:
-		// Struct fields might reference generic types
+		// Struct fields might reference generic types, and their default
+		// values call what is made for the types of the copy
 		for _, field := range decl.Fields {
 			if field.Type != nil {
 				deps = append(deps, m.findDepsInType(field.Type, inst.TypeArgs, decl.TypeParams)...)
+			}
+			if field.Default != nil {
+				deps = append(deps, m.findDepsInExpr(field.Default, inst.TypeArgs, decl.TypeParams)...)
 			}
 		}
 	}
@@ -170,6 +174,16 @@ func (m *Monomorphizer) findDepsInExpr(expr ast.Expr, typeArgs []types.Type, typ
 	case *ast.StructInitExpr:
 		for _, fieldExpr := range e.Fields {
 			deps = append(deps, m.findDepsInExpr(fieldExpr, typeArgs, typeParams)...)
+		}
+		// A literal of a generic struct needs it for its types: the default
+		// values it leaves to the struct are made for them
+		if _, isGeneric := m.generics[e.Name].(*ast.StructDecl); isGeneric && len(e.TypeArgs) > 0 {
+			concreteTypeArgs := m.substituteTypeParams(e.TypeArgs, typeArgs, typeParams)
+			key := MakeInstantiationKey(e.Name, concreteTypeArgs)
+			deps = append(deps, key)
+			if _, exists := m.instantiations[key]; !exists {
+				m.recordInstantiation(key, e.Name, concreteTypeArgs, m.generics[e.Name], e)
+			}
 		}
 	case *ast.FnExpr:
 		if e.Body != nil {

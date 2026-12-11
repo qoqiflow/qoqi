@@ -956,7 +956,7 @@ func (c *Checker) checkTypeTest(e *ast.TypeTestExpr) Type {
 // {Box:value=int}. A function type is compared with the signature recorded
 // for the function value when it was compiled.
 func (c *Checker) castDescriptor(target Type) (string, bool) {
-	return c.describeCast(target, &castVisit{types: map[string]bool{}, nested: map[string]int{}})
+	return c.describeCast(target, &castVisit{types: map[string]bool{}})
 }
 
 // describeCast builds a descriptor. visiting holds the generic struct types
@@ -998,8 +998,10 @@ func (c *Checker) describeCast(target Type, visiting *castVisit) (string, bool) 
 				names = append(names, describeEnumCast(decl)...)
 			} else if c.structs[name] != nil {
 				names = append(names, name)
-			} else if word := builtinCast[name]; word != "" {
-				builtins = append(builtins, word)
+			} else if IsBuiltinTypeName(name) {
+				if word, ok := c.describeCast(c.implementedType(name), visiting); ok {
+					builtins = append(builtins, word)
+				}
 			}
 		}
 		sort.Strings(names)
@@ -1032,14 +1034,21 @@ func (c *Checker) describeCast(target Type, visiting *castVisit) (string, bool) 
 	return "", false
 }
 
-// builtinCast is how a value of one of the machine's own types is
-// described, by the name its impls are declared for.
-var builtinCast = map[string]string{
-	"Int":    "int",
-	"Float":  "float",
-	"String": "string",
-	"Bool":   "bool",
-	"[]":     "[any]",
+// implementedType is the type an impl for one of the machine's own types
+// is for, by the name it is kept under (see ImplKey): Int, [] for every
+// array, [Int] for those of one type, ? for every optional, which any
+// value is.
+func (c *Checker) implementedType(name string) Type {
+	if item, arrays := ast.IsArrayImpl(name); arrays {
+		if item == "" {
+			return &ArrayType{ElementType: Any}
+		}
+		return &ArrayType{ElementType: c.resolveType(&ast.Type{Kind: ast.TypeBasic, Name: item})}
+	}
+	if name == ast.OptionalImpl {
+		return Any
+	}
+	return c.resolveType(&ast.Type{Kind: ast.TypeBasic, Name: name})
 }
 
 // describeFunctionCast describes a function type: fn(D,D)->D, with ...D
@@ -1102,13 +1111,13 @@ func (c *Checker) describeStructCast(t *StructType, visiting *castVisit) (string
 		return "any", true
 	}
 	key := describe(t)
-	if decl == nil || len(decl.TypeParams) == 0 || len(t.TypeArgs) == 0 || visiting.types[key] || visiting.nested[t.Name] >= castDepth {
+	if decl == nil || len(decl.TypeParams) == 0 || len(t.TypeArgs) == 0 || !visiting.room(key) {
 		// Of a struct made of ever larger ones of itself (Nest<T> with an
 		// inner: Nest<[T]>?), the test goes this deep and no deeper
 		return "{" + t.Name + "}", true
 	}
 
-	defer visiting.enter(key, t.Name)()
+	defer visiting.enter(key)()
 
 	var fields []string
 	for _, field := range decl.Fields {
@@ -1135,10 +1144,10 @@ func (c *Checker) describeStructCast(t *StructType, visiting *castVisit) (string
 func (c *Checker) describeEnumValues(t *StructType, decl *ast.EnumDecl, visiting *castVisit) (string, bool) {
 	names := describeEnumCast(decl)
 	key := describe(t)
-	if visiting.signature || len(decl.TypeParams) == 0 || len(t.TypeArgs) == 0 || visiting.types[key] || visiting.nested[t.Name] >= castDepth {
+	if visiting.signature || len(decl.TypeParams) == 0 || len(t.TypeArgs) == 0 || !visiting.room(key) {
 		return "{" + strings.Join(names, "|") + "}", true
 	}
-	defer visiting.enter(key, t.Name)()
+	defer visiting.enter(key)()
 	bindings := make(map[string]Type, len(decl.TypeParams))
 	for i, param := range decl.TypeParams {
 		if i < len(t.TypeArgs) {
@@ -1179,29 +1188,43 @@ func (c *Checker) describeEnumValues(t *StructType, decl *ast.EnumDecl, visiting
 	return "<" + strings.Join(held, "|") + ">", true
 }
 
-// castDepth is how many structs of one name, one inside the other, a test
-// of a value goes through.
-const castDepth = 4
+// castDepth is how many generic types, one inside the other, a test of a
+// value looks into, and castSize how many of them, in all, one test does:
+// past them a value is told by the name of its type. Types made of ever
+// larger ones of themselves, or of each other, end so, and a test stays
+// small however they branch.
+const (
+	castDepth = 4
+	castSize  = 64
+)
 
 // castVisit is what a description is inside of: the generic types, by
-// what they are, and how many of each name, one inside the other.
+// what they are, how deep, and how many it looked into.
 type castVisit struct {
-	types  map[string]bool
-	nested map[string]int
+	types map[string]bool
+	depth int
+	size  int
 
 	// Inside the type of a function: an enum is told by the names of its
 	// variants, and a union, of more than a type and null, is not told
 	signature bool
 }
 
+// room reports whether a generic type may be looked into: it is not one
+// it is inside of already, and neither bound is reached.
+func (v *castVisit) room(key string) bool {
+	return !v.types[key] && v.depth < castDepth && v.size < castSize
+}
+
 // enter notes a generic type being described, until what it returns is
 // called.
-func (v *castVisit) enter(key, name string) func() {
+func (v *castVisit) enter(key string) func() {
 	v.types[key] = true
-	v.nested[name]++
+	v.depth++
+	v.size++
 	return func() {
 		delete(v.types, key)
-		v.nested[name]--
+		v.depth--
 	}
 }
 

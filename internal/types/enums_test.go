@@ -709,3 +709,28 @@ func TestPanicEndsControlFlow(t *testing.T) {
 		t.Errorf("expected an unreachable-code warning, got %v", diags)
 	}
 }
+
+// TestCastDescriptorsStaySmall checks that the test of a value of enums
+// made of ever larger ones of each other ends soon, and small.
+func TestCastDescriptorsStaySmall(t *testing.T) {
+	_, info, _ := checkSource(t, `
+		enum N<T> { L(T), A(N<[T]>, M<T>), B(M<[T]>, N<T?>), C(O<T>) }
+		enum M<T> { X(N<[T]>), Y(O<[T]>), Z(M<T?>) }
+		enum O<T> { P(N<T?>, M<[T]>), Q(O<[T]>), R(T) }
+		fn main() -> Int {
+			let a: Any = N<Int>.L(1);
+			let b = a is N<Int>;
+			return 0;
+		}`)
+	for _, descriptor := range info.Tests {
+		if len(descriptor) > 20000 {
+			t.Errorf("a test described in %d characters", len(descriptor))
+		}
+		if !strings.Contains(descriptor, "{N.L:0=int}") {
+			t.Errorf("expected what N<Int>.L holds to be tested, got %.200s", descriptor)
+		}
+	}
+	if len(info.Tests) == 0 {
+		t.Fatal("expected a test")
+	}
+}

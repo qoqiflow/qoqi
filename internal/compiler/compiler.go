@@ -361,7 +361,9 @@ func giveShowMethods(prog *ast.Program) {
 			parsed := parser.Parse(src, "<show>", errors.NewHandler())
 			template = parsed.Decls[0].(*ast.ImplDecl).Methods[0]
 		}
-		impl.Methods = append(impl.Methods, (&ast.Cloner{}).Fn(template))
+		given := (&ast.Cloner{}).Fn(template)
+		given.Hidden = true
+		impl.Methods = append(impl.Methods, given)
 	}
 }
 
@@ -381,7 +383,9 @@ func giveEqualMethods(prog *ast.Program) {
 			parsed := parser.Parse(src, "<equal>", errors.NewHandler())
 			template = parsed.Decls[0].(*ast.ImplDecl).Methods[0]
 		}
-		impl.Methods = append(impl.Methods, (&ast.Cloner{}).Fn(template))
+		given := (&ast.Cloner{}).Fn(template)
+		given.Hidden = true
+		impl.Methods = append(impl.Methods, given)
 	}
 }
 

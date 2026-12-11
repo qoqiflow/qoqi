@@ -9,6 +9,8 @@ package stdlib
 
 import (
 	"embed"
+
+	"github.com/qoqiflow/qoqi/internal/ast"
 	"io/fs"
 	"path"
 	"regexp"
@@ -17,9 +19,8 @@ import (
 	"sync"
 )
 
-// Package is the name the library is imported by: import std.math; the
-// same as ast.Library, which the compiler's stages ask
-const Package = "std"
+// Package is the name the library is imported by: import std.math
+const Package = ast.Library
 
 // Root is the folder the library's files appear to be in. It is not a
 // folder on disk: paths under it are served from the binary by Read. It

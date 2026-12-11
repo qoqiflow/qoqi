@@ -1,8 +1,6 @@
 package flows
 
 import (
-	"strings"
-
 	"github.com/qoqiflow/qoqi/internal/ast"
 )
 
@@ -65,5 +63,5 @@ func callsCancelled(body *ast.BlockStmt) bool {
 // of it for some types.
 func calls(call *ast.CallExpr, function string) bool {
 	id, ok := call.Func.(*ast.Ident)
-	return ok && (id.Name == function || strings.HasPrefix(id.Name, function+"_"))
+	return ok && ast.IsCopyOf(id.Name, function)
 }

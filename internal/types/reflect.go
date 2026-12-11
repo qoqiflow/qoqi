@@ -255,7 +255,7 @@ func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, [
 				traits = append(traits, d.TraitName)
 			}
 			for _, method := range d.Methods {
-				if method.CopyOf != "" || strings.HasPrefix(method.Name, "__") {
+				if method.CopyOf != "" || method.Hidden {
 					continue // Made by the compiler: for some types, to show it
 				}
 				describe(method, d.TypeParams, DeclaredMethod{
@@ -279,6 +279,14 @@ func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, [
 	}
 	// Those of its traits after its own, each in the order they are
 	// written: a function of the type is declared apart from the methods
+	// The files in the order their methods are found, those of each file
+	// in the order they are written
+	files := map[string]int{}
+	for _, m := range methods {
+		if _, seen := files[m.Decl.Position().File]; !seen {
+			files[m.Decl.Position().File] = len(files)
+		}
+	}
 	sort.SliceStable(methods, func(i, j int) bool {
 		a, b := methods[i], methods[j]
 		if (a.Trait == "") != (b.Trait == "") {
@@ -286,7 +294,7 @@ func (c *Checker) methodsOf(t *StructType, params []string) ([]DeclaredMethod, [
 		}
 		pa, pb := a.Decl.Position(), b.Decl.Position()
 		if pa.File != pb.File {
-			return false // Kept as found
+			return files[pa.File] < files[pb.File]
 		}
 		return pa.Line < pb.Line || pa.Line == pb.Line && pa.Col < pb.Col
 	})
