@@ -37,12 +37,15 @@ var flowCommands = []string{
 
 const flowUsage = `Usage:
   qoqi serve [--listen 127.0.0.1:7070] [--hosts name,...] [--store address] [--workers N]
+             [--public-url https://flows.example.com]
                               The daemon: it runs the flows deployed to it, and keeps
                               its files in QOQI_PATH (~/.qoqi): its store flows.db,
                               daemon.json, its token, logs/. The store may be a server
                               instead (--store or QOQI_STORE): postgres://user:pass@host/db,
                               mysql://user:pass@host/db. --hosts are the names it is
-                              reached by from elsewhere. Its console is at its address
+                              reached by from elsewhere. --public-url (or QOQI_PUBLIC_URL)
+                              is where providers reach it, behind a proxy: the addresses
+                              inboxes give with url start there. Its console is at its address
   qoqi deploy <program or folder> [--dry] [--watch]
                               A new version to the daemon, served at once: what runs ends
                               its turn, an instance that waits moves to it at once when it
@@ -421,6 +424,20 @@ func flowServe(options map[string]string) {
 		// hold together, rather than let it grow until the machine says no
 		debug.SetMemoryLimit(int64(max(workers, 1))*2*int64(vm.DefaultHeapSize) + 512<<20)
 	}
+	listener, err := net.Listen("tcp", options["listen"])
+	if err != nil {
+		fatal(fmt.Errorf("cannot listen on %s: %v", options["listen"], err))
+	}
+	// Where a provider calls the addresses inboxes give: the daemon's
+	// own, unless it is reached from outside by another, through a proxy,
+	// --public-url https://flows.example.com
+	daemon.PublicURL = options["public-url"]
+	if daemon.PublicURL == "" {
+		daemon.PublicURL = os.Getenv("QOQI_PUBLIC_URL")
+	}
+	if daemon.PublicURL == "" {
+		daemon.PublicURL = "http://" + listener.Addr().String()
+	}
 	if err := daemon.Restore(); err != nil {
 		fatal(err)
 	}
@@ -432,10 +449,6 @@ func flowServe(options map[string]string) {
 		fatal(err)
 	}
 
-	listener, err := net.Listen("tcp", options["listen"])
-	if err != nil {
-		fatal(fmt.Errorf("cannot listen on %s: %v", options["listen"], err))
-	}
 	host, _, _ := net.SplitHostPort(listener.Addr().String())
 	address := flowd.Address{URL: "http://" + listener.Addr().String(), Token: daemon.Token, PID: os.Getpid(), Store: shown}
 	if err := flowd.WriteAddress(home, address); err != nil {

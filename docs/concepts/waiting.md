@@ -54,6 +54,54 @@ $ qoqi send expense:1 answers '{"approved": true, "why": ""}' --key mail-1
 
 or `POST /api/instances/{id}/inboxes/{inbox}` ([HTTP API](../reference/http-api.md)). The **key** makes a message sent twice one message. The message's type is checked against the inbox's.
 
+### An address for a provider
+
+A provider that answers later, a video rendered or a payment settled, calls back an address rather than the daemon's API. `url()` gives an inbox an address of its own, which the world calls without the daemon's token: the address is the secret.
+
+```qoqi
+struct Rendered { job: String; video: String; }
+
+struct Clip {
+    prompt: String;
+    rendered: Inbox<Rendered> = flow.inbox<Rendered>(1);
+}
+
+impl Flow<String> for Clip {
+    fn run() -> String {
+        let callback = self.rendered.url(1, 2.days());
+        let job = render(self.prompt, callback);   // a step: the provider is given the address
+
+        let done = wait match {
+            case let r = self.rendered.receive(): r;
+            case time.after(2.days()): null;
+        };
+        ...
+    }
+}
+```
+
+The provider sends `POST https://flows.example.com/hooks/<token>` with the message as its JSON body, read against the inbox's type as a message sent with `qoqi send` is. The daemon keeps it in the store and answers `202` at once; the instance wakes and takes it, after a restart of the daemon too. The token is 32 bytes drawn at random, kept in the store with the instance and the inbox it leads to.
+
+*   `url(calls, lasts)`: how many calls the address takes in all, `0` (the default) for any number, and how long it takes them, `null` for as long as the instance lives. An address past either answers `410`; one whose instance has ended, `404`. A call sent twice with the same `Idempotency-Key` or `Webhook-Id` header is one message.
+*   An inbox has one address: `url()` asked again gives the same, with what it was given the first time. The inbox still takes messages sent through the API.
+*   The address starts with the daemon's address from outside, `qoqi serve --public-url https://flows.example.com` (or `QOQI_PUBLIC_URL`) behind a proxy; its own address otherwise. `GET /api/instances/{id}` shows the addresses an instance gave, under `hooks`.
+
+A provider that signs its calls is checked by the flow, from the request as it came: an `Inbox<Request>` takes it whole, its headers (names in lower case), its query and its body as text.
+
+```qoqi
+struct Payment {
+    events: Inbox<Request> = flow.inbox<Request>(4);
+}
+
+let request = wait self.events.receive();
+if request.header("X-Signature") != hash.hmacSha256(secret, request.body) {
+    // not the provider's: wait for the next one
+}
+let event = json.parse(request.body);
+```
+
+See [`POST /hooks/{token}`](../reference/http-api.md#post-hookstoken) for every answer, and [testing flows](../guides/testing-flows.md#driving-a-trial) for a trial calling an address.
+
 ## The first of several
 
 `wait match` waits for whichever of its cases comes first:

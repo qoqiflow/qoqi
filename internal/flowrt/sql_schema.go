@@ -46,6 +46,15 @@ CREATE TABLE IF NOT EXISTS messages (
     pass     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS messages_waiting ON messages(instance, inbox, taken);
+CREATE TABLE IF NOT EXISTS hooks (
+    token    TEXT PRIMARY KEY,
+    instance TEXT NOT NULL,
+    inbox    TEXT NOT NULL,
+    calls    INTEGER NOT NULL,
+    ends     INTEGER NOT NULL,
+    came     INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS hooks_of_inboxes ON hooks(instance, inbox);
 CREATE TABLE IF NOT EXISTS steps (
     key    TEXT PRIMARY KEY,
     result TEXT NOT NULL,
@@ -147,6 +156,15 @@ CREATE TABLE IF NOT EXISTS messages (
     pass     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS messages_waiting ON messages(instance, inbox, taken);
+CREATE TABLE IF NOT EXISTS hooks (
+    token    TEXT COLLATE "C" PRIMARY KEY,
+    instance TEXT COLLATE "C" NOT NULL,
+    inbox    TEXT COLLATE "C" NOT NULL,
+    calls    INTEGER NOT NULL,
+    ends     BIGINT NOT NULL,
+    came     INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS hooks_of_inboxes ON hooks(instance, inbox);
 CREATE TABLE IF NOT EXISTS steps (
     key    TEXT COLLATE "C" PRIMARY KEY,
     result TEXT NOT NULL,
@@ -215,6 +233,15 @@ CREATE TABLE IF NOT EXISTS messages (
     pass     INTEGER NOT NULL DEFAULT 0,
     INDEX messages_waiting (instance, inbox, taken)
 )` + mysqlTable + `;
+CREATE TABLE IF NOT EXISTS hooks (
+    token    VARCHAR(64) PRIMARY KEY,
+    instance VARCHAR(255) NOT NULL,
+    inbox    VARCHAR(255) NOT NULL,
+    calls    INTEGER NOT NULL,
+    ends     BIGINT NOT NULL,
+    came     INTEGER NOT NULL DEFAULT 0,
+    UNIQUE INDEX hooks_of_inboxes (instance, inbox)
+)` + mysqlTable + `;
 CREATE TABLE IF NOT EXISTS steps (
     key    VARCHAR(760) PRIMARY KEY,
     result LONGTEXT NOT NULL,
@@ -270,7 +297,7 @@ func schemaOf(kind sqldb.Kind) []string {
 
 // tables are the names of the tables, and of the indexes, of a program's
 // store: the ones a prefix goes before.
-var tables = regexp.MustCompile(`\b(instances_due|instances_changed|instances|steps|versions|messages_waiting|messages|attempts_under_way|attempts)\b`)
+var tables = regexp.MustCompile(`\b(instances_due|instances_changed|instances|steps|versions|messages_waiting|messages|attempts_under_way|attempts|hooks_of_inboxes|hooks)\b`)
 
 var (
 	// Words MySQL keeps for itself that are columns here: quoted there
