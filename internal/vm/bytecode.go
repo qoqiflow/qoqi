@@ -17,7 +17,10 @@ const (
 	// 5: debug information is written as tables, each text once
 	// 6: the priv fields of each struct
 	// 7: prototypes say whether they are steps of a flow
-	bytecodeVersion uint32 = 13
+	// 11: what the releases up to v0.2.6 write
+	// 12: the declarations of the types std.reflect is asked of, what
+	// generic types hold, and the traits their codes name
+	bytecodeVersion uint32 = 12
 
 	// Bytes per instruction in a file: opcode, then three 16-bit operands
 	instrSize = 1 + 3*2
