@@ -37,6 +37,10 @@ func (m *Monomorphizer) visitDeclForDiscovery(decl ast.Decl) {
 				}
 			}
 		}
+	case *ast.ConstDecl:
+		if d.Value != nil {
+			m.visitExprForDiscovery(d.Value)
+		}
 	}
 }
 

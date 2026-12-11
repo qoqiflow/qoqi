@@ -229,24 +229,39 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 		return result
 	}
 
-	// The types the program looks at as values, with the functions that
-	// make the default values of their fields and their annotations
-	if asks := askedOfTypes(prog, table, typeInfo); asks != (types.Reflection{}) {
-		// The program asks more of its types: the checker is told
-		table, typeInfo = reanalyzeReflecting(prog, asks)
+	// The types the runtime is told of: those the program looks at as
+	// values, with the functions that make the default values of their
+	// fields and their annotations, and those it tests values against.
+	// Reflection makes values of the first: the methods made for the
+	// types of the values are made for them too, and what is made may
+	// look at more types, told in turn, until none is found.
+	asks := askedOfTypes(prog, table, typeInfo)
+	analyze := func() (*resolve.Table, *types.Info) {
+		if asks != (types.Reflection{}) {
+			// The program asks more of its types: the checker is told
+			return reanalyzeReflecting(prog, asks)
+		}
+		return reanalyze(prog)
 	}
-	callers := false
-	declared := declareTypes(prog, typeInfo, &callers)
-	if declared != nil {
-		table, typeInfo = reanalyze(prog)
+	if asks != (types.Reflection{}) {
+		table, typeInfo = analyze()
 	}
-	if callers {
-		// They call methods, which may be made for their types
-		prog = mono.Continue(typeInfo, table)
+	told := &teller{prog: prog}
+	for {
+		callers := false
+		wrote := told.tell(typeInfo, false, &callers)
+		if wrote {
+			table, typeInfo = analyze()
+		}
+		var grew bool
+		prog, grew = mono.Continue(typeInfo, table)
 		if failed() {
 			return result
 		}
-		table, typeInfo = reanalyze(prog)
+		if !wrote && !grew {
+			break
+		}
+		table, typeInfo = analyze()
 	}
 
 	// 5. Desugaring
@@ -287,7 +302,12 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 		return result
 	}
 
-	chunk.Types = declared
+	// The types the tests of the program as it is compiled name
+	told.tell(typeInfo, true, new(bool))
+	if len(told.decls) > 0 {
+		chunk.Types = told.decls
+	}
+	chunk.Held, chunk.Traits = told.held, told.traits
 	result.Chunk = chunk
 	return result
 }
@@ -478,7 +498,7 @@ func hostFunctions(prog *ast.Program) []string {
 		names = append(names, fn.Name)
 	}
 	// Intrinsics the compiler calls itself; they are not visible as names
-	names = append(names, irgen.CastIntrinsic, irgen.TypeTestIntrinsic)
+	names = append(names, irgen.CastIntrinsic, irgen.TypeTestIntrinsic, irgen.CarryIntrinsic)
 	for _, fn := range prog.Externs {
 		names = append(names, fn.Name)
 	}

@@ -353,7 +353,9 @@ impl Type {
     // they are declared. A priv field has its default value, whatever it
     // is given: only the module of the struct says what it holds. The
     // values are not checked against the types of the fields: what is
-    // made is to be checked with `as` before it is used.
+    // made is to be checked with `as` before it is used. Of a generic
+    // struct, it carries its type arguments when what it holds is of the
+    // types they give its fields, and none otherwise.
     pub fn make(values: [Any]) -> Any {
         return make(self.code, values);
     }
@@ -361,6 +363,15 @@ impl Type {
     // A value of the enum: its variant of that name, holding the values.
     pub fn variant(name: String, values: [Any]) -> Any {
         return variant(self.code, name, values);
+    }
+
+    // The value, made to carry this type when it is a value of the same
+    // generic struct or enum, of other type arguments or of none, and
+    // what it holds is of the types this one gives: a copy of it then,
+    // the value itself otherwise. A Dict<Any> holding Ints is given back
+    // as a Dict<Int>, which a test of it then knows by its type.
+    pub fn typed(value: Any) -> Any {
+        return typed(self.code, value);
     }
 }
 
@@ -588,6 +599,7 @@ extern fn annotationsOf(code: String, field: Int) -> [Any];
 @Needs { what: Need.Defaults }
 extern fn make(code: String, values: [Any]) -> Any;
 extern fn variant(code: String, name: String, values: [Any]) -> Any;
+extern fn typed(code: String, value: Any) -> Any;
 extern fn get(value: Any, field: String) -> Any;
 extern fn look(value: Any) -> [Any]?;
 @Needs { what: Need.Methods }

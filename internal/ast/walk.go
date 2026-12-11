@@ -156,88 +156,88 @@ func Walk(node Node, visitExpr func(Expr), visitStmt func(Stmt)) {
 	}
 }
 
-// ParamsOf are the type parameters a method's body may name: its own and
-// its impl's, or, of the standard library, its own alone (see
-// MadeForEachType).
-func ParamsOf(method *FnDecl, impl *ImplDecl) map[string]bool {
-	params := map[string]bool{}
-	if !InLibrary(method.Module) {
-		for _, p := range impl.TypeParams {
-			params[p] = true
+// Reads calls visit for every type, under a node, that the program reads
+// when it runs: what a value is cast to or tested for (`value as T`,
+// `value is T`, the types among the patterns of a match), what a generic
+// function or method is called with (`first<T>(items)`, also when the
+// checker worked the types out), and what a value made there is a value
+// of (`Box<T> { ... }`, `Option.Some(value)`: see StructInitExpr.Made).
+// The types of variables and parameters are not read: they say what the
+// checker verified.
+//
+// A function that reads a type naming one of its type parameters does
+// something else for each type it is used with: it is made again for
+// each (see the monomorph package).
+func Reads(node Node, visit func(*Type)) {
+	var pattern func(p Node)
+	pattern = func(p Node) {
+		switch p := p.(type) {
+		case *Type:
+			visit(p)
+		case *VariantPattern:
+			for _, arg := range p.Args {
+				pattern(arg)
+			}
+		case *StructPattern:
+			visit(p.Type)
+			for _, field := range p.Fields {
+				pattern(field.Pattern)
+			}
 		}
 	}
-	for _, p := range method.TypeParams {
-		params[p] = true
-	}
-	return params
-}
-
-// CastsToParams says whether a method casts to, or tests, a type
-// parameter of its own or of its impl, or asks what one is (AsksTypes):
-// what makes it one made again for each type it is used with.
-func CastsToParams(method *FnDecl, implParams []string, needsTypes map[string]bool) bool {
-	params := map[string]bool{}
-	for _, p := range implParams {
-		params[p] = true
-	}
-	for _, p := range method.TypeParams {
-		params[p] = true
-	}
-	if len(params) == 0 || method.Body == nil {
-		return false
-	}
-	found := false
-	Walk(method.Body, func(e Expr) {
+	Walk(node, func(e Expr) {
 		switch e := e.(type) {
 		case *CastExpr:
-			found = found || Mentions(e.Type, params)
+			visit(e.Type)
 		case *TypeTestExpr:
-			found = found || Mentions(e.Type, params)
+			visit(e.Type)
+		case *PatternTestExpr:
+			pattern(e.Pattern)
+		case *Ident:
+			for _, t := range e.TypeArgs {
+				visit(t)
+			}
+		case *MemberExpr:
+			for _, t := range e.TypeArgs {
+				visit(t)
+			}
+			if e.Made != nil {
+				visit(e.Made)
+			}
+		case *StructInitExpr:
+			for _, t := range e.TypeArgs {
+				visit(t)
+			}
+			if e.Made != nil {
+				visit(e.Made)
+			}
+		case *VariantExpr:
+			for _, t := range e.TypeArgs {
+				visit(t)
+			}
 		}
-	}, func(Stmt) {})
-	return found || AsksTypes(method, params, needsTypes)
-}
-
-// AsksTypes says whether what a method answers depends on what one of the
-// type parameters given is: it tests a value for one (`value is T`), or
-// calls a function that needs to know its types (needsTypes, by name: a
-// generic extern function such as reflect.codeOf<T>, or a generic function
-// calling one) with types that name one. A cast to one (`value as T`) does
-// not: it gives the value, or fails.
-func AsksTypes(method *FnDecl, params map[string]bool, needsTypes map[string]bool) bool {
-	if len(params) == 0 || method.Body == nil {
-		return false
-	}
-	found := false
-	Walk(method.Body, func(e Expr) {
-		switch e := e.(type) {
-		case *TypeTestExpr:
-			// What `value is T` answers is what T is
-			found = found || Mentions(e.Type, params)
-		case *CallExpr:
-			if ident, ok := e.Func.(*Ident); ok && needsTypes[ident.Name] {
-				for _, t := range ident.TypeArgs {
-					found = found || Mentions(t, params)
+	}, func(s Stmt) {
+		if match, ok := s.(*MatchStmt); ok {
+			for _, matchCase := range match.Cases {
+				for _, p := range matchCase.Patterns() {
+					pattern(p)
 				}
 			}
 		}
-	}, func(Stmt) {})
-	return found
+	})
 }
 
-// MadeForEachType reports whether a method is made again for each type it
-// is called with (see monomorph/methods.go): it casts to, or tests for, a
-// type parameter, or asks what one is (reflect.typeOf<T>()), which is
-// known only there. Of the standard library, only the methods that do so
-// with type parameters of their own, which are few and called with few
-// types (reflect.Field.annotation<A>): the casts to those of a generic
-// struct are many, and its values are checked where the program takes
-// them out.
-func MadeForEachType(method *FnDecl, impl *ImplDecl, needsTypes map[string]bool) bool {
-	if InLibrary(method.Module) {
-		return CastsToParams(method, nil, needsTypes)
+// ReadsAny says whether the program reads, under a node, a type that
+// names one of the names given (see Reads).
+func ReadsAny(node Node, names map[string]bool) bool {
+	if len(names) == 0 || node == nil {
+		return false
 	}
-	return CastsToParams(method, impl.TypeParams, needsTypes)
+	found := false
+	Reads(node, func(t *Type) {
+		found = found || Mentions(t, names)
+	})
+	return found
 }
 
 // Mentions says whether a written type names one of the names given.

@@ -311,11 +311,27 @@ func (e *RuntimeError) atTheCall() {
 
 // unspecialized is the name of a function of the library as its module
 // writes it, without the types a generic one was made for: the copy of
-// std.arrays.swap for [Int] is std.arrays.swap$Int, and no name written
-// in a module has a $.
+// std.arrays.swap for [Int] is std.arrays.swap$Int, read
+// std.arrays.swap<Int>, and the copy of a method for a Dict<Int>,
+// std.dict.Dict<Int>.get; no name written in a module has a $ or a <.
 func unspecialized(name string) string {
 	name, _, _ = strings.Cut(name, "$")
-	return name
+	if !strings.Contains(name, "<") {
+		return name
+	}
+	var b strings.Builder
+	depth := 0
+	for _, r := range name {
+		switch {
+		case r == '<':
+			depth++
+		case r == '>' && depth > 0:
+			depth--
+		case depth == 0:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // panicError is what the builtin `panic` returns to the VM, which turns it

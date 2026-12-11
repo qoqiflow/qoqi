@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"unsafe"
 )
 
@@ -47,18 +48,47 @@ type Heap struct {
 type shapeKind struct {
 	typeName string
 	variant  bool
+	of       string
 }
 
 // RootShape returns the shape the values of a type start with: a struct
-// by its name, or a variant of an enum by "Enum.Variant".
+// by its name, or a variant of an enum by "Enum.Variant". Of a generic
+// type, these are the values whose type arguments nothing says.
 func (h *Heap) RootShape(typeName string, variant bool) *Shape {
-	kind := shapeKind{typeName, variant}
+	return h.RootShapeOf(typeName, variant, "")
+}
+
+// RootShapeOf is RootShape for the values of a generic type whose type
+// arguments are known: of is the code of the type with them, "Box<Int>".
+func (h *Heap) RootShapeOf(typeName string, variant bool, of string) *Shape {
+	kind := shapeKind{typeName, variant, of}
 	if shape, ok := h.roots[kind]; ok {
 		return shape
 	}
-	shape := newRootShape(typeName, variant)
+	shape := newRootShape(typeName, variant, of)
 	h.roots[kind] = shape
 	return shape
+}
+
+// MadeShape returns the shape of the values an instruction makes, by the
+// name it carries: that of the type, or, for a generic type whose type
+// arguments are known there, its code, followed for an enum by the
+// variant: "Point", "Shape.Circle", "Box<Int>", "Option<Int>.Some".
+func (h *Heap) MadeShape(made string, variant bool) *Shape {
+	typeName, of := MadeType(made)
+	return h.RootShapeOf(typeName, variant, of)
+}
+
+// MadeType splits the name an instruction that makes a value carries (see
+// MadeShape) into the name its values are known by, "Option.Some", and
+// the code of their type with its type arguments, "Option<Int>", or "".
+func MadeType(made string) (typeName, of string) {
+	open := strings.IndexByte(made, '<')
+	if open < 0 {
+		return made, ""
+	}
+	end := strings.LastIndexByte(made, '>') + 1
+	return made[:open] + made[end:], made[:end]
 }
 
 const (
@@ -124,7 +154,7 @@ func NewHeap(maxBytes uint64) *Heap {
 		start = DefaultGCStart
 	}
 
-	plain := newRootShape("", false)
+	plain := newRootShape("", false, "")
 	return &Heap{
 		objects:        nil,
 		bytesAllocated: 0,

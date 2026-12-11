@@ -66,7 +66,13 @@ func TestParseCastType(t *testing.T) {
 }
 
 func TestCastMismatch(t *testing.T) {
-	heap := NewHeap(0)
+	machine := NewVM()
+	machine.chunk = NewChunk()
+	machine.chunk.Held = map[string]*HeldDecl{
+		"Box":  {Name: "Box", Params: 1, Fields: []HeldValue{{"value", "$0"}}},
+		"List": {Name: "List", Params: 1, Fields: []HeldValue{{"head", "$0"}, {"tail", "?List<$0>"}}},
+	}
+	heap := machine.heap
 	ptr := func(obj Obj) Value { return NewHeapPtr(uintptr(unsafe.Pointer(obj.Header()))) }
 	str := func(s string) Value {
 		obj, _, _ := heap.AllocString(s)
@@ -79,12 +85,15 @@ func TestCastMismatch(t *testing.T) {
 		}
 		return ptr(obj)
 	}
-	object := func(name string, fields map[string]Value) Value {
-		obj, _, _ := heap.AllocObjectOf(heap.RootShape(name, false), 0)
+	carrying := func(name, of string, fields map[string]Value) Value {
+		obj, _, _ := heap.AllocObjectOf(heap.RootShapeOf(name, false, of), 0)
 		for field, value := range fields {
 			obj.Set(field, value)
 		}
 		return ptr(obj)
+	}
+	object := func(name string, fields map[string]Value) Value {
+		return carrying(name, "", fields)
 	}
 	fn, _, _ := heap.AllocExternFunction("f", nil, 0)
 
@@ -99,6 +108,9 @@ func TestCastMismatch(t *testing.T) {
 	strBox := object("Box", map[string]Value{"value": str("s")})
 	list := object("List", map[string]Value{"head": one, "tail": object("List", map[string]Value{"head": two, "tail": NewNull()})})
 	badList := object("List", map[string]Value{"head": str("s"), "tail": NewNull()})
+	badTail := object("List", map[string]Value{"head": one, "tail": object("List", map[string]Value{"head": one, "tail": badList})})
+	typedBox := carrying("Box", "Box<Int>", map[string]Value{"value": one})
+	anyBox := carrying("Box", "Box<Any>", map[string]Value{"value": one})
 
 	tests := []struct {
 		name       string
@@ -150,19 +162,37 @@ func TestCastMismatch(t *testing.T) {
 		{"nothing implements the trait", point, "{}", "Point is not a type nothing implements"},
 		{"object without a struct name", object("", nil), "{Point}", "struct is not a Point"},
 
-		// Generic structs are verified through their fields
-		{"generic struct with matching field", intBox, "{Box:value=int}", ""},
-		{"generic struct with wrong field", strBox, "{Box:value=int}", "field 'value': String is not an Int"},
-		{"generic struct, other instantiation", strBox, "{Box:value=string}", ""},
-		{"struct with a missing field", object("Box", nil), "{Box:value=int}", "field 'value': null is not an Int"},
-		{"recursive struct, first level", list, "{List:head=int,tail=?{List}}", ""},
-		{"recursive struct with wrong head", badList, "{List:head=int,tail=?{List}}", "field 'head': String is not an Int"},
-		{"array of generic structs", array(intBox, strBox), "[{Box:value=int}]", "element 1: field 'value': String is not an Int"},
+		// A generic struct carrying no type arguments is told by what it
+		// holds, as deep as it goes
+		{"generic struct with matching field", intBox, "{Box#Box<Int>}", ""},
+		{"generic struct with wrong field", strBox, "{Box#Box<Int>}", "field 'value': String is not an Int"},
+		{"generic struct, other instantiation", strBox, "{Box#Box<String>}", ""},
+		{"struct with a missing field", object("Box", nil), "{Box#Box<Int>}", "field 'value': null is not an Int"},
+		{"recursive struct", list, "{List#List<Int>}", ""},
+		{"recursive struct with wrong head", badList, "{List#List<Int>}", "field 'head': String is not an Int"},
+		{"recursive struct wrong deep inside", badTail, "{List#List<Int>}", "field 'tail': field 'tail': field 'head': String is not an Int"},
+		{"array of generic structs", array(intBox, strBox), "[{Box#Box<Int>}]", "element 1: field 'value': String is not an Int"},
+
+		// One carrying them is told by them: what it carries is read as
+		// what is asked when each type argument is
+		{"carried type", typedBox, "{Box#Box<Int>}", ""},
+		{"carried type read as Any", typedBox, "{Box#Box<Any>}", ""},
+		{"carried type read as optional", typedBox, "{Box#Box<?Int>}", ""},
+		{"carried type read as union", typedBox, "{Box#Box<(Int|String)>}", ""},
+		{"carried type of another argument", typedBox, "{Box#Box<String>}", "Box<Int> is not a Box<String>"},
+		{"Any is never read as Int", anyBox, "{Box#Box<Int>}", "Box<Any> is not a Box<Int>"},
+
+		// A value wrong inside is told why through unions and optionals,
+		// however deep, when one member alone takes its kind
+		{"array inside a union inside an optional", array(one, str("s")), "?<[int]|string|{Box#Box<Int>}>", "element 1: String is not an Int"},
+		{"struct inside a union inside a union", strBox, "<int|?<string|{Box#Box<Int>}>>", "field 'value': String is not an Int"},
+		{"union of a struct of a union", array(strBox), "[<int|{Box#Box<(Int|Bool)>}>]", "element 0: field 'value': String is not an Int | Bool"},
+		{"two array types say nothing more", array(str("s")), "<[int]|[bool]>", "array is not a [Int] | [Bool]"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			typ, err := parseCastType(tt.descriptor)
+			typ, err := machine.castTypeFor(tt.descriptor)
 			if err != nil {
 				t.Fatalf("invalid descriptor in test: %v", err)
 			}
@@ -452,7 +482,12 @@ func TestFunctionSignatureSurvivesSerialization(t *testing.T) {
 // however many members fail before the one that matches: a cast of a
 // large array costs the walk, not a message per element.
 func TestTestsMakeNothing(t *testing.T) {
-	heap := NewHeap(0)
+	machine := NewVM()
+	machine.chunk = NewChunk()
+	machine.chunk.Held = map[string]*HeldDecl{"Result": {Name: "Result", Params: 2, Enum: true, Variants: []HeldVariant{
+		{"Ok", []HeldValue{{"0", "$0"}}}, {"Err", []HeldValue{{"0", "$1"}}},
+	}}}
+	heap := machine.heap
 	ptr := func(obj Obj) Value { return NewHeapPtr(uintptr(unsafe.Pointer(obj.Header()))) }
 	variant := func(name string, value Value) Value {
 		obj, _, _ := heap.AllocObjectOf(heap.RootShape(name, true), 0)
@@ -465,7 +500,7 @@ func TestTestsMakeNothing(t *testing.T) {
 		items.Append(variant("Result.Err", ptr(text)))
 	}
 	all := ptr(items)
-	typ, err := parseCastType("[<{Result.Ok:0=int}|{Result.Err:0=string}>]")
+	typ, err := machine.castTypeFor("[<{Result.Ok#Result<Int,Null>}|{Result.Err#Result<Null,String>}>]")
 	if err != nil {
 		t.Fatal(err)
 	}

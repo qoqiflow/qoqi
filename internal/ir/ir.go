@@ -61,6 +61,7 @@ func (bb *BasicBlock) String() string {
 // Function represents a compiled function in IR
 type Function struct {
 	Name       string
+	Written    string // How a person reads the name, when it is not Name (see ast.FnDecl.Written)
 	Params     []*Register
 	Blocks     []*BasicBlock
 	EntryBlock *BasicBlock
@@ -101,6 +102,14 @@ type Function struct {
 	// ByQueue marks a step the application carries out, through its
 	// queue: one that has no attempt written has not left
 	ByQueue bool
+}
+
+// WrittenName is the name of the function as a person reads it.
+func (f *Function) WrittenName() string {
+	if f.Written != "" {
+		return f.Written
+	}
+	return f.Name
 }
 
 // Program represents the complete compilation unit

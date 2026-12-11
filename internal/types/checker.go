@@ -191,6 +191,7 @@ func (c *Checker) Check() *Info {
 		_, ok := c.traitArgsOf(t, trait)
 		return ok
 	}
+	c.info.CodeOf = c.codeOf
 	c.collectDecls()
 	c.findFieldWriters()
 
@@ -225,6 +226,7 @@ func (c *Checker) Check() *Info {
 	for _, decl := range c.prog.Decls {
 		c.checkDecl(decl)
 	}
+	c.checkEndlessDefaults()
 	if c.reflection.AllTypes {
 		c.declareAll()
 	}
@@ -329,6 +331,63 @@ func (c *Checker) checkStructDecl(d *ast.StructDecl) {
 	}
 }
 
+// checkEndlessDefaults refuses the default value of a field that makes a
+// value of a struct leaving out a field whose own default value leads
+// back to it: `grow: fn() -> Node = fn() -> Node { return Node {}; }`.
+// A default value is written into each literal that leaves its field
+// out, and these would be written into each other forever.
+func (c *Checker) checkEndlessDefaults() {
+	type place struct {
+		decl  *ast.StructDecl
+		field *ast.Field
+	}
+	// What the default value of a field has written into it in turn, with
+	// the literal that leaves each out
+	next := func(p place) (to []place, at []*ast.StructInitExpr) {
+		ast.Walk(p.field.Default, func(e ast.Expr) {
+			literal, ok := e.(*ast.StructInitExpr)
+			if !ok || c.structs[literal.Name] == nil {
+				return
+			}
+			for _, field := range c.structs[literal.Name].Fields {
+				if _, given := literal.Fields[field.Name]; !given && field.Default != nil {
+					to = append(to, place{c.structs[literal.Name], field})
+					at = append(at, literal)
+				}
+			}
+		}, func(ast.Stmt) {})
+		return to, at
+	}
+	const visiting, done = 1, 2
+	state := map[*ast.Field]int{}
+	var visit func(p place)
+	visit = func(p place) {
+		state[p.field] = visiting
+		to, at := next(p)
+		for i, q := range to {
+			switch state[q.field] {
+			case visiting:
+				c.errorfWithSuggestion(at[i].Token(), ErrEndlessTypes,
+					fmt.Sprintf("Give '%s' a value here, or make the %s in a function the value calls", q.field.Name, displayName(q.decl.Name)),
+					"the value field '%s' of %s has when none is given makes a %s without its field '%s', whose own value makes one in turn, and so on forever",
+					p.field.Name, displayName(p.decl.Name), displayName(q.decl.Name), q.field.Name)
+			case 0:
+				visit(q)
+			}
+		}
+		state[p.field] = done
+	}
+	for _, decl := range c.prog.Decls {
+		if d, ok := decl.(*ast.StructDecl); ok {
+			for _, field := range d.Fields {
+				if field.Default != nil && state[field] == 0 {
+					visit(place{d, field})
+				}
+			}
+		}
+	}
+}
+
 func (c *Checker) checkTraitDecl(d *ast.TraitDecl) {
 	defer c.bindTypeParams(d.TypeParams)()
 	c.withSelf(c.traitSelf(d), func() { c.checkTraitMethods(d) })
@@ -372,6 +431,10 @@ func (c *Checker) checkImplDecl(d *ast.ImplDecl) {
 	c.withSelf(c.implSelfType(d), func() {
 		// Check that all impl methods are valid functions
 		for _, method := range d.Methods {
+			if len(method.For) > 0 && len(method.For) == len(d.TypeParams) {
+				c.checkMadeFor(d, method)
+				continue
+			}
 			c.checkFnDecl(method)
 		}
 
@@ -383,6 +446,21 @@ func (c *Checker) checkImplDecl(d *ast.ImplDecl) {
 			}
 		}
 	})
+}
+
+// checkMadeFor checks a method made again for the values of a generic
+// type of some type arguments (ast.FnDecl.For): the type parameters of
+// its impl stand for them, and self is a value of the type with them.
+func (c *Checker) checkMadeFor(d *ast.ImplDecl, method *ast.FnDecl) {
+	bindings := make(map[string]Type, len(d.TypeParams))
+	self := &StructType{Name: d.StructName, BaseName: d.StructName}
+	for i, name := range d.TypeParams {
+		bindings[name] = c.resolveType(method.For[i])
+		self.TypeArgs = append(self.TypeArgs, bindings[name])
+	}
+	restore := c.bind(bindings)
+	defer restore()
+	c.withSelf(self, func() { c.checkFnDecl(method) })
 }
 
 // implSelfType returns the type of `self` in an impl block: the struct,
@@ -1626,6 +1704,13 @@ func (c *Checker) checkStructInitExpr(e *ast.StructInitExpr) Type {
 	} else if len(missing) > 0 {
 		c.errorfWithSuggestion(e.Token(), ErrMissingField, "Every field needs a value; use null for an optional field, or give the field a value of its own in the struct: name: Type = value;",
 			"struct literal of %s is missing %s", e.Name, strings.Join(missing, ", "))
+	}
+	e.Made = c.made(result, e.BaseNode)
+	e.SelfMade, e.Self = "", nil
+	if result != nil && len(result.TypeArgs) > 0 {
+		if descriptor, self := c.selfDescriptor(result, "", e.BaseNode); self != nil {
+			e.SelfMade, e.Self = descriptor, self
+		}
 	}
 	return result
 }

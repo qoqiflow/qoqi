@@ -22,7 +22,7 @@ func (vm *VM) codeParts(code string) (kind string, parts []string) {
 	switch {
 	case code == "Int" || code == "Float" || code == "String" || code == "Bool" || code == "Null" || code == "Any":
 		return code, nil
-	case code == "fn":
+	case code == "fn" || strings.HasPrefix(code, "fn("):
 		return "Function", nil
 	case strings.HasPrefix(code, "trait:"):
 		return "Trait", []string{strings.TrimPrefix(code, "trait:")}
@@ -40,8 +40,33 @@ func (vm *VM) codeParts(code string) (kind string, parts []string) {
 	kind = "Struct"
 	if decl := vm.declared(code); decl != nil && decl.Enum {
 		kind = "Enum"
+	} else if held := vm.heldDecl(name); held != nil && held.Enum {
+		kind = "Enum"
 	}
 	return kind, append([]string{name}, args...)
+}
+
+// fnCode splits the code of a function type, "fn(Int,String):Bool", into
+// the codes of its parameters and of what it returns.
+func fnCode(code string) ([]string, string) {
+	depth := 0
+	for i := len("fn"); i < len(code); i++ {
+		switch code[i] {
+		case '<', '[', '(':
+			depth++
+		case '>', ']', ')':
+			depth--
+			if depth == 0 && code[i] == ')' {
+				inside := code[len("fn("):i]
+				var params []string
+				if inside != "" {
+					params = splitCodes(inside, ',')
+				}
+				return params, strings.TrimPrefix(code[i+1:], ":")
+			}
+		}
+	}
+	return nil, "Any"
 }
 
 // splitCodes splits a list of codes at the separators that are not inside
@@ -68,6 +93,16 @@ func splitCodes(list string, sep byte) []string {
 // written is how a code is written in a program: "Int?" for "?Int".
 func written(code string) string {
 	switch {
+	case strings.HasPrefix(code, "fn("):
+		params, returns := fnCode(code)
+		for i, param := range params {
+			if strings.HasPrefix(param, "...") {
+				params[i] = "..." + written(param[3:])
+			} else {
+				params[i] = written(param)
+			}
+		}
+		return "fn(" + strings.Join(params, ", ") + ") -> " + written(returns)
 	case strings.HasPrefix(code, "trait:"):
 		return strings.TrimPrefix(code, "trait:")
 	case strings.HasPrefix(code, "?"):
@@ -98,6 +133,15 @@ func written(code string) string {
 	return code
 }
 
+// heldDecl is what the program says a generic struct or enum holds, by
+// its name, or nil.
+func (vm *VM) heldDecl(name string) *HeldDecl {
+	if vm.chunk == nil {
+		return nil
+	}
+	return vm.chunk.Held[name]
+}
+
 // declared is what the program says of the struct or enum of a code.
 func (vm *VM) declared(code string) *TypeDecl {
 	if vm.chunk == nil {
@@ -112,7 +156,7 @@ func (vm *VM) declaredArg(args []Value, i int) (*TypeDecl, error) {
 		return nil, err
 	}
 	decl := vm.declared(code)
-	if decl == nil {
+	if decl == nil || !decl.Looked {
 		return nil, fmt.Errorf("%s is not a struct or an enum the program looks at", code)
 	}
 	return decl, nil
@@ -202,9 +246,11 @@ func (vm *VM) hidden(structName, field string) bool {
 	return false
 }
 
-// valueCode is the code of the type of a value, as far as the runtime can
-// tell: a value of a generic struct is known by its name alone, and is
-// the one told for any type arguments (Box<Any>); an array is [Any].
+// valueCode is the code of the type of a value. A value of a generic
+// struct or enum carries its type arguments (Box<Int>); one whose type
+// arguments nothing says, made of data or by code compiled for any type,
+// is told as the type for any (Box<Any>). An array carries no type of its
+// items: [Any].
 func (vm *VM) valueCode(v Value) string {
 	switch {
 	case v.IsInt():
@@ -228,26 +274,37 @@ func (vm *VM) valueCode(v Value) string {
 	if o == nil {
 		return "Any"
 	}
+	if o.shape.of != "" {
+		return o.shape.of
+	}
 	name := o.shape.typeName
 	if o.shape.variant {
 		name = name[:strings.LastIndexByte(name, '.')]
 	}
-	if vm.declared(name) != nil || vm.chunk == nil {
-		return name
-	}
-	for code, decl := range vm.chunk.Types {
-		if decl.Name != name {
-			continue
-		}
-		erased := true
-		for _, arg := range decl.Args {
-			erased = erased && arg == "Any"
-		}
-		if erased {
-			return code
-		}
+	if n := vm.typeParams(name); n > 0 {
+		return name + "<Any" + strings.Repeat(",Any", n-1) + ">"
 	}
 	return name
+}
+
+// typeParams is how many type parameters the struct or enum of a name
+// has, as far as the declarations of the program say: 0 for one that has
+// none, or that they do not tell of.
+func (vm *VM) typeParams(name string) int {
+	if vm.chunk == nil {
+		return 0
+	}
+	if held := vm.chunk.Held[name]; held != nil {
+		return held.Params
+	}
+	if vm.arityChunk != vm.chunk {
+		vm.arity = make(map[string]int, len(vm.chunk.Types))
+		for _, decl := range vm.chunk.Types {
+			vm.arity[decl.Name] = len(decl.Args)
+		}
+		vm.arityChunk = vm.chunk
+	}
+	return vm.arity[name]
 }
 
 // What the function the compiler writes to call a method through
@@ -378,6 +435,15 @@ func init() {
 				return NewNull(), err
 			}
 			return vm.invoke(decl, int(i), args[2], given)
+		}},
+		// typed(code, value): the value, carrying the type of the code
+		// when what it holds is of that type (see VM.typed)
+		native{"typed", 2, func(vm *VM, args []Value) (Value, error) {
+			code, err := argString(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			return vm.typed(args[1], code)
 		}},
 		native{"valueCode", 1, func(vm *VM, args []Value) (Value, error) {
 			return vm.newString(vm.valueCode(args[0]))
@@ -527,7 +593,7 @@ func init() {
 				}
 				values[f.Name] = v
 			}
-			return vm.newObject(decl.Name, false, values)
+			return vm.newObject(decl, decl.Name, false, values)
 		}},
 		// variant(code, name, values): a value of an enum
 		native{"variant", 3, func(vm *VM, args []Value) (Value, error) {
@@ -554,7 +620,7 @@ func init() {
 				for i := range v.Values {
 					values[fmt.Sprint(i)] = given.Get(i)
 				}
-				return vm.newObject(decl.Name+"."+name, true, values)
+				return vm.newObject(decl, decl.Name+"."+name, true, values)
 			}
 			return NewNull(), fmt.Errorf("%s has no variant %s", decl.Name, name)
 		}},
@@ -620,9 +686,12 @@ func init() {
 	)
 }
 
-// newObject makes a value of a struct, or of a variant of an enum, with
-// its fields set in the order of their names.
-func (vm *VM) newObject(typeName string, variant bool, values map[string]Value) (Value, error) {
+// newObject makes a value of a declared struct, or of a variant of a
+// declared enum, with its fields set in the order of their names. Of a
+// generic type, it carries the type arguments of the declaration when
+// what it is given is of the types they say (see VM.typed), and none
+// otherwise: no value claims a type it does not hold.
+func (vm *VM) newObject(decl *TypeDecl, typeName string, variant bool, values map[string]Value) (Value, error) {
 	obj, _, err := vm.heap.AllocObjectOf(vm.heap.RootShape(typeName, variant), len(values))
 	if err != nil {
 		return NewNull(), err
@@ -635,5 +704,79 @@ func (vm *VM) newObject(typeName string, variant bool, values map[string]Value) 
 	for _, key := range keys {
 		obj.Set(key, values[key])
 	}
-	return vm.pin(valueOf(&obj.header)), nil
+	made := vm.pin(valueOf(&obj.header))
+	if len(decl.Args) == 0 {
+		return made, nil
+	}
+	return vm.typed(made, decl.Code)
+}
+
+// typed is a value of a struct or an enum, carrying the type of a code
+// of its declaration, when what it holds is of the types that code gives
+// its fields: a shallow copy of it, unless it carries that type already.
+// A value it holds of another type of a generic declaration than the one
+// its field has there is made to carry that one too, the same way: a
+// Set<Any> whose values are all Ints is made a Set<Int>, with a Map<Int,
+// Bool> in it. Any other value, or one that does not hold what the type
+// says, is given back as it is.
+func (vm *VM) typed(v Value, code string) (Value, error) {
+	typed, _, err := vm.retyped(v, code, map[*ObjectObj]bool{})
+	return typed, err
+}
+
+func (vm *VM) retyped(v Value, code string, inside map[*ObjectObj]bool) (Value, bool, error) {
+	obj := objectOf(v)
+	if obj == nil {
+		return v, false, nil
+	}
+	if obj.shape.of == code {
+		return v, true, nil
+	}
+	typ := vm.codeCast(code)
+	if typ.kind != "struct" || typ.of == "" || !typ.accepts(obj.shape) || inside[obj] {
+		return v, false, nil
+	}
+	fields, known := typ.heldBy(variantOf(obj.shape))
+	if !known {
+		return v, false, nil
+	}
+	inside[obj] = true
+	defer delete(inside, obj)
+
+	changed := map[string]Value{}
+	for _, field := range fields {
+		value, present := obj.Get(field.name)
+		if !present {
+			value = NewNull()
+		}
+		if field.typ.matches(value) {
+			continue
+		}
+		held := objectOf(value)
+		if held == nil {
+			return v, false, nil
+		}
+		member := field.typ.naming(held.shape)
+		if member == nil || member.of == "" {
+			return v, false, nil
+		}
+		typed, ok, err := vm.retyped(value, member.of, inside)
+		if err != nil || !ok {
+			return v, false, err
+		}
+		changed[field.name] = typed
+	}
+
+	copied, _, err := vm.heap.AllocObjectOf(vm.heap.RootShapeOf(obj.shape.typeName, obj.shape.variant, code), len(obj.shape.keys))
+	if err != nil {
+		return NewNull(), false, err
+	}
+	for i, key := range obj.shape.keys {
+		value := obj.slots[i]
+		if typed, ok := changed[key]; ok {
+			value = typed
+		}
+		copied.Set(key, value)
+	}
+	return vm.pin(valueOf(&copied.header)), true, nil
 }

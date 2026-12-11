@@ -130,6 +130,7 @@ type frozenObject struct {
 	Bytes   []byte            `json:"bytes,omitempty"`   // string: its bytes, when they are not UTF-8
 	Items   []json.RawMessage `json:"items,omitempty"`   // array; object: its values
 	Type    string            `json:"type,omitempty"`    // object
+	Of      string            `json:"of,omitempty"`      // object: its type with its type arguments, when it carries them
 	Variant bool              `json:"variant,omitempty"` // object
 	Keys    []string          `json:"keys,omitempty"`    // object
 	Proto   string            `json:"proto,omitempty"`   // function: its prototype, by name
@@ -374,7 +375,7 @@ func (w *freezer) object(h *ObjHeader) frozenObject {
 		return out
 	case ObjTypeObject:
 		o := (*ObjectObj)(unsafe.Pointer(h))
-		out := frozenObject{Kind: "object", Type: o.shape.typeName, Variant: o.shape.variant, Keys: append([]string{}, o.shape.keys...), Items: []json.RawMessage{}, Frozen: h.Frozen}
+		out := frozenObject{Kind: "object", Type: o.shape.typeName, Of: o.shape.of, Variant: o.shape.variant, Keys: append([]string{}, o.shape.keys...), Items: []json.RawMessage{}, Frozen: h.Frozen}
 		for _, v := range o.slots[:len(o.shape.keys)] {
 			out.Items = append(out.Items, w.value(v))
 		}
@@ -723,7 +724,7 @@ func (t *thawer) make() error {
 			}
 			h = &a.header
 		case "object":
-			obj, _, err := heap.AllocObjectOf(heap.RootShape(o.Type, o.Variant), len(o.Keys))
+			obj, _, err := heap.AllocObjectOf(heap.RootShapeOf(o.Type, o.Variant, o.Of), len(o.Keys))
 			if err != nil {
 				return err
 			}

@@ -117,6 +117,7 @@ func (g *IRGenerator) compileFunction(fn *ast.FnDecl, name string, isMethod bool
 	}
 
 	fc := g.newFunctionCompiler(fn, name)
+	fc.builder.Func.Written = fn.Written
 	fc.builder.Func.Step = fn.Step
 	fc.builder.Func.ByQueue = fn.Queue != ""
 	// A step of the application is in the bytecode whether the program

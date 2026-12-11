@@ -902,6 +902,7 @@ func (c *Checker) checkCastExpr(e *ast.CastExpr) Type {
 			c.errorf(e.Type.Token(), ErrInvalidCast, "a cast to %s cannot be checked", target)
 			return target
 		}
+		descriptor, e.Self = c.selfDescriptor(target, descriptor, e.BaseNode)
 		c.info.Casts[e] = descriptor
 	default:
 		c.errorf(e.Token(), ErrInvalidCast, "cannot cast %s to %s: a value of that type can never be one", source, target)
@@ -935,6 +936,7 @@ func (c *Checker) checkTypeTest(e *ast.TypeTestExpr) Type {
 		c.errorf(e.Type.Token(), ErrInvalidCast, "a test for %s cannot be made", target)
 		return Bool
 	}
+	descriptor, e.Self = c.selfDescriptor(target, descriptor, e.BaseNode)
 	c.info.Tests[e] = descriptor
 	c.info.TestedTypes[e] = target
 	return Bool
@@ -949,19 +951,23 @@ func (c *Checker) checkTypeTest(e *ast.TypeTestExpr) Type {
 //	[D]                          an array whose elements all match D
 //	?D                           null, or what D says
 //	{A|B}                        a value of struct A or B
-//	{A:f=D,g=D}                  a value of struct A whose fields f and g match
+//	{A#C}                        a value of the generic struct A, of the
+//	                             type whose code is C: {Box#Box<Int>}
+//	{E.V|E.W#C}                  a value of the generic enum E, likewise
 //
-// A value does not record the type arguments of a generic struct, so a cast
-// to Box<Int> is verified through the fields whose type depends on them:
-// {Box:value=int}. A function type is compared with the signature recorded
-// for the function value when it was compiled.
+// A value of a generic struct or enum carries its type, with its type
+// arguments, as a code (see TypeCode): a cast to Box<Int> compares it with
+// the code of Box<Int> (the rules are in vm/cast.go). The type is told to
+// the runtime too, with what its fields hold (see declare), for the values
+// that carry no type arguments. A function type is compared with the
+// signature recorded for the function value when it was compiled; there a
+// generic struct is described by its fields, {Box:value=int}, as the
+// applications that carry out the steps of a flow know it.
 func (c *Checker) castDescriptor(target Type) (string, bool) {
 	return c.describeCast(target, &castVisit{types: map[string]bool{}})
 }
 
-// describeCast builds a descriptor. visiting holds the generic struct types
-// being described, so a struct that contains itself (a linked list) is
-// verified one level deep instead of forever.
+// describeCast builds a descriptor. visiting says what it is inside of.
 func (c *Checker) describeCast(target Type, visiting *castVisit) (string, bool) {
 	switch t := target.(type) {
 	case *PrimitiveType:
@@ -985,7 +991,13 @@ func (c *Checker) describeCast(target Type, visiting *castVisit) (string, bool) 
 
 	case *StructType:
 		if decl := c.enums[t.Name]; decl != nil {
-			return c.describeEnumValues(t, decl, visiting)
+			names := strings.Join(describeEnumCast(decl), "|")
+			if !visiting.signature {
+				if code := c.carriedCode(t, len(decl.TypeParams)); code != "" {
+					return "{" + names + "#" + code + "}", true
+				}
+			}
+			return "{" + names + "}", true
 		}
 		return c.describeStructCast(t, visiting)
 
@@ -1034,19 +1046,81 @@ func (c *Checker) describeCast(target Type, visiting *castVisit) (string, bool) 
 	return "", false
 }
 
-// implementedType is the type an impl for one of the machine's own types
-// is for, by the name it is kept under (see ImplKey): Int, [] for every
-// array, [Int] for those of one type, ? for every optional, which any
-// value is.
-func (c *Checker) implementedType(name string) Type {
-	if item, arrays := ast.IsArrayImpl(name); arrays {
-		if item == "" {
-			return &ArrayType{ElementType: Any}
-		}
-		return &ArrayType{ElementType: c.resolveType(&ast.Type{Kind: ast.TypeBasic, Name: item})}
+// selfDescriptor is what a cast or a test to a type checks, in a method
+// of a generic struct or enum compiled for any type, when the type names
+// a type parameter of the impl: what that parameter stands for is read,
+// when the program runs, from the type arguments the value the method is
+// called on carries. The descriptor is then "#", the names of the
+// parameters, "=" and the code of the type written with $0, $1 for them
+// (see vm.selfType), and the test is given self. Anywhere else, the
+// descriptor as it is and no self. The copies of the method made for
+// each type know the type, and need none of this.
+func (c *Checker) selfDescriptor(target Type, descriptor string, at ast.BaseNode) (string, *ast.Ident) {
+	if c.currentFn == nil || c.currentFn.Static {
+		return descriptor, nil
 	}
-	if name == ast.OptionalImpl {
-		return Any
+	impl := c.impls[c.currentFn]
+	if impl == nil || len(impl.TypeParams) == 0 {
+		return descriptor, nil
+	}
+	own := map[string]bool{}
+	for _, p := range c.currentFn.TypeParams {
+		own[p] = true
+	}
+	var params []string
+	for _, p := range impl.TypeParams {
+		if !own[p] {
+			params = append(params, p)
+		}
+	}
+	if !namesParam(target, params) {
+		return descriptor, nil
+	}
+	c.hold(target)
+	return "#" + strings.Join(params, ",") + "=" + codeWith(target, params), &ast.Ident{BaseNode: at, Name: "self"}
+}
+
+// namesParam reports whether a type names one of the type parameters.
+func namesParam(t Type, params []string) bool {
+	switch t := t.(type) {
+	case *TypeParam:
+		for _, p := range params {
+			if p == t.Name {
+				return true
+			}
+		}
+	case *ArrayType:
+		return namesParam(t.ElementType, params)
+	case *StructType:
+		for _, arg := range t.TypeArgs {
+			if namesParam(arg, params) {
+				return true
+			}
+		}
+	case *BehaviorType:
+		for _, arg := range t.TypeArgs {
+			if namesParam(arg, params) {
+				return true
+			}
+		}
+	case *UnionType:
+		for _, member := range t.Types {
+			if namesParam(member, params) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// implementedType is the type a trait implemented for one of the
+// machine's own types is implemented for, by the name the impl is kept
+// under (see ImplKey): Int, or [] for every array. A trait is never
+// implemented for the arrays of one type, nor for the optionals (E2015,
+// and the parser), so no other name is asked here.
+func (c *Checker) implementedType(name string) Type {
+	if _, arrays := ast.IsArrayImpl(name); arrays {
+		return &ArrayType{ElementType: Any}
 	}
 	return c.resolveType(&ast.Type{Kind: ast.TypeBasic, Name: name})
 }
@@ -1098,22 +1172,34 @@ func (c *Checker) recordSignature(node ast.Node, fn *ast.FnDecl) {
 	}
 }
 
-// describeStructCast describes a struct type. For a generic struct it adds
-// the fields whose type involves a type parameter.
+// describeStructCast describes a struct type: by its name, and, for a
+// generic struct whose type arguments are known, by the code of its type,
+// which a value carries. In the type of a function, a generic struct is
+// described as it always was, by the fields whose type involves a type
+// parameter: {Box:value=int}.
 func (c *Checker) describeStructCast(t *StructType, visiting *castVisit) (string, bool) {
 	decl := c.structs[t.Name]
 	if decl == nil && c.traits[t.Name] == nil {
 		// Not the name of anything declared: the type parameter of a
-		// generic struct, in one of its methods. A struct is compiled once
-		// for every type it is used with, so what the parameter stands
-		// for is not known there, and there is nothing to verify: as for
-		// the parameter of a generic function before it is used.
+		// generic struct, in one of its methods compiled for any type.
+		// What the parameter stands for is not known there, and there is
+		// nothing to verify: as for the parameter of a generic function
+		// before it is used.
 		return "any", true
 	}
+	if decl == nil {
+		return "{" + t.Name + "}", true
+	}
+	if !visiting.signature {
+		if code := c.carriedCode(t, len(decl.TypeParams)); code != "" {
+			return "{" + t.Name + "#" + code + "}", true
+		}
+		return "{" + t.Name + "}", true
+	}
 	key := describe(t)
-	if decl == nil || len(decl.TypeParams) == 0 || len(t.TypeArgs) == 0 || !visiting.room(key) {
+	if len(decl.TypeParams) == 0 || len(t.TypeArgs) == 0 || !visiting.room(key) {
 		// Of a struct made of ever larger ones of itself (Nest<T> with an
-		// inner: Nest<[T]>?), the test goes this deep and no deeper
+		// inner: Nest<[T]>?), the description goes this deep and no deeper
 		return "{" + t.Name + "}", true
 	}
 
@@ -1138,85 +1224,34 @@ func (c *Checker) describeStructCast(t *StructType, visiting *castVisit) (string
 	return "{" + t.Name + ":" + strings.Join(fields, ",") + "}", true
 }
 
-// describeEnumValues describes a value of an enum: the name of its
-// variant, and, of a generic enum given its types, the values the variant
-// holds: {Pair.Of:0=int,1=string}.
-func (c *Checker) describeEnumValues(t *StructType, decl *ast.EnumDecl, visiting *castVisit) (string, bool) {
-	names := describeEnumCast(decl)
-	key := describe(t)
-	if visiting.signature || len(decl.TypeParams) == 0 || len(t.TypeArgs) == 0 || !visiting.room(key) {
-		return "{" + strings.Join(names, "|") + "}", true
-	}
-	defer visiting.enter(key)()
-	bindings := make(map[string]Type, len(decl.TypeParams))
-	for i, param := range decl.TypeParams {
-		if i < len(t.TypeArgs) {
-			bindings[param] = t.TypeArgs[i]
-		}
-	}
-	restore := c.bind(bindings)
-	defer restore()
-
-	var plain, held []string
-	for i, variant := range decl.Variants {
-		var fields []string
-		for j, value := range variant.Values {
-			if !mentionsAny(value, decl.TypeParams) {
-				continue
-			}
-			described, ok := c.describeCast(c.resolveType(value), visiting)
-			if !ok {
-				continue // Void, of Result<Void, E>: nothing to check of it
-			}
-			fields = append(fields, fmt.Sprintf("%d=%s", j, described))
-		}
-		if len(fields) == 0 {
-			plain = append(plain, names[i])
-		} else {
-			held = append(held, "{"+names[i]+":"+strings.Join(fields, ",")+"}")
-		}
-	}
-	if len(held) == 0 {
-		return "{" + strings.Join(plain, "|") + "}", true
-	}
-	if len(plain) > 0 {
-		held = append([]string{"{" + strings.Join(plain, "|") + "}"}, held...)
-	}
-	if len(held) == 1 {
-		return held[0], true
-	}
-	return "<" + strings.Join(held, "|") + ">", true
-}
-
-// castDepth is how many generic types, one inside the other, a test of a
-// value looks into, and castSize how many of them, in all, one test does:
-// past them a value is told by the name of its type. Types made of ever
-// larger ones of themselves, or of each other, end so, and a test stays
-// small however they branch.
+// castDepth is how many generic structs, one inside the other, the type
+// of a function describes by their fields, and castSize how many of them,
+// in all, one type does: past them a struct is described by its name.
+// Types made of ever larger ones of themselves, or of each other, end so.
 const (
 	castDepth = 4
 	castSize  = 64
 )
 
-// castVisit is what a description is inside of: the generic types, by
-// what they are, how deep, and how many it looked into.
+// castVisit is what a description is inside of.
 type castVisit struct {
-	types map[string]bool
-	depth int
-	size  int
-
-	// Inside the type of a function: an enum is told by the names of its
-	// variants, and a union, of more than a type and null, is not told
+	// Inside the type of a function: the generic structs being described
+	// by their fields, by what they are, how deep, and how many it looked
+	// into; an enum is told by the names of its variants, and a union, of
+	// more than a type and null, is not told
 	signature bool
+	types     map[string]bool
+	depth     int
+	size      int
 }
 
-// room reports whether a generic type may be looked into: it is not one
-// it is inside of already, and neither bound is reached.
+// room reports whether a generic struct may be described by its fields:
+// it is not one being described already, and neither bound is reached.
 func (v *castVisit) room(key string) bool {
 	return !v.types[key] && v.depth < castDepth && v.size < castSize
 }
 
-// enter notes a generic type being described, until what it returns is
+// enter notes a generic struct being described, until what it returns is
 // called.
 func (v *castVisit) enter(key string) func() {
 	v.types[key] = true
@@ -1445,33 +1480,23 @@ func isSelf(e ast.Expr) bool {
 	return ok && ident.Name == "self"
 }
 
-// unspecializedParam is a type parameter that a written type names, of a
-// method of a trait's impl being checked, its own or its impl's: a method
-// of a struct's own, as a generic function, is made again for each type
-// it is used with, and what it casts to is known then; one of a trait is
-// called through the trait too, where its types are not known.
+// unspecializedParam is a type parameter that a written type names, of
+// the method of a trait's impl being checked, of its own: a method of a
+// struct's own is made again for the types each call says (see
+// monomorph/methods.go), and what it casts to is known then; one of a
+// trait is called through the trait too, where nothing says which method
+// the call is of. The type parameters of the impl are those of the value
+// it is called on, which carries them: no such limit for them.
 func (c *Checker) unspecializedParam(t *ast.Type) string {
-	if c.currentFn == nil || ast.InLibrary(c.currentFn.Module) {
-		// The library casts what it made itself, of the type it knows
+	if c.currentFn == nil {
 		return ""
 	}
 	impl := c.impls[c.currentFn]
-	if impl == nil {
+	if impl == nil || impl.TraitName == "" {
 		return ""
 	}
-	if impl.TraitName == "" {
-		// A method of the struct's own is made again for each type it is
-		// called with, where the call says them (see monomorph/methods.go)
-		return ""
-	}
-	// A method of a trait is called through the trait too, on a value
-	// whose types are not known then: its casts to its type parameters,
-	// or to those of its impl, would check nothing
 	params := map[string]bool{}
 	for _, p := range c.currentFn.TypeParams {
-		params[p] = true
-	}
-	for _, p := range impl.TypeParams {
 		params[p] = true
 	}
 	var found string

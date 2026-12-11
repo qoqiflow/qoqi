@@ -6,6 +6,7 @@ import (
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/resolve"
+	"github.com/qoqiflow/qoqi/internal/token"
 	"github.com/qoqiflow/qoqi/internal/types"
 )
 
@@ -13,13 +14,15 @@ import (
 const (
 	ErrUnboundedGenerics     = "E3001" // Generic function/type used but type arguments cannot be inferred
 	ErrInfiniteInstantiation = "E3002" // Recursive generic types causing infinite instantiation
-	ErrTypesUnknown          = "E2049" // What a type parameter is, asked where it is not known
 	ErrTypeArgMismatch       = "E3003" // Number of type arguments doesn't match number of type parameters
 )
 
-// maxRounds is how many times what is made may make more: generic
-// functions and methods made for each type, calling each other.
-const maxRounds = 16
+// maxRounds is how many times what is made may make more before the
+// program is taken to make ever more: generic functions and methods made
+// for types, calling each other. What bounds the types they are made for
+// (maxNesting, and the cycles found among generic functions) ends them
+// long before.
+const maxRounds = 1000
 
 // InstantiationKey uniquely identifies a monomorphized instance.
 // We use a string representation for the key to make it comparable.
@@ -114,11 +117,20 @@ type Monomorphizer struct {
 	// Tracks which instantiations we're currently generating (for cycle detection)
 	generating map[InstantiationKey]bool
 
-	// The methods made again for each type, by struct and name, and the
-	// names of those made, by what they were made for (see methods.go)
-	specialized map[string]map[string]*needed
-	madeMethods map[string]string
-	madeNames   map[string]bool
+	// The methods made again for types (see methods.go): how many type
+	// parameters each struct and enum has; the templates of those made for
+	// their own types, by struct and name, and the names of what was made,
+	// by what it was made for; the templates of those made for the types
+	// of the values, by struct, the types the program makes values of, by
+	// struct and in the order found, and what was made for them
+	params        map[string]int
+	ownTemplates  map[string]map[string]*template
+	madeOwn       map[string]string
+	madeNames     map[string]bool
+	typeTemplates map[string][]*template
+	instances     map[string][]instance
+	instanced     map[string]bool
+	copied        map[string]bool
 
 	// The names made of the keys of instances, and the keys of the names:
 	// what tells apart two keys that would be written the same
@@ -156,7 +168,7 @@ func (m *Monomorphizer) SetSourceLines(lines map[int]string) {
 func (m *Monomorphizer) Monomorphize() (*ast.Program, *MonomorphizationInfo) {
 	// Collect all generic declarations
 	m.collectGenerics()
-	m.collectSpecialized()
+	m.collectTemplates()
 	m.rounds()
 
 	// Build the result info
@@ -166,29 +178,30 @@ func (m *Monomorphizer) Monomorphize() (*ast.Program, *MonomorphizationInfo) {
 	return m.prog, info
 }
 
-// Continue makes what the declarations added to the program since
-// Monomorphize need, with what is known of the program now: the
-// functions the compiler writes for reflection call methods that may be
-// made again for each type (see compiler/reflect.go). It works from the
-// declarations as they were before anything was rewritten, as the first
-// time.
-func (m *Monomorphizer) Continue(typeInfo *types.Info, resolveTable *resolve.Table) *ast.Program {
+// Continue makes what the program needs since Monomorphize, with what is
+// known of it now: the types it looks at as values, which reflection
+// makes values of, have the methods made for the types of their values;
+// and the functions the compiler writes for reflection call methods and
+// functions that may be made for types (see compiler/reflect.go). It
+// works from the declarations as they were before anything was rewritten,
+// as the first time. It says whether it made anything.
+func (m *Monomorphizer) Continue(typeInfo *types.Info, resolveTable *resolve.Table) (*ast.Program, bool) {
 	m.typeInfo, m.resolveTable = typeInfo, resolveTable
-	m.rounds()
-	return m.prog
+	m.noteDeclared(typeInfo)
+	return m.prog, m.rounds()
 }
 
-func (m *Monomorphizer) rounds() {
-	// Until nothing more is made: a method made for its types may call a
-	// generic function with them, and a function made for its types call
-	// a method made again for each type
-	for round := 0; round < maxRounds; round++ {
-		madeMethods := m.specializeMethods()
-		if round > 0 && !madeMethods {
-			// What the round before made calls no method made for its
-			// types that was not made: nothing new to find
-			break
-		}
+// rounds makes generic functions and methods for their types until
+// nothing more is made: a method made for its types may call a generic
+// function with them, and a function made for its types make a value of
+// a type whose methods are then made for it.
+func (m *Monomorphizer) rounds() bool {
+	any := false
+	for round := 0; ; round++ {
+		made := m.giveDefaults()
+		made = m.specializeOwn() || made
+		made = m.instantiate() || made
+		before := len(m.generated)
 
 		// Phase 1: Discover all instantiations
 		m.discoverInstantiations()
@@ -204,11 +217,18 @@ func (m *Monomorphizer) rounds() {
 		// Phase 4: Rewrite call sites
 		m.rewriteCallSites()
 
-		if m.errs.HasErrors() || len(m.specialized) == 0 {
-			// A cycle said, or no method made again for each type: once
+		if m.errs.HasErrors() || !made && len(m.generated) == before {
+			break
+		}
+		any = true
+		if round == maxRounds {
+			m.errs.ReportErrorFromToken(ErrInfiniteInstantiation,
+				"the generic functions and methods of the program are made for ever more types",
+				token.Token{}, m.sourceLines)
 			break
 		}
 	}
+	return any
 }
 
 // collectGenerics collects all generic function and struct declarations.

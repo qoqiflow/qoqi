@@ -1,6 +1,8 @@
 package monomorph
 
 import (
+	"strings"
+
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/types"
 )
@@ -53,6 +55,11 @@ func (m *Monomorphizer) generateFnInstance(original *ast.FnDecl, key Instantiati
 		Module:        original.Module,
 		CopyOf:        original.Name,
 	}
+	args := make([]string, len(inst.TypeArgs))
+	for i, t := range inst.TypeArgs {
+		args[i] = types.TypeToAST(t, ast.BaseNode{}).String()
+	}
+	newFn.Written = original.Name + "<" + strings.Join(args, ", ") + ">"
 
 	return newFn
 }

@@ -306,6 +306,21 @@ type FnDecl struct {
 	// some types: first$String is a copy of first
 	CopyOf string
 
+	// For is, of a method made again for the values of a generic type of
+	// some type arguments (see monomorph/methods.go), these arguments,
+	// which the type parameters of its impl stand for in it: [Int] for
+	// the copy of a method of impl<T> Box<T> made for Box<Int>. Template
+	// is then the name of the method it is the copy of, by which it is
+	// called.
+	For      []*Type
+	Template string
+
+	// Written is how a function the compiler made for types is named to
+	// a person, in a message or a stack trace: first<String>,
+	// Box<Int>.get, Box.as<Int>. Its name, first$String, is how the
+	// program finds it. Empty for any other function
+	Written string
+
 	// Hidden marks a method the compiler gives a type for the machine to
 	// call (how a value is shown, or compared, inside another): programs
 	// cannot name it, and reflection does not list it
@@ -1077,6 +1092,12 @@ type CastExpr struct {
 	// and then, its items gone over, one indexed, a field read. Said by
 	// the parser, or by the checker, which the passes after it read again
 	Fresh bool
+
+	// Self is the value whose type arguments the type is read from when
+	// the program runs: set by the checker in a method compiled for any
+	// type of a generic struct or enum, to a cast to a type that names a
+	// type parameter of its impl (see types.selfDescriptor). nil otherwise
+	Self *Ident
 }
 
 func (e *CastExpr) exprNode() {}
@@ -1090,6 +1111,9 @@ type TypeTestExpr struct {
 	BaseNode
 	Expr Expr
 	Type *Type
+
+	// Self is as CastExpr.Self
+	Self *Ident
 }
 
 func (e *TypeTestExpr) exprNode() {}
@@ -1130,6 +1154,11 @@ type MemberExpr struct {
 	// is called on, as the checker found it: Box<T> in a generic function,
 	// Box<Int> once that is made for Int
 	Receiver *Type
+
+	// Made is, for a variant of a generic enum that makes a value,
+	// Option.Some(1) or Option.None, the type of that value as the checker
+	// found it, as StructInitExpr.Made is
+	Made *Type
 }
 
 func (e *MemberExpr) exprNode() {}
@@ -1228,6 +1257,21 @@ type StructInitExpr struct {
 	// Shorthand are the fields written alone, Point { x }, whose value is
 	// the name: in a pattern they are names to give
 	Shorthand []string
+
+	// Made is the type of the value made, as the checker found it, of a
+	// generic struct: Box<T> in a generic function, Box<Int> once that is
+	// made for Int, or for Box { v: 1 }. A value carries it (see
+	// vm.Shape).
+	Made *Type
+
+	// SelfMade and Self say, in a method compiled for any type of a
+	// generic struct or enum, that the value made is of a type naming a
+	// type parameter of its impl, Box<Box<T>>: the type it carries, as a
+	// descriptor "#T=Box<Box<$0>>", is read when the program runs from
+	// the type arguments self carries (see types.selfDescriptor). Set by
+	// the checker; empty and nil otherwise
+	SelfMade string
+	Self     *Ident
 }
 
 func (e *StructInitExpr) exprNode() {}

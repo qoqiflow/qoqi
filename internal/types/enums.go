@@ -303,6 +303,7 @@ func (c *Checker) checkVariant(member *ast.MemberExpr, call *ast.CallExpr, expec
 		}
 	}
 	result := enumType(decl, typeArgs)
+	member.Made = c.made(result, member.BaseNode)
 	fields := c.variantFields(decl, variant, typeArgs)
 
 	if !called {
