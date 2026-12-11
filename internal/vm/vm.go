@@ -294,7 +294,7 @@ func (vm *VM) registerBuiltins() {
 		if err != nil {
 			return NewNull(), err
 		}
-		return NewBool(typ.mismatch(args[0]) == ""), nil
+		return NewBool(typ.matches(args[0])), nil
 	})
 
 	// __slice: items[1..3], the part of an array or a text a range takes

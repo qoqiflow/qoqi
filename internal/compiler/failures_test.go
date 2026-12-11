@@ -286,12 +286,12 @@ fn main() -> Int {
 	want := `true index out of bounds: 2 (length 1)
 third test.qi 7 17
 index out of bounds: 2 (length 1), at test.qi:7:17 in function 'third'
-["third:7", "load:10", "lambda_0:13", "std.result.attempt_Int:261", "main:13"]
+["third:7", "load:10", "lambda_0:13", "std.result.attempt$Int:261", "main:13"]
 index out of bounds: 2 (length 1)
   at test.qi:7:17 in function 'third'
   called from test.qi:10:12 in function 'load'
   called from test.qi:13:40 in function 'lambda_0'
-  called from <std>/result.qi:261:8 in function 'std.result.attempt_Int'
+  called from <std>/result.qi:261:8 in function 'std.result.attempt$Int'
   called from test.qi:13:11 in function 'main'
 handled as an index problem
 `

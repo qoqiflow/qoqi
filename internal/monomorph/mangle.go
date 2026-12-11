@@ -8,8 +8,10 @@ import (
 	"github.com/qoqiflow/qoqi/internal/types"
 )
 
-// mangleName generates a unique mangled name for a monomorphized instance.
-// Format: {base_name}_{type1}_{type2}_..._typeN}
+// mangleName generates a unique mangled name for a monomorphized instance:
+// {base_name}${type1}_{type2}_..._{typeN}. A source program cannot write
+// a $ in a name, so no name it declares, of a function, a type or a
+// variable, is ever that of a copy.
 func (m *Monomorphizer) mangleName(key InstantiationKey) string {
 	inst := m.instantiations[key]
 	if inst == nil || len(inst.TypeArgs) == 0 {
@@ -19,18 +21,15 @@ func (m *Monomorphizer) mangleName(key InstantiationKey) string {
 	if name, ok := m.mangled[key]; ok {
 		return name
 	}
-	parts := []string{inst.BaseName}
-	for _, t := range inst.TypeArgs {
-		parts = append(parts, m.mangleType(t))
+	parts := make([]string, len(inst.TypeArgs))
+	for i, t := range inst.TypeArgs {
+		parts[i] = m.mangleType(t)
 	}
-	// Two keys may write the same, f<A_B> and f_A<B>, and a key may
-	// write a name the program declares, f<Int> and its fn f_Int
-	name := strings.Join(parts, "_")
-	taken := func(name string) bool {
-		return m.mangledBy[name] != "" && m.mangledBy[name] != key || m.declaredNames()[name]
-	}
-	for n := 2; taken(name); n++ {
-		name = fmt.Sprintf("%s_%d", strings.Join(parts, "_"), n)
+	// Two keys may still write the same, f<A_B> and f<A, B>
+	written := ast.CopyName(inst.BaseName, strings.Join(parts, "_"))
+	name := written
+	for n := 2; m.mangledBy[name] != "" && m.mangledBy[name] != key; n++ {
+		name = fmt.Sprintf("%s_%d", written, n)
 	}
 	if m.mangled == nil {
 		m.mangled, m.mangledBy = map[InstantiationKey]string{}, map[string]InstantiationKey{}
@@ -93,26 +92,4 @@ func (m *Monomorphizer) mangleType(t types.Type) string {
 	default:
 		return "Unknown"
 	}
-}
-
-// declaredNames are the names the program declared before anything was
-// made for types: what a copy is not to be named.
-func (m *Monomorphizer) declaredNames() map[string]bool {
-	if m.declared != nil {
-		return m.declared
-	}
-	m.declared = map[string]bool{}
-	for _, decl := range m.prog.Decls {
-		switch d := decl.(type) {
-		case *ast.FnDecl:
-			m.declared[d.Name] = true
-		case *ast.StructDecl:
-			m.declared[d.Name] = true
-		case *ast.EnumDecl:
-			m.declared[d.Name] = true
-		case *ast.TraitDecl:
-			m.declared[d.Name] = true
-		}
-	}
-	return m.declared
 }

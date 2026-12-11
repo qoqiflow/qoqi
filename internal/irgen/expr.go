@@ -551,7 +551,7 @@ func (fc *FunctionCompiler) compileCallExpr(expr *ast.CallExpr) *ir.Register {
 // and so has one name per type it is used with.
 func isLengthFunction(name string) bool {
 	return name == resolve.LengthFunction ||
-		name == "std.strings.len" || name == "std.arrays.len" || strings.HasPrefix(name, "std.arrays.len_")
+		name == "std.strings.len" || ast.IsCopyOf(name, "std.arrays.len")
 }
 
 // compileMethodCall compiles `receiver.method(args)`. The receiver is passed

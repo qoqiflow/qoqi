@@ -124,7 +124,6 @@ type Monomorphizer struct {
 	// what tells apart two keys that would be written the same
 	mangled   map[InstantiationKey]string
 	mangledBy map[string]InstantiationKey
-	declared  map[string]bool // See declaredNames
 }
 
 // NewMonomorphizer creates a new monomorphizer.
@@ -156,7 +155,6 @@ func (m *Monomorphizer) SetSourceLines(lines map[int]string) {
 // Returns the transformed program and monomorphization info.
 func (m *Monomorphizer) Monomorphize() (*ast.Program, *MonomorphizationInfo) {
 	// Collect all generic declarations
-	m.declaredNames()
 	m.collectGenerics()
 	m.collectSpecialized()
 	m.rounds()

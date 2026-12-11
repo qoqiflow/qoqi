@@ -34,12 +34,14 @@ type needed struct {
 
 // collectSpecialized finds the methods made again for each type: those
 // that cast to, test or ask what a type parameter is (ast.MadeForEachType),
-// and those that call, on a value whose type names one, a method that asks
-// what it is, as `self.what()` does: they are made for the types too, to
-// call the right one. A method that only casts is called as it was, its
-// casts checking what they can. A method of a trait is not made for its
+// and those that call one of these on a value whose type names one, as
+// `self.what()` does, or take it as a value: they are made for the types
+// too, to call the right one. A method of a trait is not made for its
 // types: it is called through the trait too, on a value whose types are
-// not known; one that asks what they are is an error.
+// not known. One whose answer depends on them (ast.AsksTypes), itself or
+// through a method it calls, is an error; one that only casts, itself or
+// through what it calls, is compiled once, its casts checking what they
+// can.
 func (m *Monomorphizer) collectSpecialized() {
 	m.specialized = map[string]map[string]*needed{}
 	m.madeMethods = map[string]string{}
@@ -68,7 +70,8 @@ func (m *Monomorphizer) collectSpecialized() {
 			}
 		}
 	}
-	// What calls one that asks, until none is found
+	// What calls them, until none is found; and whether what each calls
+	// asks, until that is known of all
 	for changed := true; changed; {
 		changed = false
 		for _, impl := range impls {
@@ -76,12 +79,17 @@ func (m *Monomorphizer) collectSpecialized() {
 				continue
 			}
 			for _, method := range impl.Methods {
+				params := ast.ParamsOf(method, impl)
 				made := m.specialized[impl.StructName][method.Name]
-				if made != nil && made.asks {
+				if made == nil {
+					if call := m.callsSpecialized(method, params, false); call != nil {
+						add(impl, method, m.callsSpecialized(method, params, true) != nil)
+						changed = true
+					}
 					continue
 				}
-				if m.callsAsking(method, ast.ParamsOf(method, impl)) != nil {
-					add(impl, method, true)
+				if !made.asks && m.callsSpecialized(method, params, true) != nil {
+					made.asks = true
 					changed = true
 				}
 			}
@@ -96,7 +104,7 @@ func (m *Monomorphizer) collectSpecialized() {
 			at := ast.Node(nil)
 			if ast.AsksTypes(method, params, needsTypes) {
 				at = method
-			} else if call := m.callsAsking(method, params); call != nil {
+			} else if call := m.callsSpecialized(method, params, true); call != nil {
 				at = call
 			}
 			if at == nil {
@@ -113,10 +121,11 @@ func (m *Monomorphizer) collectSpecialized() {
 	}
 }
 
-// callsAsking returns a call, in a method, of a method that asks what its
-// types are, on a value or with types that name one of the type
-// parameters given; nil if there is none.
-func (m *Monomorphizer) callsAsking(method *ast.FnDecl, params map[string]bool) *ast.MemberExpr {
+// callsSpecialized returns a call, in a method, of a method made for its
+// types, or that method taken as a value, on a value or with types that
+// name one of the type parameters given; of one that asks what they are
+// only, when asking; nil if there is none.
+func (m *Monomorphizer) callsSpecialized(method *ast.FnDecl, params map[string]bool, asking bool) *ast.MemberExpr {
 	if len(params) == 0 || method.Body == nil {
 		return nil
 	}
@@ -130,7 +139,7 @@ func (m *Monomorphizer) callsAsking(method *ast.FnDecl, params map[string]bool) 
 		for recv.Kind == ast.TypeOption && recv.ElemType != nil {
 			recv = recv.ElemType
 		}
-		if made := m.specialized[recv.Name][member.Name]; made == nil || !made.asks {
+		if made := m.specialized[recv.Name][member.Name]; made == nil || asking && !made.asks {
 			return
 		}
 		mentions := ast.Mentions(member.Receiver, params)
@@ -257,7 +266,7 @@ func (m *Monomorphizer) specializedCall(member *ast.MemberExpr) (name string, fr
 	if made, ok := m.madeMethods[key]; ok {
 		return made, false
 	}
-	name = member.Name + "$" + mangleTypes(said)
+	name = ast.CopyName(member.Name, mangleTypes(said))
 	for n, base := 2, name; m.madeNames[name]; n++ {
 		// Two lists of types may be written the same: [Int]? and [Int?]
 		name = fmt.Sprintf("%s_%d", base, n)

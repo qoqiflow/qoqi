@@ -251,8 +251,8 @@ func structOf(t types.Type) string {
 // as many as it has parameters (the runtime has counted them). It tests
 // the value and each argument against its type, as `is` does, before it
 // casts them: [true, what the method returns], or [false, which was not]:
-// the position of an argument, CallerTarget for the value, or
-// CallerUntestable when a type cannot be tested, which nothing then calls.
+// the position of an argument, vm.CallerTarget for the value, or
+// vm.CallerUntestable when a type cannot be tested, which nothing then calls.
 //
 //	fn __reflect.4(target: Any, arguments: [Any]) -> [Any] {
 //	    if !(target is Box<Int>) { return [false, -1]; }
@@ -294,7 +294,7 @@ func methodCaller(name string, d *types.Declared, m types.DeclaredMethod) *ast.F
 		testable = testable && param.Testable
 	}
 	if !testable {
-		return caller([]ast.Stmt{answer(truth(false), number(CallerUntestable))})
+		return caller([]ast.Stmt{answer(truth(false), number(vm.CallerUntestable))})
 	}
 
 	var body []ast.Stmt
@@ -314,7 +314,7 @@ func methodCaller(name string, d *types.Declared, m types.DeclaredMethod) *ast.F
 	if m.Static {
 		callee = &ast.Ident{BaseNode: at, Name: m.Callee, TypeArgs: m.TypeArgs}
 	} else {
-		check(ident("target"), (&ast.Cloner{}).Type(d.Self), CallerTarget)
+		check(ident("target"), (&ast.Cloner{}).Type(d.Self), vm.CallerTarget)
 		callee = &ast.MemberExpr{BaseNode: at, Expr: &ast.CastExpr{BaseNode: at, Expr: ident("target"), Type: (&ast.Cloner{}).Type(d.Self)}, Name: m.Name}
 	}
 	var args []ast.Expr
@@ -333,14 +333,6 @@ func methodCaller(name string, d *types.Declared, m types.DeclaredMethod) *ast.F
 	}
 	return caller(body)
 }
-
-// What a function made by methodCaller answers, instead of the position
-// of an argument, when the value is not of the type, and when a type
-// cannot be tested. The runtime reads the same (vm/native_reflect.go).
-const (
-	CallerTarget     = -1
-	CallerUntestable = -2
-)
 
 // structFields returns the fields of the struct of that name.
 func structFields(prog *ast.Program, name string) []*ast.Field {

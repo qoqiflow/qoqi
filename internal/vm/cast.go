@@ -239,9 +239,112 @@ func (t *castType) String() string {
 		if len(t.names) == 0 {
 			return "a type nothing implements"
 		}
+		if tuple := t.tuple(); tuple != "" {
+			return tuple
+		}
 		return strings.Join(t.names, " or ")
 	}
 	return t.kind
+}
+
+// tuple is a tuple's type as it is written, (Int, String), or "" for a
+// type that is not one.
+func (t *castType) tuple() string {
+	if len(t.names) != 1 || !strings.HasPrefix(t.names[0], tuplePrefix) {
+		return ""
+	}
+	items := make([]string, len(t.fields))
+	for i, field := range t.fields {
+		items[i] = field.typ.String()
+	}
+	return "(" + strings.Join(items, ", ") + ")"
+}
+
+// fieldName is where a field is, in a message: its name, or for what a
+// variant holds, its place.
+func (t *castType) fieldName(name string) string {
+	if name != "" && name[0] >= '0' && name[0] <= '9' {
+		if t.tuple() != "" {
+			return "item " + name
+		}
+		return "value " + name
+	}
+	return "field '" + name + "'"
+}
+
+// matches reports whether a value has the type. It is what `is` asks and
+// what a cast checks first: it makes nothing, so a cast that holds costs
+// no more than the walk; only one that fails is explained, by mismatch.
+func (t *castType) matches(v Value) bool {
+	heapKind, isHeap := heapType(v)
+	switch t.kind {
+	case "any":
+		return true
+	case "int":
+		return v.IsInt()
+	case "float":
+		return v.IsNumber()
+	case "bool":
+		return v.IsBool()
+	case "null":
+		return v.IsNull()
+	case "string":
+		return isHeap && heapKind == ObjTypeString
+	case "function":
+		return isHeap && (heapKind == ObjTypeFunction || heapKind == ObjTypeExternFunction)
+	case "fn":
+		return isHeap && (heapKind == ObjTypeFunction || heapKind == ObjTypeExternFunction) &&
+			t.signatureMismatch(functionSignature(v)) == ""
+	case "optional":
+		return v.IsNull() || t.elem.matches(v)
+	case "union":
+		for _, member := range t.params {
+			if member.matches(v) {
+				return true
+			}
+		}
+		return false
+	case "array":
+		if !isHeap || heapKind != ObjTypeArray {
+			return false
+		}
+		arr := (*ArrayObj)(unsafe.Pointer(v.AsHeapPtr()))
+		for i := 0; i < arr.Len(); i++ {
+			if !t.elem.matches(arr.Get(i)) {
+				return false
+			}
+		}
+		return true
+	case "struct":
+		if !isHeap || heapKind != ObjTypeObject {
+			return false
+		}
+		obj := (*ObjectObj)(unsafe.Pointer(v.AsHeapPtr()))
+		if !t.names_(obj.shape.typeName) {
+			return false
+		}
+		for _, field := range t.fields {
+			value, present := obj.Get(field.name)
+			if !present {
+				value = NewNull()
+			}
+			if !field.typ.matches(value) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// names_ reports whether a struct type accepts values of the type named.
+func (t *castType) names_(typeName string) bool {
+	for _, name := range t.names {
+		if name == typeName {
+			return true
+		}
+	}
+	return false
 }
 
 // mismatch explains why a value does not have the type, or returns "" if it
@@ -251,6 +354,9 @@ func (t *castType) String() string {
 // The check follows the descriptor, which is a finite tree, so it ends even
 // on a value that contains itself.
 func (t *castType) mismatch(v Value) string {
+	if t.matches(v) {
+		return ""
+	}
 	heapKind, isHeap := heapType(v)
 
 	ok := false
@@ -283,9 +389,14 @@ func (t *castType) mismatch(v Value) string {
 		return t.elem.mismatch(v)
 
 	case "union":
-		for _, member := range t.params {
-			if member.mismatch(v) == "" {
-				return ""
+		// A value of one of the types, wrong inside, is told why: of the
+		// variant of an enum it is, of the struct it is
+		if isHeap && heapKind == ObjTypeObject {
+			name := (*ObjectObj)(unsafe.Pointer(v.AsHeapPtr())).shape.typeName
+			for _, member := range t.params {
+				if member.kind == "struct" && member.names_(name) {
+					return member.mismatch(v)
+				}
 			}
 		}
 
@@ -306,13 +417,7 @@ func (t *castType) mismatch(v Value) string {
 			break
 		}
 		obj := (*ObjectObj)(unsafe.Pointer(v.AsHeapPtr()))
-		named := false
-		for _, name := range t.names {
-			if name == obj.shape.typeName {
-				named = true
-			}
-		}
-		if !named {
+		if !t.names_(obj.shape.typeName) {
 			break
 		}
 		for _, field := range t.fields {
@@ -321,7 +426,7 @@ func (t *castType) mismatch(v Value) string {
 				value = NewNull()
 			}
 			if why := field.typ.mismatch(value); why != "" {
-				return fmt.Sprintf("field '%s': %s", field.name, why)
+				return fmt.Sprintf("%s: %s", t.fieldName(field.name), why)
 			}
 		}
 		return ""

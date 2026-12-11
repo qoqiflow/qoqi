@@ -303,8 +303,13 @@ type FnDecl struct {
 	Migrate bool
 
 	// CopyOf names the generic function this one is the copy of, for
-	// some types: first_String is a copy of first
+	// some types: first$String is a copy of first
 	CopyOf string
+
+	// Hidden marks a method the compiler gives a type for the machine to
+	// call (how a value is shown, or compared, inside another): programs
+	// cannot name it, and reflection does not list it
+	Hidden bool
 
 	// Script marks the main made of the statements a file has outside any
 	// function (see Program.Stmts)

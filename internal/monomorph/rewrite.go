@@ -2,6 +2,7 @@ package monomorph
 
 import (
 	"github.com/qoqiflow/qoqi/internal/ast"
+	"github.com/qoqiflow/qoqi/internal/types"
 )
 
 // rewriteCallSites rewrites all call sites to use monomorphized function names.
@@ -124,6 +125,7 @@ func (m *Monomorphizer) rewriteExprCallSites(expr ast.Expr) {
 		for _, fieldExpr := range e.Fields {
 			m.rewriteExprCallSites(fieldExpr)
 		}
+		m.giveGenericDefaults(e)
 		// A literal of a generic struct keeps its name and type arguments.
 		// Type annotations refer to the struct the same way (`Box<Int>`),
 		// and its methods belong to `Box`; renaming only the literal would
@@ -139,4 +141,55 @@ func (m *Monomorphizer) rewriteExprCallSites(expr ast.Expr) {
 			m.rewriteStmtCallSites(inner)
 		}
 	}
+}
+
+// giveGenericDefaults writes into a literal of a generic struct, given its
+// types, the default values of the fields it leaves out, as they read for
+// those types: `name: String = nameOf<T>()` of H<Int> { v: 1 } calls the
+// nameOf made for Int. Left to the struct, they would be its own, where
+// what T is is not known.
+func (m *Monomorphizer) giveGenericDefaults(e *ast.StructInitExpr) {
+	decl, isGeneric := m.generics[e.Name].(*ast.StructDecl)
+	if !isGeneric || len(e.TypeArgs) != len(decl.TypeParams) {
+		return
+	}
+	for _, t := range e.TypeArgs {
+		if !m.known(t) {
+			return // In a generic function: given in each copy of it
+		}
+	}
+	typeArgs := m.convertASTTypesToTypes(e.TypeArgs)
+	cloner := m.cloner(m.createSubstitution(decl.TypeParams, typeArgs))
+	for _, field := range decl.Fields {
+		if _, given := e.Fields[field.Name]; given || field.Default == nil {
+			continue
+		}
+		value := cloner.Expr(field.Default)
+		m.rewriteExprCallSites(value)
+		if e.Fields == nil {
+			e.Fields = map[string]ast.Expr{}
+		}
+		e.Fields[field.Name] = value
+	}
+}
+
+// known reports whether a type, as written, names only types the program
+// has: not the type parameters of what it is written in.
+func (m *Monomorphizer) known(t *ast.Type) bool {
+	if t == nil {
+		return true
+	}
+	if t.Kind == ast.TypeBasic {
+		if _, primitive := m.astTypeToType(&ast.Type{Kind: ast.TypeBasic, Name: t.Name}).(*types.PrimitiveType); !primitive {
+			if _, defined := m.typeInfo.Defs[t.Name]; !defined {
+				return false
+			}
+		}
+	}
+	for _, inner := range append(append(append([]*ast.Type{t.ElemType, t.ReturnType}, t.Generics...), t.UnionTypes...), t.ParamTypes...) {
+		if !m.known(inner) {
+			return false
+		}
+	}
+	return true
 }

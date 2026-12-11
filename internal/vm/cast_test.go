@@ -446,3 +446,37 @@ func TestFunctionSignatureSurvivesSerialization(t *testing.T) {
 		t.Errorf("expected a version error for an old file, got %v", err)
 	}
 }
+
+// TestTestsMakeNothing checks that testing a value against a union, of the
+// variants of an enum each holding a value, makes nothing when it holds,
+// however many members fail before the one that matches: a cast of a
+// large array costs the walk, not a message per element.
+func TestTestsMakeNothing(t *testing.T) {
+	heap := NewHeap(0)
+	ptr := func(obj Obj) Value { return NewHeapPtr(uintptr(unsafe.Pointer(obj.Header()))) }
+	variant := func(name string, value Value) Value {
+		obj, _, _ := heap.AllocObjectOf(heap.RootShape(name, true), 0)
+		obj.Set("0", value)
+		return ptr(obj)
+	}
+	text, _, _ := heap.AllocString("e")
+	items, _, _ := heap.AllocArray(100)
+	for i := 0; i < 100; i++ {
+		items.Append(variant("Result.Err", ptr(text)))
+	}
+	all := ptr(items)
+	typ, err := parseCastType("[<{Result.Ok:0=int}|{Result.Err:0=string}>]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if typ.mismatch(all) != "" {
+		t.Fatal("expected the array to have the type")
+	}
+	if allocs := testing.AllocsPerRun(20, func() { typ.mismatch(all) }); allocs != 0 {
+		t.Errorf("a test that holds made %v objects", allocs)
+	}
+	wrong := variant("Result.Ok", ptr(text))
+	if why := typ.elem.mismatch(wrong); why != "value 0: String is not an Int" {
+		t.Errorf("expected the reason of the variant the value is, got %q", why)
+	}
+}
