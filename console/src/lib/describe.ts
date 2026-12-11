@@ -30,6 +30,10 @@ export function movesSaid(report: Report, dry: boolean): string {
   const before = (report.before ?? '').replace(/^sha256:/, '').slice(0, 8);
   const moved = report.moved ?? 0;
   const plural = (n: number) => `${n} instance${n === 1 ? '' : 's'}`;
+  if (report.new) {
+    // Held before, its bytecode of a format this qoqi does not read
+    return `Its instances set aside: ${plural(moved)} ${dry ? 'would move' : 'moved'} to it, ${report.moving} ${dry ? 'would stay' : 'stay'} aside.`;
+  }
   return `In place of version ${before}: ${plural(moved)} ${dry ? 'would move' : 'moved'} to it, ${report.moving} at their next stage.`;
 }
 
@@ -42,6 +46,7 @@ function waitText(inst: View): string {
 }
 
 export function doing(inst: View, now: number): Doing {
+  if (inst.aside) return { text: inst.aside, tone: 'stop' };
   switch (inst.status) {
     case 'done':
       return { text: inst.phase === 'finish' && inst.cancel ? `cancelled: ${inst.cancel}` : `returned ${qoqi(inst.result)}`, tone: 'done' };

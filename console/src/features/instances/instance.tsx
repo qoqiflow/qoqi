@@ -83,7 +83,7 @@ function InstanceView({ detail, flow, program }: { detail: Detail; flow?: FlowIn
         <div className="grid min-w-0 gap-2">
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="font-mono text-2xl font-semibold tracking-tight break-all">{detail.id}</h1>
-            <StatusBadge status={detail.status} />
+            <StatusBadge status={detail.status} aside={!!detail.aside} />
           </div>
           <p className={cn('text-[0.9375rem]', d.tone === 'stop' ? 'text-destructive' : 'text-foreground')}>
             {d.text}
@@ -162,7 +162,7 @@ function InstanceView({ detail, flow, program }: { detail: Detail; flow?: FlowIn
           >
             <Copy />
           </Button>
-          {!ended && (
+          {!ended && !detail.aside && (
             <Button variant="destructive" onClick={() => setCancelling(true)}>
               <Ban /> Cancel…
             </Button>

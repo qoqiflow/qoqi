@@ -34,6 +34,7 @@ export interface View {
   replaying?: boolean; // resumed, and not yet at its next stage
   behind?: boolean; // alive on an older version than the one served
   ended?: string; // why a person ended it as it was
+  aside?: string; // why it is set aside, neither run nor failed: its version's bytecode is of a format this qoqi does not read
 }
 
 export interface PlaceFrame {
@@ -333,6 +334,7 @@ export interface Report {
   changes?: string[];
   said?: string[];
   moved: number; // moved to it while they waited
+  passing?: string[]; // which moved
   moving: number; // move to it at their next stage, staying says why
   staying?: Move[];
 }

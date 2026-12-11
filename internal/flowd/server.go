@@ -78,6 +78,7 @@ type Daemon struct {
 	pmu       sync.RWMutex                 // Programs, Flows and Schema, which a deploy changes
 	schemas   map[string]*Schema           // by program
 	sources   map[string]map[string]string // by program, its files
+	held      map[string]*Held             // by program, those not served
 
 	hub     *hub
 	wake    chan struct{}
@@ -187,6 +188,47 @@ func (d *Daemon) runtimeOf(flow string) *flowrt.Runtime {
 		}
 	}
 	return nil
+}
+
+// findHeld is an instance of a program held, and that program.
+func (d *Daemon) findHeld(id string) (*Held, *flowrt.Instance, bool) {
+	for _, held := range d.helds() {
+		if inst, ok, _ := held.Store.Get(id); ok {
+			return held, inst, true
+		}
+	}
+	return nil, nil, false
+}
+
+// notFound says there is no such instance, or, for one of a program held,
+// why nothing is done of it.
+func (d *Daemon) notFound(w http.ResponseWriter, id string) {
+	if held, inst, ok := d.findHeld(id); ok {
+		fail(w, http.StatusConflict, "aside", id+" is set aside: "+heldView(held, inst).Aside)
+		return
+	}
+	fail(w, http.StatusNotFound, "notFound", "there is no instance "+id)
+}
+
+// heldView is an instance of a program held, as it is listed.
+func heldView(held *Held, inst *flowrt.Instance) View {
+	v := viewOf(inst)
+	if inst.Status != flowrt.Done && inst.Status != flowrt.Failed {
+		v.Aside = held.Why + ", and nothing of it is lost"
+	}
+	return v
+}
+
+// heldDetail is an instance of a program held, as its page shows it:
+// what its steps returned, and why it waits.
+func heldDetail(held *Held, inst *flowrt.Instance) Detail {
+	detail := Detail{View: heldView(held, inst), Tasks: []vm.Place{}, Kept: []flowrt.Listed{}, Tries: inst.Tries, Output: []Line{}}
+	if lister, ok := held.Store.(flowrt.Lister); ok {
+		if kept := lister.Results(flowrt.Prefix(inst)); kept != nil {
+			detail.Kept = kept
+		}
+	}
+	return detail
 }
 
 // find is an instance, and the runtime of the program it belongs to.
@@ -489,6 +531,10 @@ type View struct {
 	Ended     string `json:"ended,omitempty"`     // why a person ended it
 	Stage     string `json:"stage,omitempty"`     // the last stage it passed alone
 	Pass      int    `json:"pass,omitempty"`      // how many stages it passed
+
+	// Aside is why it is set aside, neither run nor failed: its version
+	// was deployed with a bytecode this qoqi does not read
+	Aside string `json:"aside,omitempty"`
 }
 
 func viewOf(inst *flowrt.Instance) View {
@@ -534,7 +580,16 @@ func (d *Daemon) listInstances(w http.ResponseWriter, r *http.Request) {
 		for _, inst := range p.Runtime.Store.List(flow, status) {
 			v := viewOf(inst)
 			v.Behind = behind(inst, newest)
+			v.Aside = p.Runtime.Aside(inst.ID)
 			views = append(views, v)
+		}
+	}
+	for _, held := range d.helds() {
+		if flow != "" && !slices.Contains(held.Flows, flow) {
+			continue
+		}
+		for _, inst := range held.Store.List(flow, status) {
+			views = append(views, heldView(held, inst))
 		}
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
@@ -643,8 +698,12 @@ func typed(fields json.RawMessage, flow string) (json.RawMessage, error) {
 
 func (d *Daemon) show(w http.ResponseWriter, r *http.Request) {
 	rt, inst, ok := d.find(r.PathValue("id"))
+	if held, inst, isHeld := d.findHeld(r.PathValue("id")); !ok && isHeld {
+		answer(w, http.StatusOK, heldDetail(held, inst))
+		return
+	}
 	if !ok {
-		fail(w, http.StatusNotFound, "notFound", "there is no instance "+r.PathValue("id"))
+		d.notFound(w, r.PathValue("id"))
 		return
 	}
 	answer(w, http.StatusOK, d.detailOf(rt, inst))
@@ -691,6 +750,7 @@ type Sending struct {
 
 func (d *Daemon) detailOf(rt *flowrt.Runtime, inst *flowrt.Instance) Detail {
 	detail := Detail{View: viewOf(inst), Tasks: []vm.Place{}, Kept: []flowrt.Listed{}, Tries: inst.Tries, Output: d.hub.output(inst.ID, 200), Hooks: rt.Hooks(inst.ID)}
+	detail.Aside = rt.Aside(inst.ID)
 	if newest, _ := rt.Version(); behind(inst, newest) {
 		detail.Behind = true
 		// Asked, and not moved: what keeps it there
@@ -837,7 +897,7 @@ func (d *Daemon) result(w http.ResponseWriter, r *http.Request) {
 	for {
 		_, inst, ok := d.find(id)
 		if !ok {
-			fail(w, http.StatusNotFound, "notFound", "there is no instance "+id)
+			d.notFound(w, id)
 			return
 		}
 		switch inst.Status {
@@ -885,7 +945,12 @@ func (d *Daemon) cancel(w http.ResponseWriter, r *http.Request) {
 	}
 	rt, _, ok := d.find(id)
 	if !ok {
-		fail(w, http.StatusNotFound, "notFound", "there is no instance "+id)
+		d.notFound(w, id)
+		return
+	}
+	if why := rt.Aside(id); why != "" {
+		// Its version never runs here: it waits for one it moves to
+		fail(w, http.StatusConflict, "aside", id+" is set aside: "+why)
 		return
 	}
 	if err := rt.Cancel(id, asked.Reason); err != nil {
@@ -910,7 +975,12 @@ func (d *Daemon) resume(w http.ResponseWriter, r *http.Request) {
 	}
 	rt, _, ok := d.find(id)
 	if !ok {
-		fail(w, http.StatusNotFound, "notFound", "there is no instance "+id)
+		d.notFound(w, id)
+		return
+	}
+	if why := rt.Aside(id); why != "" {
+		// Its version never runs here: it waits for one it moves to
+		fail(w, http.StatusConflict, "aside", id+" is set aside: "+why)
 		return
 	}
 	if asked.Dry {
@@ -943,7 +1013,12 @@ func (d *Daemon) end(w http.ResponseWriter, r *http.Request) {
 	}
 	rt, _, ok := d.find(id)
 	if !ok {
-		fail(w, http.StatusNotFound, "notFound", "there is no instance "+id)
+		d.notFound(w, id)
+		return
+	}
+	if why := rt.Aside(id); why != "" {
+		// Its version never runs here: it waits for one it moves to
+		fail(w, http.StatusConflict, "aside", id+" is set aside: "+why)
 		return
 	}
 	if err := rt.End(id, asked.Reason); err != nil {
@@ -968,7 +1043,7 @@ func (d *Daemon) send(w http.ResponseWriter, r *http.Request) {
 	}
 	rt, inst, ok := d.find(id)
 	if !ok {
-		fail(w, http.StatusNotFound, "notFound", "there is no instance "+id)
+		d.notFound(w, id)
 		return
 	}
 	message := asked.Message
@@ -1014,7 +1089,12 @@ func (d *Daemon) answerByHand(w http.ResponseWriter, r *http.Request) {
 	}
 	rt, _, ok := d.find(id)
 	if !ok {
-		fail(w, http.StatusNotFound, "notFound", "there is no instance "+id)
+		d.notFound(w, id)
+		return
+	}
+	if why := rt.Aside(id); why != "" {
+		// Its version never runs here: it waits for one it moves to
+		fail(w, http.StatusConflict, "aside", id+" is set aside: "+why)
 		return
 	}
 	if err := rt.AnswerByHand(id, asked.Key, asked.Value, asked.Nothing); err != nil {

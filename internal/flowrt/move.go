@@ -1,6 +1,7 @@
 package flowrt
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -57,14 +58,29 @@ func (r *Runtime) MoveAll(dry bool) []Move {
 			m = Move{ID: inst.ID, Flow: inst.Flow, From: inst.Version, Why: err.Error()}
 		}
 		moves = append(moves, m)
+		if dry {
+			continue
+		}
+		// One on a version this qoqi cannot read is set aside until it
+		// moves; one that moved is taken up
+		var unreadable *Unreadable
+		if _, err := r.chunkOf(inst); !m.Moved && errors.As(err, &unreadable) {
+			r.setAside(inst.ID, unreadable, m.Why)
+		} else if m.Moved {
+			r.claims.Lock()
+			delete(r.unread, inst.ID)
+			r.claims.Unlock()
+		}
 	}
 	return moves
 }
 
 // WouldMove says which instances of a store would move to a version of
-// their program, before it is deployed: nothing is written.
-func WouldMove(chunk *vm.Chunk, store Store) []Move {
+// their program, before it is deployed: nothing is written. shapes, when
+// given, are the stages of the versions this qoqi cannot read (Shapes).
+func WouldMove(chunk *vm.Chunk, store Store, shapes func(string) (Shapes, bool)) []Move {
 	dry := New(chunk, &dryStore{Store: store, instances: map[string]*Instance{}, forgotten: map[string]bool{}}, io.Discard)
+	dry.Shapes = shapes
 	return dry.MoveAll(true)
 }
 

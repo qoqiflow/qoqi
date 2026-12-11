@@ -619,6 +619,19 @@ func (r *byteReader) string(what string) (string, error) {
 	return s, nil
 }
 
+// Format is the version of the bytecode format this qoqi writes, and the
+// one it reads: a bytecode of another is refused.
+const Format = bytecodeVersion
+
+// FormatOf is the version of the format a bytecode says it is written in,
+// and whether it has the header of a bytecode.
+func FormatOf(data []byte) (uint32, bool) {
+	if len(data) < 8 || binary.LittleEndian.Uint32(data) != bytecodeFileMagic {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint32(data[4:]), true
+}
+
 // DeserializeChunk converts binary bytecode to a Chunk.
 //
 // It checks that the file is whole and well formed, not that the program

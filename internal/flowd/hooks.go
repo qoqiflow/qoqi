@@ -92,6 +92,18 @@ func (d *Daemon) hook(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// The address of an instance set aside: the provider calls again
+	// once its program is deployed again
+	for _, held := range d.helds() {
+		if token == "" || strings.Contains(token, "/") {
+			break
+		}
+		if _, ok, err := held.Store.HookOf(token); err == nil && ok {
+			w.Header().Set("Retry-After", "60")
+			fail(w, http.StatusServiceUnavailable, "aside", "the instance of this address is set aside: "+held.Why)
+			return
+		}
+	}
 	fail(w, http.StatusNotFound, "notFound", "no inbox has this address")
 }
 

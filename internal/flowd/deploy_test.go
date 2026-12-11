@@ -166,6 +166,7 @@ type emptyDaemon struct {
 	d      *flowd.Daemon
 	server *httptest.Server
 	out    *lines
+	log    *lines // what the daemon says in its journal
 	stores map[string]*flowrt.Memory
 	kept   *flowrt.Memory // where the deployments are kept
 	stop   func()
@@ -177,7 +178,7 @@ func newEmptyDaemon(t *testing.T, stores map[string]*flowrt.Memory, kept *flowrt
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &emptyDaemon{d: d, out: &lines{}, stores: stores, kept: kept}
+	e := &emptyDaemon{d: d, out: &lines{}, log: &lines{}, stores: stores, kept: kept}
 	var mu sync.Mutex
 	d.Open = func(name string) (flowrt.Store, error) {
 		mu.Lock()
@@ -187,7 +188,7 @@ func newEmptyDaemon(t *testing.T, stores map[string]*flowrt.Memory, kept *flowrt
 		}
 		return e.stores[name], nil
 	}
-	d.Deployments, d.Workers, d.Out = kept, 4, e.out
+	d.Deployments, d.Workers, d.Out, d.Log = kept, 4, e.out, e.log
 	if err := d.Restore(); err != nil {
 		t.Fatal(err)
 	}
