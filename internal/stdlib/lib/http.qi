@@ -41,6 +41,7 @@ import std.io;
 import std.fs;
 import std.path;
 import std.task;
+import std.task.{Channel};
 import std.time;
 import std.time.{Duration};
 import std.hash;
@@ -291,6 +292,233 @@ impl Call {
             headers: paired(parts, 2),
             body: parts[1],
         });
+    }
+
+    // Sends the call and gives the answer as soon as its headers have
+    // come, its body to be read as it comes: what a server that streams
+    // sends, as Server-Sent Events do. The timeout is how long to wait
+    // for the headers, then for each line. saveTo is not looked at.
+    pub fn stream() -> Result<Stream, Error> {
+        let signer = self.signer;
+
+        if signer != null {
+            signer.sign(self)?;
+        }
+
+        let parts = openStream(
+            self.method.name(),
+            self.url,
+            pairs(self.headers),
+            self.body,
+            self.file,
+            self.parts,
+            self.timeout,
+        );
+
+        if parts == null {
+            return Err(noAnswer(self.url));
+        }
+
+        // Its number, the status, then the headers
+        return Ok(Stream {
+            id: parts[0].parseInt() ?? 0,
+            status: parts[1].parseInt() ?? 0,
+            headers: paired(parts, 2),
+            url: self.url,
+        });
+    }
+}
+
+// --- Answers read as they come ---
+
+// An answer whose body is read as it comes, a line or an event at a time.
+// Reading waits for what has not come yet while the other tasks go on.
+// The stream closes at the end of the body, when it cannot be read
+// further, and when it is closed: a stream left half read is closed, with
+// defer.
+//
+//     let answer = http.to(Method.Get, url).header("Accept", "text/event-stream").stream()?;
+//     defer answer.close();
+//     let event = answer.nextEvent()?;
+//     while event != null {
+//         println(event.name, event.data);
+//         event = answer.nextEvent()?;
+//     }
+pub struct Stream {
+    status: Int;
+    headers: Dict<String>;  // names in lower case
+    url: String;
+    priv id: Int;
+    priv ended: Bool = false;
+    priv lastId: String = "";
+    priv failed: Error? = null;
+}
+
+// An event of Server-Sent Events: its name ("message" unless the server
+// says another), its data, the lines of data joined by \n, and the id the
+// server gave last.
+pub struct Event {
+    name: String = "message";
+    data: String;
+    id: String = "";
+}
+
+impl Stream {
+    // Whether the status says it went well: 200 to 299.
+    pub fn ok() -> Bool {
+        return self.status >= 200 && self.status < 300;
+    }
+
+    // The value of a header, whatever the case of its name, or null.
+    pub fn header(name: String) -> String? {
+        return self.headers.get(name.lower());
+    }
+
+    // The next line of the body, without its end; null at the end.
+    pub fn nextLine() -> Result<String?, Error> {
+        if self.ended {
+            return Ok(null);
+        }
+
+        let next = streamLine(self.id);
+
+        if next == null {
+            self.ended = true;
+            let failed = noAnswer(self.url);
+            self.failed = failed;
+            return Err(failed);
+        }
+
+        if next.len() == 0 {
+            self.ended = true;
+            return Ok(null);
+        }
+
+        return Ok(next[0]);
+    }
+
+    // The next event of the body, read as Server-Sent Events are; null at
+    // the end. Comments are passed over, and so is an event the body ends
+    // in the middle of.
+    pub fn nextEvent() -> Result<Event?, Error> {
+        let name = "";
+        let data: [String] = [];
+
+        while true {
+            let line = self.nextLine()?;
+
+            if line == null {
+                return Ok(null);
+            }
+
+            if line == "" {
+                if data.isEmpty() {
+                    name = "";
+                    continue;
+                }
+
+                if name == "" {
+                    name = "message";
+                }
+
+                return Ok(Event { name: name, data: data.join("\n"), id: self.lastId });
+            }
+
+            if line.startsWith(":") {
+                continue;
+            }
+
+            let (field, value) = line.cut(":") ?? (line, "");
+
+            if value.startsWith(" ") {
+                value = value.from(1);
+            }
+
+            match field {
+                case "event": {
+                    name = value;
+                }
+
+                case "data": {
+                    data.push(value);
+                }
+
+                case "id": {
+                    if !value.contains("\0") {
+                        self.lastId = value;
+                    }
+                }
+
+                default: {}
+            }
+        }
+    }
+
+    // The events of the body sent to a channel, by a task of their own,
+    // as they come; the channel is closed at the end of the body, or when
+    // it cannot be read further, which failure() then says.
+    //
+    //     let events = answer.events(16);
+    //     events.each(fn(event: Event) { println(event.data); });
+    //     if answer.failure() != null { ... }
+    pub fn events(capacity: Int = 16) -> Channel<Event> {
+        let channel = task.channel<Event>(capacity);
+
+        task.run(fn() {
+            defer channel.close();
+
+            while true {
+                match self.nextEvent() {
+                    case Ok(event): {
+                        if event == null {
+                            return;
+                        }
+
+                        wait channel.send(event);
+                    }
+
+                    case Err(_): {
+                        return;
+                    }
+                }
+            }
+        });
+
+        return channel;
+    }
+
+    // Why the body could not be read to its end, or null.
+    pub fn failure() -> Error? {
+        return self.failed;
+    }
+
+    // What is left of the body, read whole, and the answer as send would
+    // have given it: for an answer that did not go well, whose body says
+    // why.
+    pub fn response() -> Result<Response, Error> {
+        let body = "";
+
+        if !self.ended {
+            self.ended = true;
+            let rest = streamRest(self.id);
+
+            if rest == null {
+                let failed = noAnswer(self.url);
+                self.failed = failed;
+                return Err(failed);
+            }
+
+            body = rest;
+        }
+
+        return Ok(Response { status: self.status, headers: self.headers, body: body });
+    }
+
+    // Stops reading: what is left of the body is not read. Closing twice
+    // is the same as closing once.
+    pub fn close() {
+        self.ended = true;
+        streamClose(self.id);
     }
 }
 
@@ -1417,6 +1645,19 @@ extern fn transfer(
     timeout: Int,
 ) -> [String]?;
 
+extern fn openStream(
+    method: String,
+    url: String,
+    headers: [String],
+    body: String,
+    file: String,
+    parts: [String],
+    timeout: Int,
+) -> [String]?;
+
+extern fn streamLine(stream: Int) -> [String]?;
+extern fn streamRest(stream: Int) -> String?;
+extern fn streamClose(stream: Int);
 extern fn open(port: Int, host: String) -> [String]?;
 extern fn accept(server: Int, timeout: Int) -> [String]?;
 extern fn respondTo(server: Int, request: Int, status: Int, headers: [String], body: String);
