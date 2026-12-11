@@ -36,7 +36,7 @@ One daemon runs from a home at a time: a second is refused while the first lives
 ### `qoqi serve`
 
 ```console
-$ qoqi serve [--listen 127.0.0.1:7070] [--hosts name,...] [--store address] [--workers N]
+$ qoqi serve [--listen 127.0.0.1:7070] [--hosts name,...] [--store address] [--workers N] [--public-url url]
 ```
 
 Runs the daemon, with the flows deployed to its store, until it is stopped (`Ctrl-C`, `SIGTERM`). It takes no program: `qoqi deploy` gives it them, and it serves them again each time it starts.
@@ -47,6 +47,7 @@ Runs the daemon, with the flows deployed to its store, until it is stopped (`Ctr
 | `--hosts` | The names it is reached by from elsewhere, besides its own address and `localhost`: `--hosts flows.example.com` |
 | `--store` | A SQLite file, or a server: `postgres://user:pass@host/db`, `mysql://user:pass@host/db`. Also `QOQI_STORE`; `$QOQI_PATH/flows.db` by default |
 | `--workers` | How many instances run side by side; the number of processors by default |
+| `--public-url` | Where providers reach the daemon from outside, behind a proxy: `--public-url https://flows.example.com`. The addresses inboxes give with `url()` start there. Also `QOQI_PUBLIC_URL`; the daemon's own address by default |
 
 The first time, the console has one user: `admin`, password `admin`, which is changed at the first sign in.
 

@@ -2,7 +2,7 @@
 
 ```console
 $ export QOQI_PATH=/var/lib/qoqi
-$ qoqi serve --store postgres://flows:secret@db/flows --listen 127.0.0.1:7070 --hosts flows.example.com --workers 8
+$ qoqi serve --store postgres://flows:secret@db/flows --listen 127.0.0.1:7070 --hosts flows.example.com --public-url https://flows.example.com --workers 8
 ```
 
 and from a laptop, or a CI job:
@@ -69,6 +69,7 @@ It starts with one user, `admin`, password `admin`, changed at the first sign in
 *   The daemon listens on `127.0.0.1` by default, and answers only to its own host names and those of `--hosts`: put it behind your own proxy, with TLS, to reach it from elsewhere.
 *   Every request of the API carries the token, or a person's session: a cookie `HttpOnly` and `SameSite=Strict`, `Secure` behind TLS (the daemon reads `X-Forwarded-Proto` of a proxy). Passwords are kept as PBKDF2-SHA512; guessing is slowed down.
 *   The token is for the commands and the programs: the console never asks for it, nor is it given one.
+*   The addresses inboxes give with `url()`, `/hooks/<token>`, are called without the token and by any host name: their token, drawn at random, is their secret. They start with `--public-url`, the address the proxy gives the daemon. A proxy that serves only `/hooks/` to the internet, and the API to your own network, keeps the API out of reach.
 *   Requests to applications are signed with each queue's secret, and checked by the SDKs; keep the secrets in the environment (`"secret": "env:SHOP_SECRET"`).
 *   What a flow is given and what its steps return is written in the store as JSON. Do not give a flow what must not be stored.
 
