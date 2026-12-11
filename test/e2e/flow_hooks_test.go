@@ -71,7 +71,7 @@ func TestAProviderCallsBackAfterARestart(t *testing.T) {
 	second := &lockedWriter{}
 	again := serveIn(t, dir, second)
 	defer func() {
-		again.Process.Signal(syscall.SIGTERM)
+		terminate(again)
 		again.Wait()
 	}()
 	data, err := os.ReadFile(filepath.Join(dir, "daemon.json"))
