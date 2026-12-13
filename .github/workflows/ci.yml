@@ -38,7 +38,11 @@ jobs:
       - name: Build the runtime again
         run: PATH="/usr/lib/llvm-18/bin:$PATH" make -B -C internal/wasmrt/runtime
       - name: The committed runtime is what the sources build
-        run: git diff --exit-code --stat internal/wasmrt/runtime/runtime.wasm || (echo "runtime.wasm is not what its sources build to: run make in internal/wasmrt/runtime with clang 18, and commit it"; exit 1)
+        run: |
+          if ! git diff --exit-code --stat internal/wasmrt/runtime/runtime.wasm; then
+            echo "runtime.wasm is not what its sources build to: run make in internal/wasmrt/runtime with clang 18, and commit it"
+            exit 1
+          fi
 
   sdk:
     name: SDKs
