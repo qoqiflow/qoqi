@@ -1,0 +1,50 @@
+// The tests of the reminders. Run them with:  qoqi test examples/flows
+//
+// An open step is replaced by its name: no model is called, and what
+// the flow asked it is checked.
+
+import std.flow;
+import std.test;
+import std.time;
+import reminders;
+import reminders.{Invoice, Letter, Reminder};
+
+fn reminder() -> Reminder {
+    return Reminder {
+        invoice: Invoice { id: "F-12", customer: "Awa", cents: 42000, days: 12 },
+        patience: 2.days(),
+    };
+}
+
+fn letter(invoice: Invoice, round: Int) -> Letter {
+    return Letter { subject: "Facture ${invoice.id}, rappel ${round + 1}", body: "" };
+}
+
+fn testPaidAfterTheFirst() {
+    let trial = flow.test(reminder());
+    trial.replace("write", letter);
+
+    trial.go();
+    test.equal(trial.status(), "waiting");
+    trial.advance(1.days());
+    trial.send("payments", "transfer");
+    test.equal("${trial.result()}", "Paid(\"transfer\")");
+    test.equal(trial.calls("write"), 1);
+}
+
+fn testThreeAndNothingPaid() {
+    let rounds: [Int] = [];
+    let trial = flow.test(reminder());
+
+    trial.replace("write", fn(invoice: Invoice, round: Int) -> Letter {
+        rounds.push(round);
+        return letter(invoice, round);
+    });
+
+    trial.go();
+    trial.advance(2.days());
+    trial.advance(2.days());
+    trial.advance(2.days());
+    test.equal("${trial.result()}", "Unpaid(3)");
+    test.equal(rounds, [0, 1, 2]);
+}

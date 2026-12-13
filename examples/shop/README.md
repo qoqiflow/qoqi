@@ -22,6 +22,11 @@ $ qoqi result order:1
 Ok(Receipt { charge: "ch-1", parcel: "parcel-1" })
 ```
 
+`ship` is an open step: it has neither a body nor a queue, and its call
+says what carries it out, `ship(hold, ...) by warehouse`, `warehouse`
+being the constant `flow.queue("warehouse")`. The application sees the
+same step, of the same shape, as when it was declared `by warehouse`.
+
 `mallory`'s card is declined, and the stock held for her is released; an
 order to `nowhere` is charged, cannot ship, and is refunded and released.
 

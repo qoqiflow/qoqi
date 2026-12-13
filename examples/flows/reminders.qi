@@ -1,0 +1,96 @@
+// Unpaid invoices: a reminder written by a model, sent, then another,
+// firmer, while nothing is paid; three at most.
+//
+// Writing the reminder is an open step: it has neither a body nor a
+// queue, and each call says what carries it out, `by writer`. writer is
+// a constant, a value of std.llm.Model made by const fns: Claude Haiku in
+// 800 tokens at most, and Claude Opus when that is not enough, while the
+// models cost less than five dollars a day. The last reminder is written
+// by Opus. A test replaces the step, and calls no model.
+//
+//     export ANTHROPIC_API_KEY=...
+//     qoqi serve &
+//     qoqi deploy examples/flows
+//     qoqi start Reminder reminder:1 '{"invoice": {"id": "F-12", "customer": "Awa", "cents": 42000, "days": 12}, "patience": "1m"}'
+//     qoqi send reminder:1 payments '"paid by transfer"' --key pay-1
+//
+// What the reminders cost is measured as they are written, as
+// "llm.dollars": flow.total("llm.dollars", Per.Day) is that of the last
+// day, which the budget reads.
+
+import std.flow;
+import std.flow.{Flow, Inbox, Per};
+import std.llm;
+import std.llm.{Model};
+import std.time;
+import std.time.{Duration};
+
+pub struct Invoice {
+    id: String;
+    customer: String;
+    cents: Int;
+    days: Int;  // since it was due
+}
+
+pub struct Letter {
+    @llm.Describe { text: "At most 60 characters" }
+    subject: String;
+
+    body: String;
+}
+
+pub enum Outcome {
+    Paid(String),
+    Unpaid(Int),
+}
+
+const opus = Model.Anthropic("claude-opus-5-5");
+const writer = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(5.0, Per.Day));
+
+pub struct Reminder {
+    invoice: Invoice;
+    patience: Duration = 3.days();
+    payments: Inbox<String> = flow.inbox<String>(1);
+}
+
+impl Flow<Outcome> for Reminder {
+    fn run() -> Outcome {
+        for round in 0..3 {
+            stage reminding;
+
+            // The last one, the firmest, by the best model: a carrier is
+            // a value, chosen as any other
+            let model = if round < 2 { writer } else { opus };
+            let letter = write(self.invoice, round) by model;
+
+            send(self.invoice.customer, letter);
+
+            let paid = wait match {
+                case let how = self.payments.receive(): how;
+                case time.after(self.patience): null;
+            };
+
+            if paid != null {
+                return Outcome.Paid(paid);
+            }
+        }
+
+        return Outcome.Unpaid(3);
+    }
+}
+
+// What the model is asked: the note, and what the step is given, as JSON.
+// It answers a Letter, the shape of which it is told.
+@llm.Describe {
+    text: "A reminder for an unpaid invoice, in French, polite. round is how many were sent before: the more, the firmer",
+}
+pub step fn write(invoice: Invoice, round: Int) -> Letter;
+
+// Sends a letter: here, it is written out.
+pub step fn send(to: String, letter: Letter) {
+    println("to ${to}: ${letter.subject}");
+}
+
+fn main() {
+    println("The flows of this program are given to the daemon by: qoqi deploy examples/flows");
+}

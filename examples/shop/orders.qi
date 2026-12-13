@@ -14,7 +14,15 @@
 //
 //     qoqi gen go orders.qi --package steps > app-go/steps/steps_gen.go
 
+import std.flow;
 import std.flow.{Flow};
+
+// The warehouse's queue, as a value. ship is an open step, with neither
+// a body nor a queue: its call says what carries it out, `by warehouse`.
+// The queue's address and secret are in qoqi.json, as for reserve and
+// charge, which name their queue where they are declared, because what
+// undoes them goes with it. The application sees no difference.
+const warehouse = flow.queue("warehouse");
 
 pub struct Item {
     sku: String;
@@ -64,7 +72,7 @@ impl Flow<Result<Receipt, Problem>> for Order {
 
         let charge = charge(self.customer, total(self.items)).mapErr(declined)?;
 
-        let parcel = ship(hold, self.customer, self.speed)?;
+        let parcel = ship(hold, self.customer, self.speed) by warehouse?;
         return Ok(Receipt { charge: charge, parcel: parcel });
     }
 }
@@ -94,7 +102,7 @@ pub step fn reserve(
 pub step fn release(hold: Hold) -> Result<Void, Problem> by warehouse;
 
 // Hands the parcel to the carrier: its tracking number.
-pub step fn ship(hold: Hold, to: String, speed: Speed) -> Result<String, Problem> by warehouse;
+pub step fn ship(hold: Hold, to: String, speed: Speed) -> Result<String, Problem>;
 
 // Charges the customer's card, the step's key as the idempotency key.
 // The bank has half a minute to answer.
