@@ -23,7 +23,7 @@ func TestTheWholeLibraryCompiles(t *testing.T) {
 			for _, d := range errs.Diagnostics {
 				t.Errorf("unexpected diagnostic:\n%s", d.String())
 			}
-			if result.Chunk == nil {
+			if result.Program == nil {
 				t.Errorf("expected the module to compile")
 			}
 		})

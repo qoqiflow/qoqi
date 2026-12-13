@@ -1832,7 +1832,7 @@ The library has two halves.
 pub extern fn sqrt(x: Float) -> Float;
 ```
 
-and provided by a Go function in the virtual machine (`internal/vm/native_*.go`) registered under the function's full name, `std.math.sqrt`. See [`extern fn`](modules.md#functions-the-runtime-provides). One with type parameters, `extern fn codeOf<T>() -> String`, is given what they stand for before its arguments: this is how `std.reflect` has types as values.
+and provided by a Go function of the machine (`internal/natives`) registered under the function's full name, `std.math.sqrt`. See [`extern fn`](modules.md#functions-the-runtime-provides). One with type parameters, `extern fn codeOf<T>() -> String`, is given what they stand for before its arguments: this is how `std.reflect` has types as values.
 
 The package `std` is found like any [package](../configuration.md#packages-modules-from-somewhere-else); the only difference is that its folder is inside the binary. In messages its files appear as `<std>/strings.qi`. A project that lists a package named `std` in its `qoqi.json` gets that one instead, whole.
 

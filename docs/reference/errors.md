@@ -128,9 +128,7 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E5002` | A name that cannot be used as a value |
 | `E5003` | The target of an assignment cannot be written |
 | `E5005` | `break` or `continue` outside a loop |
-| `E6001`–`E6003` | A function, a program or its constants too large for the bytecode: 65 536 registers, constants and functions |
 | `E6006` | A program with no usable `main` |
-| `E6007` | A call with more arguments than an instruction can take |
 | `E7002` | An `extern fn` the runtime does not provide |
 | `E8001` | No file for an imported module |
 | `E8002` | A module that does not declare the name asked for |
@@ -145,4 +143,4 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E8011` | A method that does not use `self` (a warning) |
 | `E8012` | A static function that uses `self` |
 
-Codes not listed (`E4001`–`E4006`, `E5001`, `E6004`, `E6005`, `E7001`) are raised only by a mistake of the compiler itself: please report one with the program that caused it.
+Codes not listed (`E4001`–`E4006`, `E5001`, `E7001`) are raised only by a mistake of the compiler itself: please report one with the program that caused it.

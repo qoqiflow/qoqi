@@ -8,8 +8,12 @@ import (
 	"testing"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	lerrors "github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/natives"
+	qprogram "github.com/qoqiflow/qoqi/internal/program"
+	"github.com/qoqiflow/qoqi/internal/runtest"
+	"github.com/qoqiflow/qoqi/internal/wasmrt"
 )
 
 // A program that waits can be frozen while it waits, and taken up in
@@ -19,7 +23,7 @@ import (
 // the letter. Then once more, frozen and taken up at every wait in turn,
 // from machine to machine.
 
-func compiled(t *testing.T, src string) *vm.Chunk {
+func compiled(t *testing.T, src string) *qprogram.Program {
 	t.Helper()
 	errs := lerrors.NewHandler()
 	result := compiler.Compile(src, "frozen.qi", errs)
@@ -28,17 +32,17 @@ func compiled(t *testing.T, src string) *vm.Chunk {
 			t.Fatalf("unexpected diagnostic:\n%s", d.String())
 		}
 	}
-	return result.Chunk
+	return result.Program
 }
 
 // plainRun runs a program to its end, and counts the times it waited.
-func plainRun(t *testing.T, chunk *vm.Chunk) (string, int) {
+func plainRun(t *testing.T, chunk *qprogram.Program) (string, int) {
 	t.Helper()
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
 	waits := 0
-	machine.SetOnWait(func(*vm.VM, string) error {
+	machine.SetOnWait(func(*runtest.Runner, string) error {
 		waits++
 		return nil
 	})
@@ -51,13 +55,13 @@ func plainRun(t *testing.T, chunk *vm.Chunk) (string, int) {
 // frozenAt runs a program until it waits for the k-th time, and freezes
 // it there. A program whose waits depend on the clock may end before:
 // the state is then nil.
-func frozenAt(t *testing.T, chunk *vm.Chunk, k int) (string, []byte) {
+func frozenAt(t *testing.T, chunk *qprogram.Program, k int) (string, []byte) {
 	t.Helper()
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
 	waits := 0
-	machine.SetOnWait(func(m *vm.VM, _ string) error {
+	machine.SetOnWait(func(m *runtest.Runner, _ string) error {
 		waits++
 		if waits < k {
 			return nil
@@ -66,10 +70,10 @@ func frozenAt(t *testing.T, chunk *vm.Chunk, k int) (string, []byte) {
 		if err != nil {
 			return err
 		}
-		return &vm.FrozenError{State: state}
+		return &core.FrozenError{State: state}
 	})
 	_, err := machine.Exec(chunk)
-	var frozen *vm.FrozenError
+	var frozen *core.FrozenError
 	if err == nil && waits < k {
 		return out.String(), nil
 	}
@@ -81,22 +85,22 @@ func frozenAt(t *testing.T, chunk *vm.Chunk, k int) (string, []byte) {
 
 // thawed takes a program up in a new machine. With freezeNext, it is
 // frozen again at its next wait, and what that wrote is given back.
-func thawed(t *testing.T, chunk *vm.Chunk, state []byte, freezeNext bool) (string, []byte) {
+func thawed(t *testing.T, chunk *qprogram.Program, state []byte, freezeNext bool) (string, []byte) {
 	t.Helper()
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
 	if freezeNext {
-		machine.SetOnWait(func(m *vm.VM, _ string) error {
+		machine.SetOnWait(func(m *runtest.Runner, _ string) error {
 			next, err := m.Freeze()
 			if err != nil {
 				return err
 			}
-			return &vm.FrozenError{State: next}
+			return &core.FrozenError{State: next}
 		})
 	}
 	_, err := machine.Thaw(chunk, state)
-	var frozen *vm.FrozenError
+	var frozen *core.FrozenError
 	if errors.As(err, &frozen) {
 		return out.String(), frozen.State
 	}
@@ -359,6 +363,7 @@ fn main() -> Int {
 func TestFreezeTasks(t *testing.T) {
 	expectFrozenAnywhere(t, `
 import std.task;
+import std.time;
 
 fn square(n: Int) -> Int {
     task.pause();
@@ -372,6 +377,8 @@ fn main() -> Int {
 
     let producer = task.run(fn() {
         for i in 1..6 {
+            // Every task waits here: the program is idle
+            wait time.after(2.milliseconds());
             wait numbers.send(i);
         }
         numbers.close();
@@ -423,11 +430,10 @@ fn main() -> Int {
 	)
 }
 
-// What Freeze refuses: a task that waits for the world, and one that
-// waits inside a function it gave to a native one.
-func TestFreezeRefuses(t *testing.T) {
-	for _, c := range []struct{ name, src, says string }{
-		{"a task asleep outside", `
+// What the VM could not freeze, the machine can: a task asleep while
+// another waits, and a wait inside a function given to attempt.
+func TestFreezeWhereTheVMCouldNot(t *testing.T) {
+	expectFrozenAnywhere(t, `
 import std.task;
 import std.time;
 fn main() -> Int {
@@ -435,38 +441,18 @@ fn main() -> Int {
     wait time.after(20.milliseconds());
     println(wait other);
     return 0;
-}`, "waits for the world"},
-		{"inside a function given to a native", `
+}`, "Ok(1)")
+	expectFrozenAnywhere(t, `
 import std.time;
 import std.result;
 fn main() -> Int {
     let tried = result.attempt(fn() -> Int { wait time.after(20.milliseconds()); return 1; });
     println(tried);
     return 0;
-}`, "inside a function given to a native"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			chunk := compiled(t, c.src)
-			machine := vm.NewVM()
-			machine.SetOutput(&bytes.Buffer{})
-			var refused error
-			machine.SetOnWait(func(m *vm.VM, _ string) error {
-				if refused == nil {
-					_, refused = m.Freeze()
-				}
-				return nil
-			})
-			if _, err := machine.Exec(chunk); err != nil {
-				t.Fatal(err)
-			}
-			if refused == nil || !strings.Contains(refused.Error(), c.says) {
-				t.Errorf("expected Freeze to refuse saying %q, got %v", c.says, refused)
-			}
-		})
-	}
+}`, "Ok(1)")
 }
 
-// What Freeze writes is read back only on the bytecode it was frozen on.
+// What Freeze writes is read back only on the module it was frozen on.
 func TestThawChecksTheBytecode(t *testing.T) {
 	src := `
 import std.time;
@@ -479,15 +465,15 @@ fn main() -> Int {
 	_, state := frozenAt(t, chunk, 1)
 
 	var written map[string]any
-	if err := json.Unmarshal(state, &written); err != nil || written["format"] != vm.FreezeFormat {
-		t.Fatalf("expected JSON of format %s, got %s", vm.FreezeFormat, state)
+	if err := json.Unmarshal(state, &written); err != nil || written["format"] != wasmrt.FreezeFormat {
+		t.Fatalf("expected JSON of format %s, got %s", wasmrt.FreezeFormat, state)
 	}
 
 	other := compiled(t, strings.Replace(src, "taken up", "another", 1))
-	if _, err := vm.NewVM().Thaw(other, state); err == nil || !strings.Contains(err.Error(), "other bytecode") {
-		t.Errorf("expected thawing on other bytecode to be refused, got %v", err)
+	if _, err := runtest.NewRunner(t).Thaw(other, state); err == nil || !strings.Contains(err.Error(), "another module") {
+		t.Errorf("expected thawing on another module to be refused, got %v", err)
 	}
-	if _, err := vm.NewVM().Thaw(chunk, []byte(`{"format": "qoqi.vm/0"}`)); err == nil || !strings.Contains(err.Error(), "format") {
+	if _, err := runtest.NewRunner(t).Thaw(chunk, []byte(`{"format": "qoqi.vm/0"}`)); err == nil || !strings.Contains(err.Error(), "format") {
 		t.Errorf("expected another format to be refused, got %v", err)
 	}
 }
@@ -578,7 +564,7 @@ fn main() -> Int {
 	_, state := frozenAt(t, chunk, 1)
 
 	var out bytes.Buffer
-	machine := vm.NewVMWithHeapSize(4 << 20)
+	machine := runtest.NewRunnerWithHeap(t, 4<<20)
 	machine.SetOutput(&out)
 	if _, err := machine.Thaw(chunk, state); err != nil {
 		t.Fatalf("thawing on a small heap: %v", err)
@@ -660,68 +646,24 @@ fn main() -> Signed {
     by[b] = 7;
     return Signed { mac: b, by: by };
 }`)
-	m := vm.NewVM()
+	m := runtest.NewRunner(t)
 	v, err := m.Exec(chunk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := m.DataOf(v)
+	data, err := natives.DataOf(v)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !json.Valid(data) || !strings.Contains(string(data), `"$bytes"`) {
 		t.Fatalf("written as %s", data)
 	}
-	back, err := m.ValueOfData(data)
+	back, err := natives.ValueOfData(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := m.DataOf(back)
+	again, err := natives.DataOf(back)
 	if err != nil || string(again) != string(data) {
 		t.Errorf("read back and written again: %s, not %s (%v)", again, data, err)
-	}
-}
-
-// TestThawStateOfOldTypeNames checks that a value frozen with its type
-// arguments is taken up with them, and that one frozen by a machine that
-// wrote none, its object known by the name of its struct alone ("Box"),
-// is still taken up and goes on: it is then known as the type for any,
-// Box<Any>, as a value made of data is.
-func TestThawStateOfOldTypeNames(t *testing.T) {
-	chunk := compiled(t, `
-import std.time;
-import std.reflect;
-
-struct Box<T> { v: T; }
-impl<T> Box<T> {
-    fn has(x: Any) -> Bool { return x is T; }
-    fn get() -> T { return self.v; }
-}
-
-fn main() -> Int {
-    let box = Box<Int> { v: 1 };
-    wait time.after(10.milliseconds());
-    println(box.get(), box.has("a"), box.has(2), reflect.typeOfValue(box));
-    return 0;
-}
-`)
-	want, _ := plainRun(t, chunk)
-	if want != "1 false true Box<Int>\n" {
-		t.Fatalf("unexpected output: %q", want)
-	}
-	_, state := frozenAt(t, chunk, 1)
-	if state == nil || !bytes.Contains(state, []byte(`"of":"Box\u003cInt\u003e"`)) {
-		t.Fatalf("expected the state to hold the type the box carries, got %s", state)
-	}
-	if got, _ := thawed(t, chunk, state, false); got != want {
-		t.Errorf("expected %q once taken up, got %q", want, got)
-	}
-
-	old := bytes.ReplaceAll(state, []byte(`,"of":"Box\u003cInt\u003e"`), nil)
-	if bytes.Equal(old, state) {
-		t.Fatal("expected to take the type away")
-	}
-	if got, _ := thawed(t, chunk, old, false); got != "1 true true Box<Any>\n" {
-		t.Errorf("expected an old state to go on, its box a Box<Any>, got %q", got)
 	}
 }

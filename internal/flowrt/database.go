@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/sqldb"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // A step that writes only to the database the flows are kept in asks
@@ -75,7 +75,7 @@ func (r *Runtime) keep(tx *sql.Tx, key string, kept Kept) (Kept, error) {
 // againAfter is, for a step whose transaction the database ended for
 // another that ran at the same time, the step run again a little later:
 // nothing of it was kept. nil for any other failure.
-func (r *Runtime) againAfter(err error) *vm.RetryError {
+func (r *Runtime) againAfter(err error) *core.RetryError {
 	if errors.Is(err, ErrCrash) {
 		return nil
 	}
@@ -83,13 +83,13 @@ func (r *Runtime) againAfter(err error) *vm.RetryError {
 	if !kind.Retry(err) {
 		return nil
 	}
-	return &vm.RetryError{Reason: fmt.Sprintf("its transaction was ended by the database: %v", err), After: 50}
+	return &core.RetryError{Reason: fmt.Sprintf("its transaction was ended by the database: %v", err), After: 50}
 }
 
 // endedByTheDatabase runs again a step whose statement the database
 // ended for another transaction.
-func endedByTheDatabase() *vm.RetryError {
-	return &vm.RetryError{Reason: "its transaction was ended by the database for another at the same time", After: 50}
+func endedByTheDatabase() *core.RetryError {
+	return &core.RetryError{Reason: "its transaction was ended by the database for another at the same time", After: 50}
 }
 
 // rollback rolls back what a step wrote, if it wrote anything.

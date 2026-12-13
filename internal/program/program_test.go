@@ -133,8 +133,8 @@ func TestEveryCaseReadsBack(t *testing.T) {
 			t.Errorf("%s is not the same read back", file)
 		}
 		// The same module is made of it
-		a, errA := wasmrt.Generate(res, nil)
-		b, errB := wasmrt.Generate(&compiler.Result{IR: back.IR}, nil)
+		a, errA := wasmrt.Generate(res.IR, nil)
+		b, errB := wasmrt.Generate(back.IR, nil)
 		if (errA == nil) != (errB == nil) || errA == nil && !bytes.Equal(a.Wasm, b.Wasm) {
 			t.Errorf("%s: another module is made of it read back", file)
 		}

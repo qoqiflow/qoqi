@@ -11,9 +11,10 @@ import (
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	lerrors "github.com/qoqiflow/qoqi/internal/errors"
+	"github.com/qoqiflow/qoqi/internal/natives"
 	qprogram "github.com/qoqiflow/qoqi/internal/program"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 	"github.com/qoqiflow/qoqi/internal/sandbox"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // allocated is how much Go allocated while f ran.
@@ -139,7 +140,7 @@ fn main() -> Int {
 }`)
 	defer debug.SetMaxStack(debug.SetMaxStack(16 << 20))
 	var out bytes.Buffer
-	m := vm.NewVMWithHeapSize(512 << 20)
+	m := runtest.NewRunnerWithHeap(t, 512<<20)
 	m.SetOutput(&out)
 	if _, err := m.Exec(chunk); err != nil {
 		t.Fatal(err)
@@ -161,12 +162,13 @@ fn main() -> N? {
     }
     return a;
 }`)
-	m := vm.NewVMWithHeapSize(256 << 20)
+	m := runtest.NewRunnerWithHeap(t, 256<<20)
+	// Refused as main gives it, or as it is written
 	v, err := m.Exec(chunk)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		_, err = natives.DataOf(v)
 	}
-	if _, err := m.DataOf(v); err == nil || !strings.Contains(err.Error(), "nested") {
+	if err == nil || !strings.Contains(err.Error(), "nested") {
 		t.Errorf("data 20000 deep: %v", err)
 	}
 }

@@ -55,9 +55,8 @@ tracking positions itself.
     fragment of the message.
 4.  Add the code to the table below.
 
-Stages that work on data without AST nodes (bytecode generation works on IR)
-build a token from the recorded position; see `Generator.report` in
-`internal/codegen/codegen.go`.
+Stages that work on data without AST nodes build a token from the recorded
+position.
 
 ## Error Categories & Codes
 
@@ -156,21 +155,13 @@ that detects the problem.
 | `E5003` | Assignment to something that is not a variable (e.g. a function) |
 | `E5005` | `break` or `continue` outside of a loop |
 
-### E6xxx — Bytecode generation (`internal/codegen`)
+### E6xxx — Entry point (`internal/compiler`)
 
 | Code | Meaning |
 |------|---------|
-| `E6001` | Function needs more than 65536 registers |
-| `E6002` | Program uses more than 65536 distinct constants |
-| `E6003` | Program has more than 65536 functions |
-| `E6004` | IR operation with no bytecode equivalent |
-| `E6005` | Reference to a function that does not exist |
 | `E6006` | No `main` function, or `main` takes parameters |
-| `E6007` | Call with more arguments than fit in the register window |
 
-`E6001`-`E6003` and `E6007` are limits of the bytecode format (16-bit
-operands), not mistakes in the program; their suggestions say how to stay
-within them.
+The other codes of the range belonged to the bytecode format, which is gone.
 
 ### E7xxx — Compiler driver (`internal/compiler`)
 
@@ -180,9 +171,9 @@ within them.
 
 | `E7002` | `extern fn` naming a function the runtime does not provide |
 
-### R0xxx — Runtime errors (`internal/vm`)
+### R0xxx — Runtime errors (`internal/wasmrt`)
 
-A failure of a running program is a `vm.RuntimeError`; its `Diagnostic()` is shown like the errors above, with the calls that led to it as notes. See [errors.md](../../reference/language/error-handling.md#what-a-runtime-error-looks-like).
+A failure of a running program is a `core.RuntimeError`; its `Diagnostic()` is shown like the errors above, with the calls that led to it as notes. See [errors.md](../../reference/language/error-handling.md#what-a-runtime-error-looks-like).
 
 | Code | Meaning |
 |------|---------|

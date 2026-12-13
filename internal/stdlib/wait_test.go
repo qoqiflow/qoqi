@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // A worker that waits on its jobs, on a signal to stop and on the clock,
@@ -280,8 +280,8 @@ func TestWaitMistakes(t *testing.T) {
 		wait match {
 			case never.receive(): {}
 		}`, "")
-	failure, ok := err.(*vm.RuntimeError)
-	if !ok || failure.Kind != vm.KindDeadlock {
+	failure, ok := err.(*core.RuntimeError)
+	if !ok || failure.Kind != core.KindDeadlock {
 		t.Fatalf("expected a deadlock, got %v", err)
 	}
 }

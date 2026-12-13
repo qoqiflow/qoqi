@@ -143,6 +143,12 @@ type gen struct {
 	selectors map[string]int // the names of methods asked for on values, numbered
 	stages    map[string]map[string]StageInfo
 	mod       module
+
+	// The functions of the host the program holds as values, each made a
+	// function of the module that calls it; numbered after the helpers.
+	hostValues   []*ir.Function
+	afterHelpers int
+	signatures   map[string]string // of the helpers and those, by name
 }
 
 // selector is the number of a method's name, for the tables of methods
@@ -189,9 +195,11 @@ func (g *gen) run() (*Result, error) {
 	for i, h := range helpers {
 		g.funcIndex[h.name] = len(g.prog.Functions) + i
 	}
+	g.afterHelpers = len(g.prog.Functions) + len(helpers)
 	// toString as a value is the helper it is made of
 	if i, ok := g.funcIndex[helperText]; ok {
 		g.funcIndex["toString"] = i
+		g.signatures = map[string]string{helperText: "fn(any)->string"}
 	}
 	for _, fn := range g.prog.Functions {
 		l, err := g.lower(fn)
@@ -202,6 +210,14 @@ func (g *gen) run() (*Result, error) {
 		g.fns = append(g.fns, l)
 	}
 	g.fns = append(g.fns, helpers...)
+	// Made while the program was lowered, and lowered themselves after it
+	for _, fn := range g.hostValues {
+		l, err := g.lower(fn)
+		if err != nil {
+			return nil, err
+		}
+		g.fns = append(g.fns, l)
+	}
 	for _, f := range g.fns {
 		if err := handlers(f); err != nil {
 			return nil, fmt.Errorf("%s: %w", f.name, err)
@@ -269,6 +285,8 @@ func (g *gen) run() (*Result, error) {
 		if !info.Helper {
 			fn := g.prog.Functions[i]
 			info.Step, info.Once, info.ByQueue, info.Signature = fn.Step, fn.Once, fn.ByQueue, fn.Signature
+		} else {
+			info.Signature = g.signatures[f.name]
 		}
 		res.Funcs = append(res.Funcs, info)
 	}

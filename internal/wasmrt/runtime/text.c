@@ -1,5 +1,4 @@
-// Writing values as text: what print, toString and "${v}" give, as
-// internal/vm/format.go writes them.
+// Writing values as text: what print, toString and "${v}" give.
 //
 // A value of a type that implements Show is written by its show, a
 // function of the program, which the runtime cannot call: only generated

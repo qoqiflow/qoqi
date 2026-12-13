@@ -8,8 +8,9 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 )
 
 // What the machine has to hold up under, seen from programs: calls that go
@@ -18,7 +19,7 @@ import (
 
 // runWith compiles a whole program and runs it on a machine with a heap
 // of the given size, set up by prepare before it starts.
-func runWith(t *testing.T, heapBytes uint64, src string, prepare func(*vm.VM)) (string, error) {
+func runWith(t *testing.T, heapBytes uint64, src string, prepare func(*runtest.Runner)) (string, error) {
 	t.Helper()
 	errs := errors.NewHandler()
 	result := compiler.Compile(src, "test.qi", errs)
@@ -30,12 +31,12 @@ func runWith(t *testing.T, heapBytes uint64, src string, prepare func(*vm.VM)) (
 	}
 
 	var out bytes.Buffer
-	machine := vm.NewVMWithHeapSize(heapBytes)
+	machine := runtest.NewRunnerWithHeap(t, heapBytes)
 	machine.SetOutput(&out)
 	if prepare != nil {
 		prepare(machine)
 	}
-	_, err := machine.Exec(result.Chunk)
+	_, err := machine.Exec(result.Program)
 	return out.String(), err
 }
 
@@ -413,10 +414,10 @@ func TestAProgramIsStoppedFromOutside(t *testing.T) {
 	for name, src := range programs {
 		t.Run(name, func(t *testing.T) {
 			started := time.Now()
-			out, err := runWith(t, 64<<20, src, func(machine *vm.VM) {
+			out, err := runWith(t, 64<<20, src, func(machine *runtest.Runner) {
 				time.AfterFunc(100*time.Millisecond, machine.Interrupt)
 			})
-			if !vm.IsInterrupted(err) {
+			if !core.IsInterrupted(err) {
 				t.Fatalf("expected the program to be interrupted, got %v (it wrote %q)", err, out)
 			}
 			if out != "" {
@@ -425,7 +426,7 @@ func TestAProgramIsStoppedFromOutside(t *testing.T) {
 			if took := time.Since(started); took > 10*time.Second {
 				t.Errorf("it took %v to stop", took)
 			}
-			failure := err.(*vm.RuntimeError)
+			failure := err.(*core.RuntimeError)
 			if len(failure.Stack) == 0 || failure.Stack[0].File == "" {
 				t.Errorf("an interruption says where the program was: %+v", failure.Stack)
 			}
@@ -466,9 +467,9 @@ func TestMachinesSideBySide(t *testing.T) {
 		go func() {
 			// The same compiled program, a machine each
 			var out bytes.Buffer
-			machine := vm.NewVMWithHeapSize(8 << 20)
+			machine := runtest.NewRunnerWithHeap(t, 8<<20)
 			machine.SetOutput(&out)
-			if _, err := machine.Exec(compiled.Chunk); err != nil {
+			if _, err := machine.Exec(compiled.Program); err != nil {
 				outputs <- "error: " + err.Error()
 				return
 			}

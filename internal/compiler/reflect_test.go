@@ -6,7 +6,8 @@ import (
 	"testing"
 
 	"github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/ir"
+	"github.com/qoqiflow/qoqi/internal/program"
 )
 
 // TestReflection checks types as values: what std.reflect says of a
@@ -192,14 +193,27 @@ func TestEncode(t *testing.T) {
 // of the types it looks at, and only those: one that reads JSON without
 // decode carries none.
 func TestTypesOnlyWhereAsked(t *testing.T) {
-	compile := func(src string) *vm.Chunk {
+	compile := func(src string) *ir.Program {
 		t.Helper()
 		errs := errors.NewHandler()
 		result := Compile(src, "test.qi", errs)
 		for _, d := range errs.Diagnostics {
 			t.Fatalf("unexpected diagnostic:\n%s", d.String())
 		}
-		return result.Chunk
+		return result.IR
+	}
+	// What a program is deployed as: written and read back
+	roundTrip := func(prog *ir.Program) *program.Program {
+		t.Helper()
+		data, err := (&program.Program{IR: prog}).Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := program.Decode(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return back
 	}
 
 	plain := compile(`struct P { x: Int = 1; } fn main() { println(json.parse("[1]"), P {}); }`)
@@ -229,16 +243,10 @@ func TestTypesOnlyWhereAsked(t *testing.T) {
 		t.Errorf("unexpected field of Inner: %+v", f)
 	}
 
-	// What the bytecode says of them is read back as it was written, and
+	// What the program says of them is read back as it was written, and
 	// the program runs from it
-	data, err := vm.SerializeChunk(chunk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	back, err := vm.DeserializeChunk(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	deployed := roundTrip(chunk)
+	back := deployed.IR
 	if len(back.Types) != len(chunk.Types) {
 		t.Fatalf("expected %d declarations read back, got %d", len(chunk.Types), len(back.Types))
 	}
@@ -249,9 +257,7 @@ func TestTypesOnlyWhereAsked(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	machine := vm.NewVM()
-	machine.SetOutput(&out)
-	if _, err := machine.Exec(back); err != nil {
+	if _, err := execute(t, &Result{Program: deployed}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if want := "Err(inner: missing)\n"; out.String() != want {
@@ -276,14 +282,7 @@ func TestTypesOnlyWhereAsked(t *testing.T) {
 	if len(methods.Types) != 1 {
 		t.Errorf("expected only Point declared, got %d types", len(methods.Types))
 	}
-	data, err = vm.SerializeChunk(methods)
-	if err != nil {
-		t.Fatal(err)
-	}
-	back, err = vm.DeserializeChunk(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	back = roundTrip(methods).IR
 	if got := back.Types["Point"]; got == nil || len(got.Methods) != 1 || got.Methods[0].Name != "moved" || got.Methods[0].Call != point.Methods[0].Call || got.Methods[0].Returns != "Point" {
 		t.Errorf("the methods of Point read back as %+v", got)
 	}
@@ -309,17 +308,17 @@ func TestTypesOnlyWhereAsked(t *testing.T) {
 	if tool := named.Types["Tool"]; tool == nil || len(tool.Methods) != 0 {
 		t.Errorf("a program that writes .method carries the methods of Tool: %+v", tool)
 	}
-	for _, proto := range named.Prototypes {
-		if strings.HasPrefix(proto.Name, "std.reflect.Method") {
-			t.Errorf("a program that lists no method carries %s", proto.Name)
+	for _, fn := range named.Functions {
+		if strings.HasPrefix(fn.Name, "std.reflect.Method") {
+			t.Errorf("a program that lists no method carries %s", fn.Name)
 		}
 	}
 
 	// A variable of the library is carried by the programs that use it
 	parsing := compile(`fn main() { println(json.parse("[1]")); }`)
-	for _, proto := range parsing.Prototypes {
-		if strings.Contains(proto.Name, "Slot") || strings.Contains(proto.Name, "std.reflect") {
-			t.Errorf("a program that only parses carries %s", proto.Name)
+	for _, fn := range parsing.Functions {
+		if strings.Contains(fn.Name, "Slot") || strings.Contains(fn.Name, "std.reflect") {
+			t.Errorf("a program that only parses carries %s", fn.Name)
 		}
 	}
 }

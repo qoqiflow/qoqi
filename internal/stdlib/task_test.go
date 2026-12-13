@@ -11,14 +11,15 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 )
 
 // program compiles and runs a whole program, on a heap of the given size
 // (0 for the usual one). It gives what the program printed, how it ended
 // and the machine it ran on.
-func program(t *testing.T, src string, heap uint64) (string, error, *vm.VM) {
+func program(t *testing.T, src string, heap uint64) (string, error, *runtest.Runner) {
 	t.Helper()
 	errs := errors.NewHandler()
 	result := compiler.Compile(src, "tasks.qi", errs)
@@ -30,12 +31,12 @@ func program(t *testing.T, src string, heap uint64) (string, error, *vm.VM) {
 	}
 
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	if heap > 0 {
-		machine = vm.NewVMWithHeapSize(heap)
+		machine = runtest.NewRunnerWithHeap(t, heap)
 	}
 	machine.SetOutput(&out)
-	_, err := machine.Exec(result.Chunk)
+	_, err := machine.Exec(result.Program)
 	return out.String(), err, machine
 }
 
@@ -357,7 +358,7 @@ func TestProgramEndsWithItsTasks(t *testing.T) {
 	if out != "main done\nworking\nthe others finish\n" {
 		t.Errorf("unexpected output: %q", out)
 	}
-	if failure, ok := err.(*vm.RuntimeError); !ok || failure.Kind != vm.KindBounds || !strings.Contains(failure.Message, "index out of bounds: 9") {
+	if failure, ok := err.(*core.RuntimeError); !ok || failure.Kind != core.KindBounds || !strings.Contains(failure.Message, "index out of bounds: 9") {
 		t.Errorf("expected the task's failure to end the program, got %v", err)
 	}
 
@@ -387,7 +388,7 @@ func TestProgramEndsWithItsTasks(t *testing.T) {
 		result.attempt(fn() -> Int? { return wait never.receive(); });
 		println("never");
 	`, "")
-	if code, leaving := vm.ExitCode(err); out != "leaving\n" || !leaving || code != 7 {
+	if code, leaving := core.ExitCode(err); out != "leaving\n" || !leaving || code != 7 {
 		t.Errorf("expected the program to exit with 7, got %q and %v", out, err)
 	}
 	if took := time.Since(started); took > 2*time.Second {
@@ -399,8 +400,8 @@ func TestDeadlocks(t *testing.T) {
 	deadlock := func(body string, message string, line int) {
 		t.Helper()
 		out, err := run(t, taskImports, body, "")
-		failure, ok := err.(*vm.RuntimeError)
-		if !ok || failure.Kind != vm.KindDeadlock || failure.Code() != "R0009" {
+		failure, ok := err.(*core.RuntimeError)
+		if !ok || failure.Kind != core.KindDeadlock || failure.Code() != "R0009" {
 			t.Fatalf("expected a deadlock, got %v after printing %q", err, out)
 		}
 		if failure.Message != message {

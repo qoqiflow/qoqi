@@ -21,9 +21,10 @@ import (
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
 
+	"github.com/qoqiflow/qoqi/internal/core"
+	"github.com/qoqiflow/qoqi/internal/ir"
 	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/program"
-	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
 )
 
@@ -191,13 +192,14 @@ type Machine struct {
 	natives *natives.Context
 	exports map[string]api.Function
 
-	hostFns []func(args []uint64) uint64 // what each host import does, for this machine
-	inst    *instance
-	broken  bool  // it trapped: its instance is not taken again
-	exit    error // the program asked to end
-	failed  error // a host function failed for a reason of its own
-	callers []int // the places of the calls in progress, once unwound to see them
-	sched   *scheduler
+	hostFns   []func(args []uint64) uint64 // what each host import does, for this machine
+	inst      *instance
+	broken    bool  // it trapped: its instance is not taken again
+	exit      error // the program asked to end
+	failed    error // a host function failed for a reason of its own
+	callers   []int // the places of the calls in progress, once unwound to see them
+	protected []int // those where attempt took the failure it keeps
+	sched     *scheduler
 
 	stop     chan struct{} // closed once interrupted
 	stopped  atomic.Bool
@@ -483,10 +485,10 @@ func (m *Machine) setU32(at, v uint32) { m.mem.WriteUint32Le(at, v) }
 
 // Run calls a function of the program, and runs the tasks it starts, to
 // the end; it gives what the function returned. A failure of the program
-// is a *vm.RuntimeError, as the VM's.
-func (m *Machine) Run(entry string, args ...uint64) (vm.Value, error) {
+// is a *core.RuntimeError, as the VM's.
+func (m *Machine) Run(entry string, args ...uint64) (core.Value, error) {
 	if m.entry(entry) == nil {
-		return vm.NewNull(), fmt.Errorf("the program has no function %s", entry)
+		return core.NewNull(), fmt.Errorf("the program has no function %s", entry)
 	}
 	return m.schedule(entry, args)
 }
@@ -497,12 +499,12 @@ func (m *Machine) trap(err error) error {
 	m.broken = true
 	msg := err.Error()
 	if strings.Contains(msg, "stack overflow") || strings.Contains(msg, "call stack exhausted") {
-		return &vm.RuntimeError{Kind: vm.KindDepth, Message: "stack overflow: calls nested too deep"}
+		return &core.RuntimeError{Kind: core.KindDepth, Message: "stack overflow: calls nested too deep"}
 	}
 	if m.failed != nil {
 		return m.failed
 	}
-	return &vm.RuntimeError{Kind: vm.KindInternal, Message: "the program trapped: " + msg}
+	return &core.RuntimeError{Kind: core.KindInternal, Message: "the program trapped: " + msg}
 }
 
 // failure makes the runtime's failure into the VM's.
@@ -523,19 +525,19 @@ func (m *Machine) text(at, n uint32) string {
 
 // makeError is a failure as the VM says it: its kind, its message, and
 // the calls it went through, innermost first.
-func (m *Machine) makeError(kind uint64, msg string, trace []int) *vm.RuntimeError {
-	e := &vm.RuntimeError{Message: msg}
+func (m *Machine) makeError(kind uint64, msg string, trace []int) *core.RuntimeError {
+	e := &core.RuntimeError{Message: msg}
 	switch kind {
 	case kindInterrupted, kindBudget:
 		e.Kind, e.Message = m.stopMessage(kind, msg)
 		e.Stack = m.frames(trace, true)
 		return e
 	case kindPanic:
-		e.Kind = vm.KindPanic
+		e.Kind = core.KindPanic
 	case kindMemory:
-		e.Kind = vm.KindMemory
+		e.Kind = core.KindMemory
 	default:
-		e.Kind = vm.KindOf(msg)
+		e.Kind = core.KindOf(msg)
 	}
 	e.Stack = m.frames(trace, true)
 	e.AtTheCall()
@@ -543,8 +545,8 @@ func (m *Machine) makeError(kind uint64, msg string, trace []int) *vm.RuntimeErr
 }
 
 // frames are the places of a trace, as the VM lists its calls.
-func (m *Machine) frames(trace []int, failing bool) []vm.StackFrame {
-	var stack []vm.StackFrame
+func (m *Machine) frames(trace []int, failing bool) []core.StackFrame {
+	var stack []core.StackFrame
 	for i, at := range trace {
 		if at >= len(m.res.Places) {
 			continue
@@ -553,10 +555,10 @@ func (m *Machine) frames(trace []int, failing bool) []vm.StackFrame {
 		if strings.HasPrefix(place.Func, "$") {
 			continue // the machinery
 		}
-		if i > 0 && strings.HasSuffix(place.Func, "."+vm.ShowMethod) {
+		if i > 0 && strings.HasSuffix(place.Func, "."+ir.ShowMethod) {
 			continue
 		}
-		frame := vm.StackFrame{Function: place.Written, File: place.Pos.File, Line: place.Pos.Line, Column: place.Pos.Col}
+		frame := core.StackFrame{Function: place.Written, File: place.Pos.File, Line: place.Pos.Line, Column: place.Pos.Col}
 		if m.cfg.SourceLine != nil {
 			frame.SourceLine, _ = m.cfg.SourceLine(place.Pos.File, place.Pos.Line)
 		}
@@ -576,7 +578,7 @@ func (m *Machine) stringArray(items []string) uint64 {
 	return arr
 }
 
-func frameParts(stack []vm.StackFrame) []string {
+func frameParts(stack []core.StackFrame) []string {
 	var parts []string
 	for _, f := range stack {
 		parts = append(parts, f.Function, f.File, strconv.Itoa(f.Line), strconv.Itoa(f.Column))
@@ -683,6 +685,19 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 			m.fail(kindPanic, strings.Join(parts, " "))
 			return 0
 		}
+	case "$protect_failed":
+		// attempt took a failure: what it went through ends there, the
+		// calls in progress are the rest of it
+		return func(args []uint64) uint64 {
+			if m.callers == nil {
+				m.rtCall("rt_start_trace")
+				return 0
+			}
+			m.protected = m.callers
+			m.callers = nil
+			m.rtCall("rt_protect_failed")
+			return nullBits
+		}
 	case "std.result.callers":
 		return func(args []uint64) uint64 {
 			if m.callers == nil {
@@ -699,7 +714,8 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 			if kind == 0 {
 				return m.stringArray(nil)
 			}
-			trace := m.traceOf("rt_prot")
+			trace := append(m.traceOf("rt_prot"), m.protected...)
+			m.protected = nil
 			e := m.makeError(kind, m.text(uint32(m.rtCall("rt_prot_msg")), uint32(m.rtCall("rt_prot_msg_len"))), trace)
 			m.rtCall("rt_prot_clear")
 			return m.stringArray(append([]string{string(e.Kind), e.Message}, frameParts(e.Stack)...))
@@ -729,7 +745,7 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 				return falseBits
 			}
 			if err := c.castTo(args[0], typ); err != nil {
-				m.fail(kindCode(vm.KindCast), err.Error())
+				m.fail(kindCode(core.KindCast), err.Error())
 				return 0
 			}
 			return args[0] // the value itself
@@ -806,7 +822,7 @@ func (m *Machine) nativeResult(name string, result natives.Value, err error) uin
 // running out of memory, and for what the compiler calls (__cast), which
 // the program wrote as an operator.
 func (m *Machine) raiseNative(name string, err error) {
-	if natives.Leaving(err) || vm.Leaving(err) {
+	if natives.Leaving(err) || core.Leaving(err) {
 		m.raise(err)
 		return
 	}
@@ -818,24 +834,24 @@ func (m *Machine) raiseNative(name string, err error) {
 	if !strings.HasPrefix(msg, "out of memory") && !strings.HasPrefix(name, "__") {
 		msg = name + ": " + msg
 	}
-	m.fail(kindCode(vm.KindOf(msg)), msg)
+	m.fail(kindCode(core.KindOf(msg)), msg)
 }
 
-func kindCode(kind vm.ErrorKind) uint32 {
+func kindCode(kind core.ErrorKind) uint32 {
 	switch kind {
-	case vm.KindPanic:
+	case core.KindPanic:
 		return kindPanic
-	case vm.KindBounds:
+	case core.KindBounds:
 		return 2
-	case vm.KindCast:
+	case core.KindCast:
 		return 3
-	case vm.KindArithmetic:
+	case core.KindArithmetic:
 		return 4
-	case vm.KindDepth:
+	case core.KindDepth:
 		return 5
-	case vm.KindMemory:
+	case core.KindMemory:
 		return kindMemory
-	case vm.KindLibrary:
+	case core.KindLibrary:
 		return kindLibrary
 	}
 	return kindOther
@@ -844,12 +860,12 @@ func kindCode(kind vm.ErrorKind) uint32 {
 // raise makes an error of Go the program's: a failure, or the program
 // ending (std.os.exit, a step that asks to be run again).
 func (m *Machine) raise(err error) {
-	if vm.Leaving(err) || natives.Leaving(err) {
+	if core.Leaving(err) || natives.Leaving(err) {
 		m.exit = err
 		m.rtCall("rt_exit")
 		return
 	}
-	kind, msg := vm.FailureKind(err)
+	kind, msg := core.FailureKind(err)
 	m.fail(kindCode(kind), msg)
 }
 
@@ -896,3 +912,7 @@ func diskCache() wazero.CompilationCache {
 	}
 	return wazero.NewCompilationCache()
 }
+
+// Collections is how many times the collector ran in the program's
+// memory.
+func (m *Machine) Collections() uint64 { return m.rtCall("rt_collections") }

@@ -22,11 +22,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/flowd"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
 	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/sqldb"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // flowCommands are the commands of flows: the daemon, and those that talk
@@ -100,7 +100,6 @@ func cmdFlow(args []string) {
 		if len(rest) > 0 {
 			fatal(fmt.Errorf("qoqi serve runs no program of its own: start it, then qoqi deploy %s", rest[0]))
 		}
-		onWasm() // the instances of flows on wasm, with --wasm
 		flowServe(options)
 	case "undeploy":
 		if len(rest) != 1 {
@@ -424,7 +423,7 @@ func flowServe(options map[string]string) {
 		// Each worker runs a program whose heap is refused beyond its
 		// limit; Go collects sooner as the process nears what they may
 		// hold together, rather than let it grow until the machine says no
-		debug.SetMemoryLimit(int64(max(workers, 1))*2*int64(vm.DefaultHeapSize) + 512<<20)
+		debug.SetMemoryLimit(int64(max(workers, 1))*2*int64(core.DefaultHeapSize) + 512<<20)
 	}
 	listener, err := net.Listen("tcp", options["listen"])
 	if err != nil {

@@ -209,7 +209,7 @@ func TestShortFunctionErrors(t *testing.T) {
 			if !errs.HasErrors() {
 				t.Fatal("expected a diagnostic, got none")
 			}
-			if result.Chunk != nil {
+			if result.Program != nil {
 				t.Error("expected no bytecode for a rejected program")
 			}
 			d := errs.Diagnostics[0]

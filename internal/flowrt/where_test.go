@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // Where the tasks of an instance asleep are, read from what the store
@@ -76,8 +76,8 @@ func TestWhereTheTasksOfAnInstanceAre(t *testing.T) {
 		t.Fatalf("expected run and the loader, got %+v", places)
 	}
 
-	own := func(p vm.Place) []vm.PlaceFrame {
-		var frames []vm.PlaceFrame
+	own := func(p core.Place) []core.PlaceFrame {
+		var frames []core.PlaceFrame
 		for _, f := range p.Frames {
 			if f.File == "flows.qi" {
 				frames = append(frames, f)

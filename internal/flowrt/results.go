@@ -5,14 +5,14 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/core"
 )
 
 // Listed is what a step returned, as the store keeps it under its key.
 type Listed struct {
 	Key    string          `json:"key"`
 	Result json.RawMessage `json:"result"`
-	Undos  []vm.Undo       `json:"undos,omitempty"`
+	Undos  []core.Undo     `json:"undos,omitempty"`
 }
 
 // Lister is a store that can list what it kept under the keys that start
@@ -33,7 +33,7 @@ func (m *Memory) Results(prefix string) []Listed {
 	var out []Listed
 	for key, k := range m.results {
 		if strings.HasPrefix(key, prefix) {
-			out = append(out, Listed{Key: key, Result: append(json.RawMessage(nil), k.Data...), Undos: append([]vm.Undo(nil), k.Undos...)})
+			out = append(out, Listed{Key: key, Result: append(json.RawMessage(nil), k.Data...), Undos: append([]core.Undo(nil), k.Undos...)})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })

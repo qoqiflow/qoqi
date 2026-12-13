@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/ast"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
 	"github.com/qoqiflow/qoqi/internal/flows"
 	"github.com/qoqiflow/qoqi/internal/ir"
 	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/project"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // Deploying: a daemon runs without stopping, and a program comes to it,
@@ -92,10 +92,8 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	}
 	// Compiled here, for the machine this daemon runs: a program it cannot
 	// run is refused now, rather than at its first instance
-	if flowrt.Prepare != nil {
-		if err := flowrt.Prepare(chunk); err != nil {
-			return nil, &Refused{Program: pkg.Name, Why: []string{"the program cannot be compiled here: " + err.Error()}}
-		}
+	if err := flowrt.Prepare(chunk); err != nil {
+		return nil, &Refused{Program: pkg.Name, Why: []string{"the program cannot be compiled here: " + err.Error()}}
 	}
 	if pkg.Name == "" || len(pkg.Flows) == 0 {
 		return nil, &Refused{Program: pkg.Name, Why: []string{"a program deployed has a name and a flow"}}
@@ -201,7 +199,7 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	}
 
 	var boundary flowrt.Boundary
-	var sends vm.Queues
+	var sends core.Queues
 	if queues != nil {
 		sends = queues
 		// What crosses to the application is in the form of the boundary

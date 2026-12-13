@@ -24,9 +24,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
 	"github.com/qoqiflow/qoqi/internal/flows"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // Daemon runs flows and answers for them: those of one program, or of
@@ -222,7 +222,7 @@ func heldView(held *Held, inst *flowrt.Instance) View {
 // heldDetail is an instance of a program held, as its page shows it:
 // what its steps returned, and why it waits.
 func heldDetail(held *Held, inst *flowrt.Instance) Detail {
-	detail := Detail{View: heldView(held, inst), Tasks: []vm.Place{}, Kept: []flowrt.Listed{}, Tries: inst.Tries, Output: []Line{}}
+	detail := Detail{View: heldView(held, inst), Tasks: []core.Place{}, Kept: []flowrt.Listed{}, Tries: inst.Tries, Output: []Line{}}
 	if lister, ok := held.Store.(flowrt.Lister); ok {
 		if kept := lister.Results(flowrt.Prefix(inst)); kept != nil {
 			detail.Kept = kept
@@ -518,7 +518,7 @@ type View struct {
 	Stopped string          `json:"stopped,omitempty"`
 	Steps   map[string]int  `json:"steps,omitempty"`
 	Phase   string          `json:"phase,omitempty"`
-	Undos   []vm.Undo       `json:"undos,omitempty"`
+	Undos   []core.Undo     `json:"undos,omitempty"`
 	Cancel  string          `json:"cancel,omitempty"` // why it was cancelled
 
 	Parent   string   `json:"parent,omitempty"`
@@ -713,7 +713,7 @@ func (d *Daemon) show(w http.ResponseWriter, r *http.Request) {
 // tasks is, and what its steps returned.
 type Detail struct {
 	View
-	Tasks   []vm.Place        `json:"tasks"`
+	Tasks   []core.Place      `json:"tasks"`
 	Kept    []flowrt.Listed   `json:"kept"`
 	Tries   map[string]int    `json:"tries,omitempty"`   // by key: how many times it left
 	Retries map[string]string `json:"retries,omitempty"` // by key: when it is tried again
@@ -749,7 +749,7 @@ type Sending struct {
 }
 
 func (d *Daemon) detailOf(rt *flowrt.Runtime, inst *flowrt.Instance) Detail {
-	detail := Detail{View: viewOf(inst), Tasks: []vm.Place{}, Kept: []flowrt.Listed{}, Tries: inst.Tries, Output: d.hub.output(inst.ID, 200), Hooks: rt.Hooks(inst.ID)}
+	detail := Detail{View: viewOf(inst), Tasks: []core.Place{}, Kept: []flowrt.Listed{}, Tries: inst.Tries, Output: d.hub.output(inst.ID, 200), Hooks: rt.Hooks(inst.ID)}
 	detail.Aside = rt.Aside(inst.ID)
 	if newest, _ := rt.Version(); behind(inst, newest) {
 		detail.Behind = true

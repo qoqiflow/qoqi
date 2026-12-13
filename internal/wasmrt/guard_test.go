@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/core"
 )
 
 const spin = `fn spin() -> Int {
@@ -19,9 +19,9 @@ const spin = `fn spin() -> Int {
 }
 fn main() -> Int { return spin(); }`
 
-func kindOf(t *testing.T, err error) vm.ErrorKind {
+func kindOf(t *testing.T, err error) core.ErrorKind {
 	t.Helper()
-	var re *vm.RuntimeError
+	var re *core.RuntimeError
 	if !errors.As(err, &re) {
 		t.Fatalf("expected a runtime error, got %v", err)
 	}
@@ -38,7 +38,7 @@ func TestStepBudget(t *testing.T) {
 	}
 	defer m.Close()
 	_, err = m.Run("main")
-	if k := kindOf(t, err); k != vm.KindBudget {
+	if k := kindOf(t, err); k != core.KindBudget {
 		t.Fatalf("expected the budget to stop it, got %s: %v", k, err)
 	}
 	if !strings.Contains(err.Error(), "1000000 steps") {
@@ -66,7 +66,7 @@ func TestInterruptWhileTheGCWaits(t *testing.T) {
 	m.Interrupt()
 	select {
 	case err := <-done:
-		if k := kindOf(t, err); k != vm.KindInterrupted {
+		if k := kindOf(t, err); k != core.KindInterrupted {
 			t.Fatalf("expected an interruption, got %s: %v", k, err)
 		}
 	case <-time.After(10 * time.Second):

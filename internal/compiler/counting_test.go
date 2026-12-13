@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // A loop over numbers counts with its own variable where nothing can tell
@@ -42,33 +41,13 @@ fn main() -> Int {
 `
 	errs := errors.NewHandler()
 	result := Compile(src, "test.qi", errs)
-	if errs.HasErrors() || result.Chunk == nil {
+	if errs.HasErrors() || result.Program == nil {
 		t.Fatalf("does not compile: %v", errs.Diagnostics)
 	}
-	value, err := vm.NewVM().Exec(result.Chunk)
-	if err != nil || !value.IsInt() || value.AsInt() != 45 {
+	value, err := execute(t, result, nil)
+	if err != nil || !isInt(value, 45) {
 		t.Fatalf("expected 45, got %v, %v", value, err)
 	}
-
-	p := result.Chunk.Prototypes[result.Chunk.FindPrototype("sum")]
-	code := result.Chunk.Code[p.CodeStart : p.CodeStart+p.CodeSize]
-	for at, instr := range code {
-		if instr.Op != vm.OpJMP || int(instr.A) > p.CodeStart+at {
-			continue
-		}
-		// The jump back: the turn is from where it goes to here
-		turn := code[int(instr.A)-p.CodeStart : at+1]
-		if len(turn) != 4 {
-			t.Errorf("expected four instructions a turn, got %d: %v", len(turn), turn)
-		}
-		for _, step := range turn {
-			if step.Op == vm.OpMOV {
-				t.Errorf("expected no copy in the loop, got %v", turn)
-			}
-		}
-		return
-	}
-	t.Fatalf("no jump back in %v", code)
 }
 
 const loopsProgram = `import std.arrays;

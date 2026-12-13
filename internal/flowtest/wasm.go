@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/program"
-	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmrt"
 )
 
@@ -52,7 +52,7 @@ func (c wasmCaller) standIn(i int) (stepFn, bool) {
 		return nil, false
 	}
 	h := c.h
-	return func(given [][]byte) ([]byte, []vm.Undo, error) {
+	return func(given [][]byte) ([]byte, []core.Undo, error) {
 		return h.Call(fn, given)
 	}, true
 }
