@@ -764,6 +764,11 @@ struct Parser {
     // In the header of an if, a while, a for or a match, `name {` opens
     // the body and is not a struct literal
     plain: Bool = false;
+    // Reading what carries out a call, after `by`: a ? or a ! that
+    // follows is the call's
+    carrier: Bool = false;
+    // Reading how long a step may take: a `by` after it is its queue
+    noBy: Bool = false;
 
     // In the pattern of a case, | separates patterns
     patterns: Bool = false;
@@ -989,7 +994,7 @@ impl Parser {
         let word = self.textAt(at);
 
         if word == "import"
-            || word == "const"
+            || (word == "const" && self.textAt(at + 1) != "fn")
             || (word == "extern" && self.textAt(at + 1) != "struct")
         {
             return word;
@@ -1012,7 +1017,14 @@ impl Parser {
             }
 
             case "const": {
-                parts.push(self.variable());
+                if self.ahead(1).text == "fn" {
+                    // const fn short(...): a function a constant may call
+                    parts.push(self.take());
+                    parts.push(space());
+                    parts.push(self.function());
+                } else {
+                    parts.push(self.variable());
+                }
             }
 
             case "extern": {
@@ -1119,9 +1131,12 @@ impl Parser {
             parts.push(space());
             // As a condition is: what follows may be a body
             let plain = self.plain;
+            let noBy = self.noBy;
             self.plain = true;
+            self.noBy = true;
             parts.push(self.expression());
             self.plain = plain;
+            self.noBy = noBy;
         }
 
         if self.is("by") {
@@ -1368,9 +1383,12 @@ impl Parser {
                 method.push(space());
             }
 
-            if (self.is("static") || self.is("migrate")) && self.ahead(1).text == "fn" {
+            if (self.is("static") || self.is("migrate") || self.is("const"))
+                && self.ahead(1).text == "fn"
+            {
                 // static fn origin(): a function of the type; migrate fn
-                // polling(): a migration of a flow
+                // polling(): a migration of a flow; const fn short(): a
+                // method a constant may call
                 method.push(self.take());
                 method.push(space());
             }
@@ -2266,8 +2284,26 @@ impl Parser {
 
             if token.text == "(" {
                 piece = self.arguments();
+
+                if self.is("by") && !self.noBy {
+                    // reserve(order) by warehouse: what carries out the call
+                    let by = self.take();
+                    let carrier = self.carrier;
+                    self.carrier = true;
+                    let what = self.postfix();
+                    self.carrier = carrier;
+                    piece = layout.concat([piece, space(), by, space(), what]);
+
+                    if self.is("undo") {
+                        // by warehouse undo release: the step that undoes it
+                        let undo = self.take();
+                        piece = layout.concat([piece, space(), undo, space(), self.take()]);
+                    }
+                }
             } else if token.text == "[" {
                 piece = layout.concat([self.take(), self.index(), self.expect("]")]);
+            } else if self.carrier && (token.text == "!" || token.text == "?") {
+                break;
             } else if token.text == "!" {
                 // value!: nothing else has a ! after a value
                 piece = self.take();

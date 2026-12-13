@@ -141,3 +141,39 @@ fn main() {}
 		t.Errorf("a time that is not a Duration: got\n  %s", strings.Join(got, "\n  "))
 	}
 }
+
+// An open step carried by a queue the project does not declare is an
+// error at the call, as a step by a queue is at its declaration.
+func TestAnOpenStepByAQueueTheProjectDoesNotDeclare(t *testing.T) {
+	src := `import std.flow;
+import std.flow.{Flow};
+import std.time;
+
+struct Cart { id: String; }
+struct Hold { id: String; }
+
+const warehouse = flow.queue("warehouse").within(5.seconds());
+
+step fn reserve(cart: Cart) -> Result<Hold, String>;
+
+struct Order { cart: Cart; }
+
+impl Flow<Result<String, String>> for Order {
+    fn run() -> Result<String, String> {
+        let hold = reserve(self.cart) by warehouse?;
+        let again = reserve(self.cart) by flow.queue("depot")?;
+        return Ok(hold.id + again.id);
+    }
+}
+
+fn main() {}
+`
+	if got := queued(t, src, "warehouse", "depot"); len(got) > 0 {
+		t.Errorf("expected none, got:\n  %s", strings.Join(got, "\n  "))
+	}
+	got := queued(t, src, "warehouse")
+	want := []string{"F0012 17: reserve is carried out by the queue depot, which the project does not declare"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("expected:\n  %s\ngot:\n  %s", strings.Join(want, "\n  "), strings.Join(got, "\n  "))
+	}
+}

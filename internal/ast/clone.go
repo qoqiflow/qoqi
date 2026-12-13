@@ -253,6 +253,9 @@ func (c *Cloner) Expr(expr Expr) Expr {
 		copy := *e
 		copy.Func = c.Expr(e.Func)
 		copy.Args = c.exprs(e.Args)
+		if e.By != nil && len(copy.Args) > 0 {
+			copy.By = copy.Args[len(copy.Args)-1]
+		}
 		return &copy
 	case *MemberExpr:
 		copy := *e

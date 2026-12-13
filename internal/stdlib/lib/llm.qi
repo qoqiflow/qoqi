@@ -52,6 +52,8 @@
 // (llm.openai, with the address of the service for the others) are
 // providers; llm.fake answers without the network, for tests.
 
+import std.flow;
+import std.flow.{Call, Carrier, Per};
 import std.http;
 import std.http.{Method, Response};
 import std.json;
@@ -63,18 +65,20 @@ import std.dict.{Dict};
 import std.result;
 import std.result.{Result};
 import std.time;
+import std.time.{Duration};
 import std.io;
 import std.path;
 import std.ops.{Show};
 
 // What a field or a struct is for, said to the model in the shape it is
-// asked for, and for a tool, in what it is given:
+// asked for, and for a tool, in what it is given; before an open step, what
+// the step is for, said to the model that carries it out:
 //
 //     struct Notice {
 //         @llm.Describe { text: "At most 40 characters" }
 //         title: String;
 //     }
-@Annotation { on: [Target.Struct, Target.Field] }
+@Annotation { on: [Target.Struct, Target.Field, Target.Function] }
 pub struct Describe {
     text: String;
 }
@@ -366,8 +370,9 @@ pub trait Provider {
     }
 }
 
-// A model of a provider, and how it is asked.
-pub struct Model {
+// A model of a provider, and how it is asked: what llm.anthropic,
+// llm.openai and llm.fake give.
+pub struct Client {
     priv provider: Provider;
     name: String;
     system: String = "";
@@ -384,14 +389,14 @@ pub fn anthropic(
     model: String = "claude-opus-5-5",
     key: String = "",
     address: String = "",
-) -> Model {
+) -> Client {
     let at = address;
 
     if at == "" {
         at = io.env("ANTHROPIC_BASE_URL") ?? "https://api.anthropic.com";
     }
 
-    return Model { provider: Anthropic { key: key, address: at }, name: model };
+    return Client { provider: AnthropicApi { key: key, address: at }, name: model };
 }
 
 // A model of a service that answers as OpenAI's chat completions do:
@@ -401,39 +406,39 @@ pub fn openai(
     model: String,
     key: String = "",
     address: String = "https://api.openai.com/v1",
-) -> Model {
-    return Model { provider: OpenAI { key: key, address: address }, name: model };
+) -> Client {
+    return Client { provider: OpenAIApi { key: key, address: address }, name: model };
 }
 
 // A model that answers what a function says, without the network: for
 // the tests of what a program does with the answers.
 //
 //     let model = llm.fake(fn(request: llm.Request) -> llm.Reply { return llm.answer("Hello"); });
-pub fn fake(respond: fn(Request) -> Reply) -> Model {
-    return Model { provider: Fake { respond: respond }, name: "fake" };
+pub fn fake(respond: fn(Request) -> Reply) -> Client {
+    return Client { provider: Fake { respond: respond }, name: "fake" };
 }
 
-impl Model {
+impl Client {
     // The same model with a system text: what it is and how it answers.
-    pub fn withSystem(text: String) -> Model {
+    pub fn withSystem(text: String) -> Client {
         self.system = text;
         return self;
     }
 
     // The same model, thinking as much as that: "low" to "max".
-    pub fn withEffort(effort: String) -> Model {
+    pub fn withEffort(effort: String) -> Client {
         self.effort = effort;
         return self;
     }
 
-    pub fn withMaxTokens(count: Int) -> Model {
+    pub fn withMaxTokens(count: Int) -> Client {
         self.maxTokens = count;
         return self;
     }
 
     // The same model keeping its system text and tools in the provider's
     // cache, for a long text sent again and again.
-    pub fn cached() -> Model {
+    pub fn cached() -> Client {
         self.cache = true;
         return self;
     }
@@ -525,12 +530,307 @@ impl Model {
     }
 }
 
+// --- Models as data ---
+
+// Which model carries out an open step, and how: data, so a constant or a
+// field of a flow, written once and named after `by`.
+//
+//     const opus = Model.Anthropic("claude-opus-5-5");
+//     const haiku = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(20.0, Per.Day));
+//     const nightly = haiku.batched(6.hours());
+//
+//     @llm.Describe { text: "A push notification that brings this person back to the app" }
+//     step fn personalize(person: Person, moment: Moment) -> Push;
+//
+//     let push = personalize(person, moment) by haiku;
+//
+// The model is told what the step is for (its @llm.Describe), what it was
+// given, as JSON, and answers in the shape of what the step returns. Each
+// call notes its tokens and an estimate of its price with flow.measure,
+// as "llm.tokens" and "llm.dollars".
+pub enum Model {
+    Anthropic(String),
+    OpenAI(String),
+    Short(Model, Int),            // at most that many tokens in the answer
+    OrElse(Model, Model),         // the second when the first fails
+    Budgeted(Model, Float, Per),  // nothing past that many dollars over the period
+    Batched(Model, Int),          // through the Message Batches API, at half the price
+}
+
+impl Model {
+    // The same model, answering in at most that many tokens.
+    pub const fn short(tokens: Int) -> Model {
+        return Model.Short(self, tokens);
+    }
+
+    // The same model, and another when it fails: down, overloaded, over
+    // its budget.
+    pub const fn orElse(other: Model) -> Model {
+        return Model.OrElse(self, other);
+    }
+
+    // The same model, as long as every step it carried out over the
+    // period cost less than that many dollars in all, by flow.total.
+    pub const fn budget(dollars: Float, per: Per) -> Model {
+        return Model.Budgeted(self, dollars, per);
+    }
+
+    // The same model, asked through the Message Batches API: half the
+    // price, the answer within the time given. For the steps that can
+    // wait: a model of Anthropic only, another is asked at once.
+    pub const fn batched(within: Duration) -> Model {
+        return Model.Batched(self, within.inMilliseconds());
+    }
+
+    // What carrying out a call with these settings gives.
+    fn carryWith(call: Call, settings: Settings) -> Result<Json, Failed> {
+        match self {
+            case Anthropic(name): {
+                return carried(anthropic(name), call, settings);
+            }
+
+            case OpenAI(name): {
+                return carried(openai(name), call, settings);
+            }
+
+            case Short(inner, tokens): {
+                // Settings of its own: the model orElse gives is not short
+                return inner.carryWith(call, Settings {
+                    maxTokens: tokens,
+                    within: settings.within,
+                });
+            }
+
+            case OrElse(first, second): {
+                match first.carryWith(call, settings) {
+                    case Ok(document): {
+                        return Ok(document);
+                    }
+
+                    case Err(_): {
+                        return second.carryWith(call, settings);
+                    }
+                }
+            }
+
+            case Budgeted(inner, dollars, per): {
+                let spent = flow.total("llm.dollars", per);
+
+                if spent >= dollars {
+                    return Err(Failed {
+                        message: "the budget is spent: ${spent} of ${dollars} dollars over the last ${perName(per)}",
+                    });
+                }
+
+                return inner.carryWith(call, settings);
+            }
+
+            case Batched(inner, within): {
+                return inner.carryWith(call, Settings {
+                    maxTokens: settings.maxTokens,
+                    within: within,
+                });
+            }
+        }
+    }
+}
+
+impl Carrier for Model {
+    // Carries out the call. A failure the service says is for a while
+    // (too many requests, overloaded) runs the step again later, with
+    // flow.retry; any other is the step's.
+    fn carry(call: Call) -> Result<Json, String> {
+        match self.carryWith(call, Settings {}) {
+            case Ok(document): {
+                return Ok(document);
+            }
+
+            case Err(failed): {
+                if failed.retryable {
+                    flow.retry(failed.message, failed.after.milliseconds());
+                }
+
+                return Err(failed.message);
+            }
+        }
+    }
+}
+
+struct Settings {
+    maxTokens: Int = 16000;
+    within: Int = 0;  // batched, at most that long; 0 for at once
+}
+
+struct Failed {
+    message: String;
+    retryable: Bool = false;
+    after: Int = 1000;
+}
+
+fn perName(per: Per) -> String {
+    match per {
+        case Hour: {
+            return "hour";
+        }
+
+        case Day: {
+            return "day";
+        }
+
+        case Month: {
+            return "30 days";
+        }
+    }
+}
+
+// The answer of a model to a call: what the step is for, what it was
+// given, and the shape of what it returns.
+fn carried(client: Client, call: Call, settings: Settings) -> Result<Json, Failed> {
+    let about = call.note<Describe>()?.text ?? "Carry out ${call.step}.";
+    let returns = call.returns;
+    let wrapped = false;
+    let shape: Json? = null;
+
+    if returns != null {
+        let schema = schemaOfType(returns);
+        wrapped = returns.kind() != Kind.Struct || isLibraryCollection(returns);
+
+        if wrapped {
+            schema = objectOf([("value", schema)]);
+        }
+
+        shape = schema;
+    }
+
+    let request = Request {
+        model: client.name,
+        system: "You carry out ${call.step}, a step of a program: what it is for comes first, then what it was given, as JSON. Answer with what it returns, in the shape asked for.",
+        messages: [user("${about}\n\nGiven:\n${call.args.stringify()}")],
+        shape: shape,
+        maxTokens: settings.maxTokens,
+    };
+
+    let made = if settings.within > 0 && client.provider is AnthropicApi {
+        (client.provider as AnthropicApi).batch(request, settings.within)
+    } else {
+        client.complete(request)
+    };
+
+    match made {
+        case Ok(reply): {
+            let batched = settings.within > 0 && client.provider is AnthropicApi;
+
+            flow.measure(
+                "llm.tokens",
+                (reply.usage.input + reply.usage.output).toFloat(),
+                "{token}",
+                { "model": client.name },
+            );
+
+            flow.measure(
+                "llm.dollars",
+                dollarsOf(client.name, reply.usage, batched),
+                "USD",
+                { "model": client.name },
+            );
+
+            if returns == null {
+                return Ok(Json.Null);
+            }
+
+            match json.parse(reply.text) {
+                case Ok(document): {
+                    if wrapped {
+                        return Ok(document.get("value") ?? Json.Null);
+                    }
+
+                    return Ok(document);
+                }
+
+                case Err(_): {
+                    return Err(Failed {
+                        message: "${client.name} did not answer in the shape of what ${call.step} returns",
+                    });
+                }
+            }
+        }
+
+        case Err(error): {
+            return Err(Failed {
+                message: "${client.name}: ${error.message}",
+                retryable: error.retryable(),
+                after: error.retryAfter ?? 1000,
+            });
+        }
+    }
+}
+
+// What a call cost, in dollars, by the prices of Anthropic per million
+// tokens; half through a batch. An estimate: 0 for a model it does not
+// know.
+fn dollarsOf(model: String, usage: Usage, batched: Bool) -> Float {
+    let (input, output) = pricesOf(model);
+
+    let read = usage.input.toFloat() * input
+        + usage.output.toFloat() * output
+        + usage.cacheRead.toFloat() * input * 0.1
+        + usage.cacheWrite.toFloat() * input * 1.25;
+
+    let dollars = read / 1000000.0;
+
+    if batched {
+        return dollars / 2.0;
+    }
+
+    return dollars;
+}
+
+fn pricesOf(model: String) -> (Float, Float) {
+    match model {
+        case "claude-fable-5-2": {
+            return (8.0, 40.0);
+        }
+
+        case "claude-fable-5-1" | "claude-fable-5": {
+            return (10.0, 50.0);
+        }
+
+        case "claude-opus-5-5": {
+            return (4.0, 20.0);
+        }
+
+        case "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6": {
+            return (5.0, 25.0);
+        }
+
+        case "claude-sonnet-5-5" | "claude-sonnet-5": {
+            return (2.0, 10.0);
+        }
+
+        case "claude-sonnet-4-6": {
+            return (3.0, 15.0);
+        }
+
+        case "claude-haiku-5-5": {
+            return (0.1, 0.5);
+        }
+
+        case "claude-haiku-4-5": {
+            return (1.0, 5.0);
+        }
+
+        default: {
+            return (0.0, 0.0);
+        }
+    }
+}
+
 // --- Chats ---
 
 // A conversation with a model, and the tools it may use. The messages
 // grow with each exchange; send goes on until the model has an answer.
 pub struct Chat {
-    priv model: Model;
+    priv model: Client;
     system: String = "";
     messages: [Message] = [];
     tools: [Tool] = [];
@@ -979,16 +1279,16 @@ const fallbackModels = [
     "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
 ];
 
-struct Anthropic {
+struct AnthropicApi {
     priv key: String = "";
     address: String = "https://api.anthropic.com";
     version: String = "2026-10-21";
     timeout: Int = 600000;
 }
 
-impl Anthropic {
-    // The call that asks the Messages API, or why there is none.
-    fn call(request: Request, streaming: Bool) -> Result<http.Call, Error> {
+impl AnthropicApi {
+    // The key the calls are made with, or why there is none.
+    fn keyed() -> Result<String, Error> {
         let key = self.key;
 
         if key == "" {
@@ -1002,6 +1302,33 @@ impl Anthropic {
             });
         }
 
+        return Ok(key);
+    }
+
+    // The call that asks the Messages API, or why there is none.
+    fn call(request: Request, streaming: Bool) -> Result<http.Call, Error> {
+        let key = self.keyed()?;
+        let body = self.bodyOf(request);
+
+        if streaming {
+            body.bool("stream", true);
+        }
+
+        let call = http.to(Method.Post, self.address + "/v1/messages")
+            .header("x-api-key", key)
+            .header("anthropic-version", self.version)
+            .timeout(self.timeout);
+
+        if fallbackModels.contains(request.model) {
+            body.text("fallbacks", "default");
+            call.header("anthropic-beta", "server-side-fallback-2026-07-01");
+        }
+
+        return Ok(call.json(body.done()));
+    }
+
+    // What the Messages API is sent for a request.
+    fn bodyOf(request: Request) -> json.Object {
         let body = json.object().text("model", request.model).int("max_tokens", request.maxTokens);
 
         if request.system != "" {
@@ -1056,25 +1383,101 @@ impl Anthropic {
             body.set("output_config", config.done());
         }
 
-        if streaming {
-            body.bool("stream", true);
+        return body;
+    }
+
+    // A request sent through the Message Batches API, at half the price:
+    // the answer comes when the batch has ended, within a day. The step
+    // that asks waits for it, looking every minute, at most `within`
+    // milliseconds; past that the batch is cancelled.
+    fn batch(request: Request, within: Int) -> Result<Reply, Error> {
+        let key = self.keyed()?;
+
+        let entry = json.object()
+            .text("custom_id", "step")
+            .set("params", self.bodyOf(request).done());
+
+        let made = sent(
+            self.batchCall(Method.Post, "/v1/messages/batches", key).json(
+                json.object().set("requests", Json.Array([entry.done()])).done(),
+            ),
+        )?;
+
+        let document = documentOf(made)?;
+
+        if !made.ok() {
+            return Err(anthropicFailure(made, document));
         }
 
-        let call = http.to(Method.Post, self.address + "/v1/messages")
+        let id = json.textOf(document.get("id") ?? Json.Null) ?? "";
+        let started = time.now();
+
+        while true {
+            let seen = sent(self.batchCall(Method.Get, "/v1/messages/batches/${id}", key))?;
+            let status = documentOf(seen)?;
+
+            if !seen.ok() {
+                return Err(anthropicFailure(seen, status));
+            }
+
+            if json.textOf(status.get("processing_status") ?? Json.Null) == "ended" {
+                let results = json.textOf(status.get("results_url") ?? Json.Null) ?? "";
+
+                let read = sent(
+                    http.to(Method.Get, results)
+                        .header("x-api-key", key)
+                        .header("anthropic-version", self.version)
+                        .timeout(self.timeout),
+                )?;
+
+                for line in read.body.split("\n") {
+                    if line.trim() == "" {
+                        continue;
+                    }
+
+                    let result = json.parse(line).value() ?? Json.Null;
+                    let outcome = result.get("result") ?? Json.Null;
+
+                    if json.textOf(outcome.get("type") ?? Json.Null) == "succeeded" {
+                        return Ok(
+                            anthropicReply(outcome.get("message") ?? Json.Null, request.model),
+                        );
+                    }
+
+                    return Err(Error {
+                        kind: ErrorKind.Server,
+                        message: "the batch ${id} ended without an answer: ${outcome.stringify()}",
+                    });
+                }
+
+                return Err(Error {
+                    kind: ErrorKind.Server,
+                    message: "the batch ${id} ended without results",
+                });
+            }
+
+            if time.now() - started > within {
+                let _ = sent(self.batchCall(Method.Post, "/v1/messages/batches/${id}/cancel", key));
+
+                return Err(Error {
+                    kind: ErrorKind.Overloaded,
+                    message: "the batch ${id} did not end in time",
+                });
+            }
+
+            wait time.after(1.minutes());
+        }
+    }
+
+    fn batchCall(method: Method, path: String, key: String) -> http.Call {
+        return http.to(method, self.address + path)
             .header("x-api-key", key)
             .header("anthropic-version", self.version)
             .timeout(self.timeout);
-
-        if fallbackModels.contains(request.model) {
-            body.text("fallbacks", "default");
-            call.header("anthropic-beta", "server-side-fallback-2026-07-01");
-        }
-
-        return Ok(call.json(body.done()));
     }
 }
 
-impl Provider for Anthropic {
+impl Provider for AnthropicApi {
     fn name() -> String {
         return "anthropic";
     }
@@ -1398,13 +1801,13 @@ fn streamedError(error: Json?) -> Error {
 
 // --- OpenAI and the services that answer as it does ---
 
-struct OpenAI {
+struct OpenAIApi {
     priv key: String = "";
     address: String = "https://api.openai.com/v1";
     timeout: Int = 600000;
 }
 
-impl OpenAI {
+impl OpenAIApi {
     // The call that asks the chat completions, or why there is none.
     fn call(request: Request, streaming: Bool) -> Result<http.Call, Error> {
         let key = self.key;
@@ -1544,7 +1947,7 @@ impl OpenAI {
     }
 }
 
-impl Provider for OpenAI {
+impl Provider for OpenAIApi {
     fn name() -> String {
         return "openai";
     }

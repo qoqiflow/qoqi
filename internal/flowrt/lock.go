@@ -34,11 +34,17 @@ var (
 func StepsOf(prog *program.Program) map[string]StepShape {
 	steps := map[string]StepShape{}
 	for _, p := range prog.Manifest.Functions {
-		if !p.ByQueue {
+		name, signature := p.Name, p.Signature
+		switch {
+		case p.ByQueue:
+		case p.Step && strings.HasSuffix(name, program.QueueCopySuffix):
+			// An open step that a queue carries out
+			name, signature = strings.TrimSuffix(name, program.QueueCopySuffix), program.WithoutCarrier(signature)
+		default:
 			continue
 		}
-		name := p.Name[strings.LastIndex(p.Name, ".")+1:]
-		steps[name] = StepShape{Shape: program.StepShape(name, p.Signature), Signature: p.Signature}
+		name = name[strings.LastIndex(name, ".")+1:]
+		steps[name] = StepShape{Shape: program.StepShape(name, signature), Signature: signature}
 	}
 	if len(steps) == 0 {
 		return nil

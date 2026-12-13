@@ -1029,12 +1029,14 @@ func (c *Checker) constType(d *ast.ConstDecl) Type {
 	}
 	c.constBusy[d] = true
 
-	c.checkConstantExpr(d.Value)
 	var declared Type
 	if d.Type != nil {
 		declared = c.resolveType(d.Type)
 	}
 	value := c.checkExprAs(d.Value, declared)
+	// After its type: a call of a const fn is told by the type of what it
+	// is called on
+	c.checkConstantExpr(d.Value)
 
 	result := value
 	if declared != nil {
@@ -1091,6 +1093,16 @@ func (c *Checker) checkConstantExpr(expr ast.Expr) {
 			}
 			return
 		}
+		// haiku.short(800): a const fn given constants
+		if c.constCallee(e) != nil {
+			if member, ok := e.Func.(*ast.MemberExpr); ok && c.typeNamed(member.Expr) == nil {
+				c.checkConstantExpr(member.Expr)
+			}
+			for _, arg := range e.Args {
+				c.checkConstantExpr(arg)
+			}
+			return
+		}
 	case *ast.MemberExpr:
 		// Light.Red: a value of an enum that holds nothing
 		if c.isVariantRef(e) {
@@ -1121,7 +1133,7 @@ func (c *Checker) checkConstantExpr(expr ast.Expr) {
 		return
 	}
 	c.errorfWithSuggestion(expr.Token(), ErrNotConstant,
-		"Use literals, operators, other constants, and structs, arrays and values of enums made of those; for anything else, write a function that returns the value",
+		"Use literals, operators, other constants, const fns, and structs, arrays and values of enums made of those; for anything else, write a function that returns the value",
 		"the value of a constant has to be known when the program is compiled")
 }
 

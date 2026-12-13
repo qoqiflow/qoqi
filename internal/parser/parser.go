@@ -53,6 +53,11 @@ type Parser struct {
 	// of an index, where a range may leave out its end: items[1..]
 	openRange bool
 
+	// While reading how long a step may take, `within 2.minutes() by
+	// payments`, a `by` after a call is the step's queue, not what carries
+	// out the call
+	noBy bool
+
 	// A literal of a dictionary was read
 	entries bool
 	waits   bool
@@ -283,6 +288,9 @@ func (p *Parser) parseTopLevel(prog *ast.Program) {
 		p.markPub(decl, pubTok)
 	}
 	p.annotate(decl, annotations)
+	if fn, ok := decl.(*ast.FnDecl); ok && fn.Open {
+		p.openStep(fn)
+	}
 	prog.Decls = append(prog.Decls, decl)
 }
 
@@ -455,6 +463,13 @@ func (p *Parser) parseDecl() ast.Decl {
 	}
 	switch p.cur().Type {
 	case token.CONST:
+		if p.peekAt(1).Type == token.FN {
+			// const fn short(...): a function a constant may call
+			p.next()
+			fn := p.parseFnDecl(false)
+			fn.Const = true
+			return fn
+		}
 		return p.parseConstDecl()
 	case token.EXTERN:
 		return p.parseExternDecl()
@@ -630,7 +645,23 @@ func (p *Parser) parseStepDecl() *ast.FnDecl {
 	withinTok := p.cur()
 	if p.atWord("within") {
 		p.next()
+		saved := p.noBy
+		p.noBy = true
 		decl.Within = p.parseHeaderExpr()
+		p.noBy = saved
+	}
+	if p.at(token.SEMICOLON) {
+		// step fn personalize(person: Person) -> Push; an open step, which
+		// each call says the carrier of
+		p.next()
+		decl.Open = true
+		if len(decl.TypeParams) > 0 {
+			p.errs.ReportErrorWithSuggestion(ErrUnexpectedToken,
+				"an open step cannot have type parameters",
+				"Give its parameters and what it returns the types its carrier reads and writes", tok, p.sourceLines)
+		}
+		p.stages = true
+		return decl
 	}
 	if !p.atWord("by") {
 		decl.Body = p.parseBlock()
@@ -703,6 +734,82 @@ func lengthOf(tok token.Token, within ast.Expr) ast.Expr {
 	module := &ast.Ident{BaseNode: base(tok), Name: ast.FlowModule}
 	return &ast.CallExpr{BaseNode: base(tok), Func: &ast.MemberExpr{BaseNode: base(tok), Expr: module, Name: "lengthOf"},
 		Args: []ast.Expr{(&ast.Cloner{}).Expr(within)}}
+}
+
+// openStep gives an open step what each call carries it out with:
+//
+//	step fn personalize(person: Person) -> Push;
+//
+// is written
+//
+//	step fn personalize<Carrier: __std_flow.Carrier>(person: Person, by: Carrier) -> Push {
+//	    let __answer = by.carry(__std_flow.call<Push>("personalize", [notes...],
+//	        [__std_flow.arg("person", person)]));
+//	    if __std_flow.answerKept() {
+//	        return __std_flow.keptAnswer() as Push;  // what a queue answered
+//	    }
+//	    return __std_flow.answered<Push>(__answer, "personalize");
+//	}
+//
+// The call `personalize(person) by haiku` gives the carrier as its last
+// argument, so the step is made again for the type of each carrier, as
+// any generic function is. Its annotations are given to the carrier as
+// they are, in the Call: what it is for, said to a model.
+func (p *Parser) openStep(decl *ast.FnDecl) {
+	tok := decl.Tok
+	at := base(tok)
+	module := func() ast.Expr { return &ast.Ident{BaseNode: at, Name: ast.FlowModule} }
+	member := func(name string, typeArgs ...*ast.Type) ast.Expr {
+		return &ast.MemberExpr{BaseNode: at, Expr: module(), Name: name, TypeArgs: typeArgs}
+	}
+	text := func(value string) ast.Expr { return &ast.Literal{BaseNode: at, Value: value, Kind: "string"} }
+
+	var args []ast.Expr
+	for _, param := range decl.Params {
+		args = append(args, &ast.CallExpr{BaseNode: at, Func: member("arg"),
+			Args: []ast.Expr{text(param.Name), &ast.Ident{BaseNode: at, Name: param.Name}}})
+	}
+	var notes []ast.Expr
+	for _, note := range decl.Annotations {
+		notes = append(notes, &ast.CastExpr{BaseNode: at, Expr: (&ast.Cloner{}).Expr(note), Type: &ast.Type{BaseNode: at, Kind: ast.TypeBasic, Name: "Any"}})
+	}
+
+	decl.TypeParams = []string{"Carrier"}
+	decl.Bounds = map[string][]*ast.Type{"Carrier": {{BaseNode: at, Kind: ast.TypeBasic, Name: ast.FlowModule + ".Carrier"}}}
+	decl.Params = append(decl.Params, &ast.Param{BaseNode: at, Name: "by", Type: &ast.Type{BaseNode: at, Kind: ast.TypeBasic, Name: "Carrier"}})
+
+	maker := member("callNothing")
+	if decl.ReturnType != nil {
+		maker = member("call", (&ast.Cloner{}).Type(decl.ReturnType))
+	}
+	made := &ast.CallExpr{BaseNode: at, Func: maker, Args: []ast.Expr{
+		text(decl.Name),
+		&ast.ArrayLiteralExpr{BaseNode: at, Elements: notes},
+		&ast.ArrayLiteralExpr{BaseNode: at, Elements: args},
+	}}
+	carried := &ast.CallExpr{BaseNode: at, Func: &ast.MemberExpr{BaseNode: at, Expr: &ast.Ident{BaseNode: at, Name: "by"}, Name: "carry"}, Args: []ast.Expr{made}}
+
+	var stmts []ast.Stmt
+	if decl.Within != nil {
+		limit := &ast.CallExpr{BaseNode: at, Func: member("limit"), Args: []ast.Expr{lengthOf(tok, decl.Within)}}
+		stmts = append(stmts, &ast.ExprStmt{BaseNode: at, Expr: limit})
+	}
+	answer := &ast.Ident{BaseNode: at, Name: "__answer"}
+	stmts = append(stmts, &ast.LetStmt{BaseNode: at, Name: answer.Name, Value: carried})
+	if decl.ReturnType == nil {
+		done := &ast.CallExpr{BaseNode: at, Func: member("done"), Args: []ast.Expr{answer, text(decl.Name)}}
+		stmts = append(stmts, &ast.ExprStmt{BaseNode: at, Expr: done})
+	} else {
+		// What a queue answered is a value of the program already, made
+		// the type the step returns as a step by a queue's answer is
+		kept := &ast.CastExpr{BaseNode: at, Expr: &ast.CallExpr{BaseNode: at, Func: member("keptAnswer")}, Type: (&ast.Cloner{}).Type(decl.ReturnType), Fresh: true}
+		stmts = append(stmts, &ast.IfStmt{BaseNode: at,
+			Cond: &ast.CallExpr{BaseNode: at, Func: member("answerKept")},
+			Then: &ast.BlockStmt{BaseNode: at, Stmts: []ast.Stmt{&ast.ReturnStmt{BaseNode: at, Value: kept}}}})
+		answered := &ast.CallExpr{BaseNode: at, Func: member("answered", (&ast.Cloner{}).Type(decl.ReturnType)), Args: []ast.Expr{answer, text(decl.Name)}}
+		stmts = append(stmts, &ast.ReturnStmt{BaseNode: at, Value: answered})
+	}
+	decl.Body = &ast.BlockStmt{BaseNode: at, Stmts: stmts}
 }
 
 // atWord says whether the next token is a name that is a word here only:
@@ -930,7 +1037,14 @@ func (p *Parser) parseImplBody(decl *ast.ImplDecl) *ast.ImplDecl {
 			p.next()
 			migrate = true
 		}
+		// const fn short(...): a method a constant may call
+		constant := false
+		if p.at(token.CONST) && p.peekAt(1).Type == token.FN {
+			p.next()
+			constant = true
+		}
 		method := p.parseFnDecl(false)
+		method.Const = constant
 		method.Pub = pub
 		method.Static = static
 		method.Migrate = migrate
@@ -2002,6 +2116,20 @@ func (p *Parser) parsePostfix() ast.Expr {
 	}
 }
 
+// parseCarrier parses what follows `by` after a call: a value, the calls,
+// indexes and members that follow it, `haiku.short(800)`, and nothing
+// after them: in `reserve(order) by warehouse?` the ? is the call's.
+func (p *Parser) parseCarrier() ast.Expr {
+	expr := p.parsePrimary()
+	for {
+		next, ok := p.parsePostfixOp(expr)
+		if !ok {
+			return expr
+		}
+		expr = next
+	}
+}
+
 // parseTuplePositions parses the number after a dot, which reads a value
 // of a tuple by its position. Two positions in a row, pair.0.1, come from
 // the lexer as one token: the number 0.1.
@@ -2029,6 +2157,22 @@ func (p *Parser) parsePostfixOp(expr ast.Expr) (ast.Expr, bool) {
 		call := &ast.CallExpr{BaseNode: base(expr.Token()), Func: expr}
 		call.Args = p.parseExprList(token.RPAREN)
 		p.expect(token.RPAREN, "')'")
+		if p.atWord("by") && !p.noBy {
+			// personalize(person) by haiku: what carries out an open step,
+			// given to it as its last argument
+			p.next()
+			call.By = p.parseCarrier()
+			if p.atWord("undo") {
+				// by warehouse undo release: the queue, told which of its
+				// steps undoes this one, with what the application answered
+				undoTok := p.next()
+				undo := p.expect(token.IDENT, "the step that undoes this one")
+				module := &ast.Ident{BaseNode: base(undoTok), Name: ast.FlowModule}
+				call.By = &ast.CallExpr{BaseNode: base(undoTok), Func: &ast.MemberExpr{BaseNode: base(undoTok), Expr: module, Name: "undone"},
+					Args: []ast.Expr{call.By, &ast.Ident{BaseNode: base(undo), Name: undo.Literal}}}
+			}
+			call.Args = append(call.Args, call.By)
+		}
 		return call, true
 	case token.LBRACKET:
 		p.next()

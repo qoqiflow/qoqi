@@ -41,9 +41,9 @@ func (d *Desugarer) inlineConstant(value ast.Expr, at ast.BaseNode, depth int) a
 	return inlined
 }
 
-// composite reports whether the value of a constant is a struct, an array
-// or a value of an enum: something that is made, where a number or a text
-// is written.
+// composite reports whether the value of a constant is a struct, an array,
+// a value of an enum or what a const fn gives: something that is made,
+// where a number or a text is written.
 func composite(d *Desugarer, value ast.Expr) bool {
 	switch e := value.(type) {
 	case *ast.StructInitExpr, *ast.ArrayLiteralExpr:
@@ -52,8 +52,14 @@ func composite(d *Desugarer, value ast.Expr) bool {
 		_, variant := d.variantOf(e)
 		return variant != nil
 	case *ast.CallExpr:
-		_, variant := d.variantOf(e.Func)
-		return variant != nil
+		if _, variant := d.variantOf(e.Func); variant != nil {
+			return true
+		}
+		// The call of a const fn, haiku.short(800): made once, as a
+		// struct is. The other call a constant may hold is the one a
+		// `${...}` stands for
+		callee, ok := e.Func.(*ast.Ident)
+		return !ok || callee.Name != "__text"
 	}
 	return false
 }

@@ -55,6 +55,10 @@ type Daemon struct {
 	// happened. Without it, the daemon answers to its token alone
 	Keep *Keep
 
+	// Export sends the measures the steps noted to OpenTelemetry, when
+	// it is set; Exporting does
+	Export *Export
+
 	// PublicURL is where the daemon is reached from outside, behind a
 	// proxy as a provider calls it: https://flows.example.com. The
 	// address an inbox gives with url is PublicURL/hooks/<token>. It is
@@ -443,6 +447,7 @@ func (d *Daemon) Handler(hosts ...string) http.Handler {
 	mux.HandleFunc("POST /api/sandboxes/{id}/{act}", d.admin(d.actTrial))
 	mux.HandleFunc("POST /api/format", d.format)
 	mux.HandleFunc("GET /api/stats", d.stats)
+	mux.HandleFunc("GET /api/measures", d.measures)
 	public := http.NewServeMux()
 	public.HandleFunc("GET /api/auth", d.authState)
 	public.HandleFunc("POST /api/auth/login", d.login)

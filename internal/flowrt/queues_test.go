@@ -175,6 +175,12 @@ func (a *application) steps() string {
 // served is a runtime of the shop whose queues the application serves.
 func served(t *testing.T, app *application) (*flowrt.Runtime, *flowrt.Memory) {
 	t.Helper()
+	return servedFrom(t, app, shop)
+}
+
+// servedFrom is served, for a program of the shop's queues.
+func servedFrom(t *testing.T, app *application, src string) (*flowrt.Runtime, *flowrt.Memory) {
+	t.Helper()
 	queues := map[string]flowrt.Queue{}
 	for _, name := range []string{"warehouse", "billing", "bank"} {
 		server := httptest.NewServer(app.handler(name))
@@ -182,7 +188,7 @@ func served(t *testing.T, app *application) (*flowrt.Runtime, *flowrt.Memory) {
 		queues[name] = flowrt.Queue{URL: server.URL + "/flow-steps", Secret: shopSecret}
 	}
 	store := flowrt.NewMemory()
-	rt := flowrt.New(compiledWithQueues(t, shop, "warehouse", "billing", "bank"), store, &bytes.Buffer{})
+	rt := flowrt.New(compiledWithQueues(t, src, "warehouse", "billing", "bank"), store, &bytes.Buffer{})
 	q := flowrt.NewHTTPQueues(queues)
 	q.Backoff = 5 * time.Millisecond
 	rt.Queues = q
@@ -562,5 +568,92 @@ func TestAnAddressThatIsNoApplicationStopsItsStep(t *testing.T) {
 	defer mu.Unlock()
 	if len(said) == 0 || !strings.Contains(said[0], "the queue warehouse fails") {
 		t.Errorf("the log: %q", said)
+	}
+}
+
+// An open step whose call names a queue goes to it as a step declared by
+// the queue does: its parameters by name, the carrier left out, its name
+// and shape the open step's; what comes back is what it returns.
+func TestAnOpenStepCarriedByAQueue(t *testing.T) {
+	const src = `
+import std.flow;
+import std.flow.{Flow};
+import std.time;
+
+struct Cart { id: String; amount: Int; }
+struct Hold { id: String; }
+
+const warehouse = flow.queue("warehouse").within(5.seconds());
+
+step fn reserve(cart: Cart) -> Result<Hold, String>;
+
+struct Order { cart: Cart; }
+
+impl Flow<Result<String, String>> for Order {
+    fn run() -> Result<String, String> {
+        let hold = reserve(self.cart) by warehouse?;
+        return Ok("held ${hold.id}");
+    }
+}
+
+fn main() {}
+`
+	app := &application{t: t, answer: func(d delivery, n int) (int, string) {
+		return 200, `{"value": {"$type": "std.result.Result.Ok", "$variant": true, "0": {"$type": "Hold", "id": "h-1"}}}`
+	}}
+	server := httptest.NewServer(app.handler("warehouse"))
+	t.Cleanup(server.Close)
+	store := flowrt.NewMemory()
+	prog := compiledWithQueues(t, src, "warehouse")
+	rt := flowrt.New(prog, store, &bytes.Buffer{})
+	rt.Queues = flowrt.NewHTTPQueues(map[string]flowrt.Queue{"warehouse": {URL: server.URL + "/flow-steps", Secret: shopSecret}})
+	before := time.Now().UnixMilli()
+	inst := runFlow(t, rt, store, "o", "Order", `{"cart": {"$type": "Cart", "id": "c1", "amount": 1200}}`)
+	if inst.Status != flowrt.Done || !strings.Contains(string(inst.Result), "held h-1") {
+		t.Fatalf("expected done, got %s %s %q", inst.Status, inst.Result, inst.Stopped)
+	}
+	got := app.deliveries()
+	if len(got) != 1 || got[0].Step != "reserve" {
+		t.Fatalf("expected reserve once, got %v", got)
+	}
+	if want := `{"cart": {"$type": "Cart", "id": "c1", "amount": 1200}}`; !sameJSON(string(got[0].Args), want) {
+		t.Errorf("reserve is given its cart by name, and not its carrier, got %s", got[0].Args)
+	}
+	made := prog.Manifest.Function("reserve$std.flow.Queue")
+	if made == nil {
+		t.Fatal("expected the program to have reserve made for a queue")
+	}
+	if want := program.StepShape("reserve", program.WithoutCarrier(made.Signature)); got[0].Shape != want {
+		t.Errorf("the shape qoqi gen writes, %s, got %s", want, got[0].Shape)
+	}
+	if until := got[0].Until; until < before+5000 || until > time.Now().UnixMilli()+5000 {
+		t.Errorf("reserve has the five seconds its queue says, got until %d", until)
+	}
+}
+
+// An open step whose call names the step that undoes it: undone as one
+// declared `by warehouse undo release` is, with the undo the application
+// answered.
+func TestAnOpenStepUndoneByWhatItsCallSays(t *testing.T) {
+	src := strings.Replace(shop, "step fn reserve(cart: Cart) -> Result<Hold, String> by warehouse undo release;",
+		"step fn reserve(cart: Cart) -> Result<Hold, String>;\nconst warehouse = flow.queue(\"warehouse\");", 1)
+	src = strings.Replace(src, "let hold = reserve(self.cart)?;", "let hold = reserve(self.cart) by warehouse undo release?;", 1)
+	app := &application{t: t, answer: func(d delivery, n int) (int, string) {
+		if d.Step == "charge" {
+			return 200, `{"value": {"$type": "std.result.Result.Err", "$variant": true, "0": "declined"}}`
+		}
+		return working(d, n)
+	}}
+	rt, store := servedFrom(t, app, src)
+	inst := runFlow(t, rt, store, "o", "Order", shopOrder(false))
+	if inst.Status != flowrt.Done || !strings.Contains(string(inst.Result), `"declined"`) {
+		t.Fatalf("expected done with declined, got %s %s %q", inst.Status, inst.Result, inst.Stopped)
+	}
+	if got := app.steps(); got != "reserve#1 charge#1 release#1" {
+		t.Errorf("expected reserve, charge, then release, got %s", got)
+	}
+	got := app.deliveries()
+	if last := got[len(got)-1]; last.Queue != "warehouse" || !sameJSON(string(last.Args), `{"hold":{"$type":"Hold","id":"h-1"}}`) {
+		t.Errorf("release is given the hold the warehouse gave, got %s %s", last.Queue, last.Args)
 	}
 }

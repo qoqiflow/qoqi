@@ -199,6 +199,35 @@ type caller interface {
 // machine: a native gives nil, an int64 or data.
 type data []byte
 
+// openCopies are the steps the program made of the open step of that
+// name, one for each type of carrier its calls give: personalize is
+// main.personalize$std.llm.Model, main.personalize$std.flow.Queue.
+func openCopies(prog *program.Program, name string) []string {
+	var copies []string
+	for fn, info := range prog.Manifest.Functions {
+		base, _, made := strings.Cut(fn, "$")
+		if !made || !info.Step {
+			continue
+		}
+		if base == name || strings.HasSuffix(base, "."+name) {
+			copies = append(copies, fn)
+		}
+	}
+	sort.Strings(copies)
+	return copies
+}
+
+// withoutCarrier is what stands for an open step: given what the step
+// is given, without the carrier its call gave last.
+func withoutCarrier(fn stepFn) stepFn {
+	return func(given [][]byte) ([]byte, []core.Undo, error) {
+		if len(given) > 0 {
+			given = given[:len(given)-1]
+		}
+		return fn(given)
+	}
+}
+
 // stepName is the name of the step a function value is.
 func stepName(c caller, i int) (string, error) {
 	name, ok := c.function(i)
@@ -239,11 +268,31 @@ var trialNatives = map[string]trialNative{
 		if err != nil {
 			return nil, err
 		}
+		fn, ok := c.standIn(2)
+		if _, named := c.function(1); !named {
+			// An open step, by its name: trial.replace("personalize", ...)
+			// stands for it whatever carries it out
+			name, err := c.string(1)
+			if err != nil {
+				return nil, fmt.Errorf("a step is given by itself, as in trial.replace(charge, ...), or an open step by its name, trial.replace(\"personalize\", ...)")
+			}
+			if !ok {
+				return nil, fmt.Errorf("what stands for %s is a function", name)
+			}
+			copies := openCopies(t.prog, name)
+			if len(copies) == 0 {
+				return nil, fmt.Errorf("the program calls no open step named %s", name)
+			}
+			for _, step := range copies {
+				t.replaced[step] = withoutCarrier(fn)
+				t.replace(step)
+			}
+			return nil, nil
+		}
 		step, err := stepName(c, 1)
 		if err != nil {
 			return nil, err
 		}
-		fn, ok := c.standIn(2)
 		if !ok {
 			return nil, fmt.Errorf("what stands for %s is a function", step)
 		}
@@ -353,6 +402,16 @@ var trialNatives = map[string]trialNative{
 		t, err := find(c, 0)
 		if err != nil {
 			return nil, err
+		}
+		if _, named := c.function(1); !named {
+			// An open step, by its name: its calls whatever carried them out
+			if name, err := c.string(1); err == nil {
+				calls := 0
+				for _, step := range openCopies(t.prog, name) {
+					calls += t.calls[step]
+				}
+				return int64(calls), nil
+			}
 		}
 		step, err := stepName(c, 1)
 		if err != nil {
