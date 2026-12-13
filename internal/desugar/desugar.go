@@ -480,11 +480,16 @@ func (d *Desugarer) desugarCallExpr(call *ast.CallExpr) ast.Expr {
 	}
 	d.shown(call, newArgs)
 
-	return &ast.CallExpr{
+	desugared := &ast.CallExpr{
 		BaseNode: call.BaseNode,
 		Func:     newFunc,
 		Args:     newArgs,
 	}
+	if call.By != nil && len(newArgs) > 0 {
+		// The carrier is the last argument still
+		desugared.By = newArgs[len(newArgs)-1]
+	}
+	return desugared
 }
 
 // desugarMemberExpr desugars a member expression

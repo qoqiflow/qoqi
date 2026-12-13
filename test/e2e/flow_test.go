@@ -720,7 +720,7 @@ fn main() {}
 func TestTheExamplesOfFlows(t *testing.T) {
 	res := runQoqi(t, "test", "examples/flows")
 	out := res.stdout + res.stderr
-	if res.exit != 0 || !strings.Contains(out, "19 tests in 3 files: 19 passed") {
+	if res.exit != 0 || !strings.Contains(out, "21 tests in 4 files: 21 passed") {
 		t.Errorf("expected the examples' tests to pass, got %d:\n%s", res.exit, out)
 	}
 }

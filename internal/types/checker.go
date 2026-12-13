@@ -265,6 +265,7 @@ func (c *Checker) checkFnDecl(d *ast.FnDecl) {
 	c.recordSignature(d, d)
 	c.checkDefaults(d.Params)
 	c.checkStep(d)
+	defer c.checkConstFn(d)
 
 	// A function body may run at any later time, so it cannot rely on what
 	// is known here about outer variables that change; and what it assigns
@@ -1555,6 +1556,9 @@ func (c *Checker) checkCallExpr(e *ast.CallExpr) Type {
 	c.expected = nil
 
 	if !c.waitsOnWaitable(e) {
+		return Unknown
+	}
+	if !c.checkCarrier(e) {
 		return Unknown
 	}
 	if ident, isIdent := e.Func.(*ast.Ident); isIdent && ident.Name == ast.EntriesFunction {

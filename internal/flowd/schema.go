@@ -86,10 +86,13 @@ type StepInfo struct {
 	Once    bool     `json:"once,omitempty"` // it returns a Settled: never run twice
 	// Queue is who carries it out, for a step of the application, and
 	// Undo the step that undoes it
-	Queue string    `json:"queue,omitempty"`
-	Undo  string    `json:"undo,omitempty"`
-	Doc   string    `json:"doc,omitempty"`
-	At    *Position `json:"at,omitempty"`
+	Queue string `json:"queue,omitempty"`
+	Undo  string `json:"undo,omitempty"`
+	// Open says each call says what carries it out: Queue is then the
+	// queue a call names, if one does
+	Open bool      `json:"open,omitempty"`
+	Doc  string    `json:"doc,omitempty"`
+	At   *Position `json:"at,omitempty"`
 }
 
 // Schema is what the daemon knows of its program.
@@ -116,6 +119,13 @@ func SchemaOf(entry string, prog *ast.Program, files []string) *Schema {
 			s.structs[d.Name] = d
 		case *ast.EnumDecl:
 			s.enums[d.Name] = d
+		}
+	}
+	// The open steps a queue carries out, by the carrier their calls name
+	carried := map[string]string{}
+	for _, use := range flows.OpenQueues(prog) {
+		if _, seen := carried[use.Step]; !seen {
+			carried[use.Step] = use.Queue
 		}
 	}
 	served := map[string]bool{}
@@ -156,7 +166,13 @@ func SchemaOf(entry string, prog *ast.Program, files []string) *Schema {
 				continue
 			}
 			step := &StepInfo{Name: d.Name, Returns: &Type{Kind: "void", Text: "Void"}, Doc: s.doc(d.Pos.File, d.Pos.Line), At: position(d.BaseNode)}
-			for _, p := range d.Params {
+			params := d.Params
+			if d.Open && len(params) > 0 {
+				// The carrier its calls give it is not what the step is given
+				params = params[:len(params)-1]
+				step.Open = true
+			}
+			for _, p := range params {
 				step.Params = append(step.Params, &Field{Name: p.Name, Type: s.typeOf(p.Type, nil), Default: p.Default != nil})
 			}
 			if d.ReturnType != nil {
@@ -164,6 +180,9 @@ func SchemaOf(entry string, prog *ast.Program, files []string) *Schema {
 				step.Once = strings.HasPrefix(d.ReturnType.Name, "std.flow.Settled")
 			}
 			step.Queue, step.Undo = d.Queue, d.Undo
+			if d.Open {
+				step.Queue = carried[d.Name]
+			}
 			s.out.Steps = append(s.out.Steps, step)
 		}
 	}

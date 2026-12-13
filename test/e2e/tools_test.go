@@ -402,7 +402,7 @@ func TestTestCommandProblems(t *testing.T) {
 // to: trials, on a clock of their own.
 func TestExampleTests(t *testing.T) {
 	res := runQoqi(t, "test", filepath.Join("examples", "flows"))
-	if res.exit != 0 || res.stderr != "" || !strings.HasSuffix(res.stdout, "19 passed\n") || strings.Contains(res.stdout, "FAIL") {
+	if res.exit != 0 || res.stderr != "" || !strings.HasSuffix(res.stdout, "21 passed\n") || strings.Contains(res.stdout, "FAIL") {
 		t.Errorf("unexpected run: exit %d\nstdout:\n%s\nstderr:\n%s", res.exit, res.stdout, res.stderr)
 	}
 	if !strings.Contains(res.stdout, "  ok    an answer ends it\n") {

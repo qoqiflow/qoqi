@@ -60,6 +60,11 @@ type stepCtx struct {
 	try   int
 	given [][]byte
 	fn    string
+
+	// What a queue answered for the open step that runs, a value of the
+	// program already: kept for the step, which reads it as it is
+	kept    core.Value
+	hasKept bool
 }
 
 // stepRun is a task that runs a step for the runtime of flows.
@@ -541,6 +546,25 @@ func (m *Machine) flowFunction(name string) func(args []uint64) uint64 {
 		}
 	case "std.flow.deliver", "std.flow.deliverUndone":
 		return m.deliver
+	case "std.flow.deliverOpen":
+		return m.deliverOpen
+	case "std.flow.answerKept":
+		return func(args []uint64) uint64 {
+			if ctx := m.sched.running.ctx; ctx != nil && ctx.hasKept {
+				return trueBits
+			}
+			return falseBits
+		}
+	case "std.flow.keptAnswer":
+		return func(args []uint64) uint64 {
+			ctx := m.sched.running.ctx
+			if ctx == nil || !ctx.hasKept {
+				return nullBits
+			}
+			kept := ctx.kept
+			ctx.kept, ctx.hasKept = core.NewNull(), false
+			return m.in(kept)
+		}
 	}
 	return nil
 }
@@ -689,7 +713,21 @@ func (m *Machine) deliver(args []uint64) uint64 {
 			Key: ctx.key, Attempt: ctx.try, Within: within, Settled: once, Undo: undo, Args: json.RawMessage(body.String()),
 		}
 	}
-	ev := m.runHook(t, func() hookEvent {
+	ev := m.sendToQueue(t, d, once)
+	if ev.park {
+		return m.parked(t, ev, "step")
+	}
+	if ev.err != nil {
+		m.raise(ev.err)
+		return 0
+	}
+	return m.in(ev.result)
+}
+
+// sendToQueue sends a step to its queue, and gives what the application
+// answered, as a value of the program.
+func (m *Machine) sendToQueue(t *task, d core.Delivery, once bool) hookEvent {
+	return m.runHook(t, func() hookEvent {
 		var answer core.Answer
 		if err := m.blocking(func() { answer = m.flow.queues.Deliver(d) }); err != nil {
 			return hookEvent{err: err}
@@ -714,6 +752,68 @@ func (m *Machine) deliver(args []uint64) uint64 {
 		m.flow.undos = append(m.flow.undos, undos...)
 		return hookEvent{result: v}
 	})
+}
+
+// deliverOpen sends an open step to a queue, its carrier std.flow.Queue:
+// std.flow.deliverOpen(queue, step, params, within), params the names of
+// what the step is given, in order. What it was given goes as a step by
+// a queue goes, the carrier its call gave left out; what the application
+// answered is kept for the step, which reads it with keptAnswer. Its
+// shape is that of the same step declared with its queue, as qoqi gen
+// writes it: the carrier is not in its signature.
+func (m *Machine) deliverOpen(args []uint64) uint64 {
+	t := m.sched.running
+	var d core.Delivery
+	var once bool
+	if t.hook == nil {
+		queue, name, params := m.stringAt(args[0]), m.stringAt(args[1]), m.stringAt(args[2])
+		within := unboxInt(args[3])
+		ctx := t.ctx
+		if ctx == nil {
+			m.fail(kindOther, fmt.Sprintf("a step of the queue %s is carried out for a flow, by qoqi serve", queue))
+			return 0
+		}
+		if m.flow.queues == nil {
+			m.raise(&core.Stop{Reason: fmt.Errorf("%s is carried out by the queue %s, which nothing serves here: a trial replaces it, trial.replace(\"%s\", ...)", name, queue, name)})
+			return 0
+		}
+		if within <= 0 {
+			m.fail(kindOther, fmt.Sprintf("%s may take %d milliseconds: within is more than nothing", name, within))
+			return 0
+		}
+		var names []string
+		if params != "" {
+			names = strings.Split(params, ",")
+		}
+		if len(ctx.given) != len(names)+1 {
+			m.fail(kindOther, fmt.Sprintf("%s is sent with %d parameters, and takes %d", name, len(names), len(ctx.given)-1))
+			return 0
+		}
+		var body strings.Builder
+		body.WriteByte('{')
+		for i, param := range names {
+			if ctx.given[i] == nil {
+				m.fail(kindOther, fmt.Sprintf("what %s is given is data: %s is not", name, param))
+				return 0
+			}
+			if i > 0 {
+				body.WriteByte(',')
+			}
+			key, _ := json.Marshal(param)
+			body.Write(key)
+			body.WriteByte(':')
+			body.Write(ctx.given[i])
+		}
+		body.WriteByte('}')
+		i, _ := m.funcInfo(ctx.fn)
+		info := m.res.Funcs[i]
+		once = info.Once
+		d = core.Delivery{
+			Queue: queue, Step: name, Shape: core.StepShape(name, program.WithoutCarrier(info.Signature)),
+			Key: ctx.key, Attempt: ctx.try, Within: within, Settled: once, Args: json.RawMessage(body.String()),
+		}
+	}
+	ev := m.sendToQueue(t, d, once)
 	if ev.park {
 		return m.parked(t, ev, "step")
 	}
@@ -721,7 +821,10 @@ func (m *Machine) deliver(args []uint64) uint64 {
 		m.raise(ev.err)
 		return 0
 	}
-	return m.in(ev.result)
+	if ctx := t.ctx; ctx != nil {
+		ctx.kept, ctx.hasKept = ev.result, true
+	}
+	return nullBits
 }
 
 // runElsewhere runs a step in the version RunIn chose, in a machine of its

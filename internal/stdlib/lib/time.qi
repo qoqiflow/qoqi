@@ -87,27 +87,27 @@ pub struct Duration {
 }
 
 impl Int {
-    pub fn milliseconds() -> Duration {
+    pub const fn milliseconds() -> Duration {
         return Duration { ms: self };
     }
 
-    pub fn seconds() -> Duration {
+    pub const fn seconds() -> Duration {
         return Duration { ms: self * msSecond };
     }
 
-    pub fn minutes() -> Duration {
+    pub const fn minutes() -> Duration {
         return Duration { ms: self * msMinute };
     }
 
-    pub fn hours() -> Duration {
+    pub const fn hours() -> Duration {
         return Duration { ms: self * msHour };
     }
 
-    pub fn days() -> Duration {
+    pub const fn days() -> Duration {
         return Duration { ms: self * msDay };
     }
 
-    pub fn weeks() -> Duration {
+    pub const fn weeks() -> Duration {
         return Duration { ms: self * msWeek };
     }
 }
@@ -134,7 +134,7 @@ impl Float {
 impl Duration {
     // How long it is in a unit, the rest dropped: 90.minutes().inHours()
     // is 1.
-    pub fn inMilliseconds() -> Int {
+    pub const fn inMilliseconds() -> Int {
         return self.ms;
     }
 

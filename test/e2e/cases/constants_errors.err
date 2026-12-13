@@ -3,7 +3,7 @@ constants_errors.qi:3:7
 [ERROR] E2032: the value of a constant has to be known when the program is compiled
 constants_errors.qi:7:19
 constants_errors.qi:8:13
-Use literals, operators, other constants, and structs, arrays and values of enums made of those; for anything else, write a function that returns the value
+Use literals, operators, other constants, const fns, and structs, arrays and values of enums made of those; for anything else, write a function that returns the value
 [ERROR] E2001: cannot use a value of type String for constant 'COUNT' of type Int
 [ERROR] E2022: cannot assign to constant 'LIMIT'
 constants_errors.qi:17:5

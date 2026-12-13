@@ -135,3 +135,53 @@ func TestAnAnswerReadAgainstItsStep(t *testing.T) {
 		t.Errorf("Unknown as its name: %s %q", got.Value, got.Reason)
 	}
 }
+
+// An open step carried by a queue is in the schema as the queue sees it:
+// what it is given, the carrier left out, and the queue its call names.
+func TestAnOpenStepByAQueueInTheSchema(t *testing.T) {
+	const src = `
+import std.flow;
+import std.flow.{Flow};
+
+struct Cart { id: String; }
+struct Hold { id: String; }
+
+const warehouse = flow.queue("warehouse");
+
+step fn reserve(cart: Cart) -> Result<Hold, String>;
+
+struct Order { cart: Cart; }
+
+impl Flow<Result<String, String>> for Order {
+    fn run() -> Result<String, String> {
+        let hold = reserve(self.cart) by warehouse?;
+        return Ok(hold.id);
+    }
+}
+
+fn main() {}
+`
+	errs := lerrors.NewHandler()
+	result := compiler.CompileOptions(src, "shop.qi", compiler.Options{Queues: []string{"warehouse"}}, errs)
+	for _, d := range errs.Diagnostics {
+		if d.Severity == lerrors.SeverityError {
+			t.Fatalf("unexpected diagnostic:\n%s", d.String())
+		}
+	}
+	schema := flowd.SchemaOf("shop.qi", result.AST, nil)
+	s := schema.Step("reserve")
+	if s == nil || !s.Open || s.Queue != "warehouse" {
+		t.Fatalf("expected reserve open and by warehouse, got %+v", s)
+	}
+	if len(s.Params) != 1 || s.Params[0].Name != "cart" {
+		t.Errorf("expected cart alone, the carrier left out, got %+v", s.Params)
+	}
+	b := flowd.Boundary{Schema: schema}
+	got, err := b.Args("reserve", json.RawMessage(`{"cart": {"$type": "Cart", "id": "c1"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"cart":{"id":"c1"}}`; string(got) != want {
+		t.Errorf("want %s\ngot  %s", want, got)
+	}
+}

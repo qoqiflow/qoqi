@@ -54,6 +54,12 @@ func (m *Monomorphizer) generateFnInstance(original *ast.FnDecl, key Instantiati
 		Pub:           original.Pub,
 		Module:        original.Module,
 		CopyOf:        original.Name,
+		// The copy of an open step, for the type of its carrier, is the
+		// step: a step of the flow, as long as it may take
+		Step:   original.Step,
+		Open:   original.Open,
+		Within: original.Within,
+		Const:  original.Const,
 	}
 	args := make([]string, len(inst.TypeArgs))
 	for i, t := range inst.TypeArgs {

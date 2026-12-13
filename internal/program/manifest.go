@@ -158,3 +158,46 @@ func StepShape(name, signature string) string {
 	shape := sha256.Sum256([]byte(name + signature))
 	return hex.EncodeToString(shape[:8])
 }
+
+// QueueCopySuffix ends the name of the copy of an open step made for a
+// queue as its carrier: shop.ship$std.flow.Queue.
+const QueueCopySuffix = "$std.flow.Queue"
+
+// WithoutCarrier is the signature of an open step as a queue sees it, the
+// carrier its calls give it, its last parameter, left out: the same as the
+// signature of the step declared with its queue, so that its shape is too.
+func WithoutCarrier(signature string) string {
+	if !strings.HasPrefix(signature, "fn(") {
+		return signature
+	}
+	depth, last, end := 0, -1, -1
+	for i := len("fn("); i < len(signature) && end < 0; i++ {
+		switch signature[i] {
+		case '(', '[', '{', '<':
+			depth++
+		case ']', '}':
+			depth--
+		case '>':
+			if signature[i-1] != '-' {
+				depth--
+			}
+		case ')':
+			if depth == 0 {
+				end = i
+			} else {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				last = i
+			}
+		}
+	}
+	if end < 0 {
+		return signature
+	}
+	if last < 0 {
+		return "fn(" + signature[end:]
+	}
+	return signature[:last] + signature[end:]
+}
