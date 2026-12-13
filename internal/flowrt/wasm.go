@@ -142,6 +142,16 @@ func (a *wasmMachine) StartStep(prog *program.Program, step, key string, attempt
 	return a.run(prog, func(w *wasmrt.Machine) (core.Value, error) { return w.StartStep(step, key, attempt, args...) })
 }
 
+// thawable says whether an instance frozen as state can be thawed on the
+// module of prog: not when another qoqi froze it.
+func thawable(prog *program.Program, state []byte) bool {
+	mod, err := wasmrt.ModuleOf(prog)
+	if err != nil {
+		return true // Thaw says why
+	}
+	return wasmrt.FrozenOn(mod, state)
+}
+
 func (a *wasmMachine) Thaw(prog *program.Program, state []byte) (core.Value, error) {
 	mod, err := wasmrt.ModuleOf(prog)
 	if err != nil {

@@ -195,6 +195,22 @@ func sortTasks(ts []frozenTask) {
 	}
 }
 
+// FrozenOn says whether a frozen program was frozen on this module, and
+// so can be thawed on it. One frozen on another (a qoqi whose runtime or
+// generator changed since) is not: the runtime of flows plays it again
+// from its last stage instead. A state that cannot be read says yes:
+// Thaw says what is wrong with it.
+func FrozenOn(res *wasmgen.Result, state []byte) bool {
+	var f struct {
+		Format string `json:"format"`
+		Module string `json:"module"`
+	}
+	if err := json.Unmarshal(state, &f); err != nil || f.Format != FreezeFormat {
+		return true
+	}
+	return f.Module == ModuleID(res)
+}
+
 // Thaw makes a machine of a frozen program, ready to go on (Resume).
 func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*Machine, error) {
 	var f frozen

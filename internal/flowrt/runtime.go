@@ -1156,6 +1156,11 @@ func (r *Runtime) takeHeld(id string) error {
 		stopped.Status, stopped.Stopped = Stopped, err.Error()
 		return r.Store.Save(stopped)
 	}
+	if inst.State != nil && !thawable(chunk, inst.State) {
+		// Frozen by a qoqi whose machine was another: played again from
+		// its last stage, as a move to a new version is
+		return r.replayElsewhere(inst)
+	}
 	counts := copyCounts(inst.Counts)
 	tries := copyCounts(inst.Tries)
 	retried := copyMoments(inst.Retried)

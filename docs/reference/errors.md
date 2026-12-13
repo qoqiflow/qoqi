@@ -44,6 +44,7 @@ Every diagnostic has a code, and usually a suggestion that says the fix. `qoqi c
 | `F0101` | The instance did something its new version does not account for: a step's result was kept, and nothing asked for it again | Another fix, a migration, or a cancellation |
 | `F0102` | The new version asks a step otherwise than it was asked under the same key: the world answered a question the new code does not ask | |
 | `F0103` | The stage the instance is at is not in the newest version as it was, and no `migrate fn` takes an instance there | Cancel it, or serve the version it runs |
+| `F0104` | The instance was frozen by a qoqi whose machine was another (its runtime changed since), and cannot be played again from its last stage | Resume it, or cancel it |
 
 See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 

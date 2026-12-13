@@ -385,3 +385,37 @@ func (r *Runtime) AnswerByHand(id, key string, value json.RawMessage, nothing bo
 	}
 	return r.Store.PutResult(key, Kept{Data: data})
 }
+
+// ErrFrozenElsewhere is an instance frozen by a qoqi whose machine was
+// another, which cannot be played again from its last stage.
+const ErrFrozenElsewhere = "F0104"
+
+// replayElsewhere takes up an instance frozen by another machine: a qoqi
+// whose runtime or generator changed since. Its state cannot be thawed,
+// so it is taken back to its last stage, in the newest version, and run
+// again from there, as an instance that moves to a new version is: what
+// its steps did is found by their keys, what it drew given back. One
+// that cannot be (it passed a stage while other tasks of it ran, or the
+// newest version has not its stage) is stopped, for a person to look at.
+func (r *Runtime) replayElsewhere(inst *Instance) error {
+	stop := func(why string) error {
+		stopped := inst.copy()
+		stopped.Status, stopped.Stopped = Stopped, fmt.Sprintf("%s: it was frozen by another qoqi, and %s", ErrFrozenElsewhere, why)
+		return r.Store.Save(stopped)
+	}
+	if (inst.AtStage == nil && inst.Pass > 0) || (inst.AtStage != nil && inst.AtStage.Pass != inst.Pass) {
+		return stop("what it did since its last stage alone is not all kept: it passed a stage while other tasks of it ran")
+	}
+	w := inst.copy()
+	back, err := r.backToStage(inst, w)
+	if err != nil {
+		return err
+	}
+	if back == nil {
+		return stop("its stage is not in the newest version as it was, and no migrate fn takes it there")
+	}
+	if err := r.Store.Save(back); err != nil {
+		return err
+	}
+	return r.takeHeld(inst.ID)
+}
