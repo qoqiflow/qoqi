@@ -1,6 +1,6 @@
 # Qoqi Compilation Pipeline
 
-This document describes how Qoqi source code becomes luvm bytecode: the
+This document describes how Qoqi source code becomes a program to run: the
 stages, the packages that implement them, what each one consumes and produces,
 and the rules that hold across stages. Each stage has its own document with
 the details; this one is the map.
@@ -19,8 +19,9 @@ graph TD
     E -->|Desugaring| F[Desugared AST]
     F -->|Closure Analysis| G[Analyzed AST]
     G -->|IR Generation| H[Qoqi IR]
-    H -->|Bytecode Generation| I[luvm Chunk]
-    I -->|VM| J[Execution]
+    H -->|Deploy, run| I[program.Program]
+    I -->|wasmgen| J[WebAssembly module]
+    J -->|wasmrt, on wazero| K[Execution]
 ```
 
 The whole pipeline is driven by one function, `compiler.Compile`, which is what
@@ -40,12 +41,12 @@ The whole pipeline is driven by one function, `compiler.Compile`, which is what
 | `internal/types` | 3. Type checking | AST, table | `*types.Info` | |
 | `internal/monomorph` | 4. Monomorphization | AST, types | AST with concrete instances | [monomorphization.md](monomorphization.md) |
 | `internal/desugar` | 5. Desugaring | AST, types | simplified AST | [desugaring.md](desugaring.md) |
-| `internal/analysis` | 6. Closure analysis | AST, table | `*analysis.CaptureInfo` | [../closure-spec.md](../closures.md) |
+| `internal/analysis` | 6. Closure analysis | AST, table | `*analysis.CaptureInfo` | |
 | `internal/ir` | — | — | IR data structures and builder | |
 | `internal/irgen` | 7. IR generation | AST, captures | `*ir.Program` | [ir_generation.md](ir-generation.md) |
-| `internal/codegen` | 8. Bytecode generation | IR | `*vm.Chunk` | [bytecode_generation.md](bytecode-generation.md) |
-| `internal/compiler` | Driver | source text | `*compiler.Result` | this document |
-| `internal/vm` | Execution | chunk | result value | [../luvm.md](../vm.md) |
+| `internal/compiler` | Driver | source text | `*compiler.Result` (the IR, and the `program.Program` deployed) | this document |
+| `internal/wasmgen` | 8. WebAssembly generation | IR | a wasm module | [../wasm.md](../wasm.md) |
+| `internal/wasmrt` | Execution | module | result value | [../wasm.md](../wasm.md) |
 
 ---
 
@@ -251,19 +252,16 @@ locations and recovering to report several per file.
         calls, variadic calls and closures.
 *   **Details**: [ir_generation.md](ir-generation.md)
 
-### 8. Bytecode Generation (`internal/codegen`)
+### 8. WebAssembly Generation (`internal/wasmgen`)
 
-**Goal**: Turn the IR into a chunk the VM can execute.
+**Goal**: Turn the IR into a WebAssembly module, which runs against the
+runtime in C (`internal/wasmrt/runtime`).
 
-*   **Input**: `*ir.Program`, names of the host functions
-*   **Output**: `*vm.Chunk`
-*   **Key Responsibilities**:
-    *   Assign physical registers, reusing them for short-lived values.
-    *   Build the constant pool, string pool and function table.
-    *   Lay out basic blocks and resolve jumps.
-    *   Attach source positions to instructions, for runtime errors and for the console to show where an instance is.
-    *   Enforce the limits of the bytecode format.
-*   **Details**: [bytecode_generation.md](bytecode-generation.md)
+*   **Input**: `*ir.Program`, as `program.Program` holds it once deployed
+*   **Output**: a module, made where the program runs and kept
+    (`wasmrt.ModuleOf`): the daemon compiles what it is deployed, not what
+    the compiler made
+*   **Details**: [wasm.md](../wasm.md)
 
 ---
 

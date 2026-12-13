@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qoqiflow/qoqi/internal/codegen"
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowd"
@@ -115,7 +114,7 @@ func packageOf(file string) (*flowd.Package, []string, error) {
 		onlyMain := true
 		for _, d := range errs.Diagnostics {
 			said = append(said, d.String())
-			if d.Severity == errors.SeverityError && d.Code != codegen.ErrMissingMain {
+			if d.Severity == errors.SeverityError && d.Code != compiler.ErrMissingMain {
 				onlyMain = false
 			}
 		}

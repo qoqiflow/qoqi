@@ -13,8 +13,9 @@ import (
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/memguard"
 	"github.com/qoqiflow/qoqi/internal/parser"
+	qprogram "github.com/qoqiflow/qoqi/internal/program"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 	"github.com/qoqiflow/qoqi/internal/token"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // TestMain guards the tests: they run a Qoqi program, the formatter, and
@@ -46,7 +47,7 @@ fn main() -> Int {
 
 var (
 	compileDriver sync.Once
-	driverChunk   *vm.Chunk
+	driverChunk   *qprogram.Program
 	driverErrors  string
 )
 
@@ -56,7 +57,7 @@ func format(t testing.TB, src string) (tidy, problem string) {
 	t.Helper()
 	compileDriver.Do(func() {
 		errs := errors.NewHandler()
-		driverChunk = compiler.Compile(driver, "driver.qi", errs).Chunk
+		driverChunk = compiler.Compile(driver, "driver.qi", errs).Program
 		for _, d := range errs.Diagnostics {
 			driverErrors += d.String() + "\n"
 		}
@@ -66,7 +67,7 @@ func format(t testing.TB, src string) (tidy, problem string) {
 	}
 
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
 	machine.SetInput(strings.NewReader(src))
 	machine.SetArgs([]string{fmt.Sprint(len(src))})

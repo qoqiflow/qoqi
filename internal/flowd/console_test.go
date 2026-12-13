@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	lerrors "github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowd"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // What the console asks of the daemon: the program described, starts
@@ -340,7 +340,7 @@ func TestWhereAnInstanceWaits(t *testing.T) {
 	if task.Task != "0" || task.Waiting != "suspendFor" || task.Until < time.Now().Add(59*time.Minute).UnixMilli() {
 		t.Errorf("task 0 waits for the clock, an hour from now: %+v", task)
 	}
-	var own []vm.PlaceFrame
+	var own []core.PlaceFrame
 	for _, f := range task.Frames {
 		if f.File == file {
 			own = append(own, f)

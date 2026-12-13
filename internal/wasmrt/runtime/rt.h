@@ -18,7 +18,7 @@ typedef u64 Value;
 #define IMPORT(mod, name) __attribute__((import_module(#mod), import_name(#name)))
 #define NULLPTR ((void *)0)
 
-// ---- Values: NaN-boxed, exactly as internal/vm/value.go ----
+// ---- Values: NaN-boxed, as internal/wasmgen/lower.go writes them ----
 
 #define EXP_MASK 0x7FF0000000000000ULL
 #define TAG_MASK 0x000F000000000000ULL
@@ -224,6 +224,7 @@ Array *array_of(Value v);
 Object *object_of(Value v);
 Func *func_of(Value v);
 u32 string_runes(String *s);
+void positions_forget(void);
 int string_eq(String *a, String *b);
 int string_cmp(String *a, String *b);
 Shape *root_shape(String *type, int variant, String *of, String *shown);

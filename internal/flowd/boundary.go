@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/core"
 )
 
 // Plain writes data as the program holds it, "$type" and all, in the
@@ -152,8 +152,8 @@ func (b Boundary) Args(step string, args json.RawMessage) (json.RawMessage, erro
 // returns, and the undo it gave against the parameter of the step its
 // declaration names: as the program's data. What does not fit is a
 // panic of the step, saying where.
-func (b Boundary) Answer(step, undo string, a vm.Answer) vm.Answer {
-	if a.Outcome != vm.Answered {
+func (b Boundary) Answer(step, undo string, a core.Answer) core.Answer {
+	if a.Outcome != core.Answered {
 		return a
 	}
 	s := b.Schema.Step(step)
@@ -174,14 +174,14 @@ func (b Boundary) Answer(step, undo string, a vm.Answer) vm.Answer {
 	}
 	value, err := read(a.Value, s.Returns, name)
 	if err != nil {
-		return vm.Answer{Outcome: vm.Failed, Reason: "what the application answered does not fit: " + err.Error()}
+		return core.Answer{Outcome: core.Failed, Reason: "what the application answered does not fit: " + err.Error()}
 	}
 	a.Value = value
 	if a.Undo != nil && undo != "" {
 		if u := b.Schema.Step(undo); u != nil && len(u.Params) == 1 {
 			undone, err := read(a.Undo, u.Params[0].Type, "the undo of "+name)
 			if err != nil {
-				return vm.Answer{Outcome: vm.Failed, Reason: "what the application answered does not fit: " + err.Error()}
+				return core.Answer{Outcome: core.Failed, Reason: "what the application answered does not fit: " + err.Error()}
 			}
 			a.Undo = undone
 		}

@@ -4,7 +4,8 @@
 //
 // The modules are ordinary Qoqi source, in lib/. What they cannot do in
 // Qoqi they declare with `extern fn`; those functions are the natives of
-// the virtual machine (internal/vm/native_*.go).
+// the machine (internal/natives, and internal/wasmrt for those that need
+// the program's memory).
 package stdlib
 
 import (

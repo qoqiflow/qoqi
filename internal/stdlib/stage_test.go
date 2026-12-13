@@ -8,7 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	qprogram "github.com/qoqiflow/qoqi/internal/program"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 )
 
 // A flow taken up from a stage, from its variables alone: the program is
@@ -22,13 +23,13 @@ type pass struct {
 	printed int // how much the program had printed when it passed
 }
 
-func passes(t *testing.T, chunk *vm.Chunk, flow, fields string) (string, []pass) {
+func passes(t *testing.T, chunk *qprogram.Program, flow, fields string) (string, []pass) {
 	t.Helper()
 	var out bytes.Buffer
 	var kept []pass
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
-	machine.SetOnStage(func(m *vm.VM, name string) error {
+	machine.SetOnStage(func(m *runtest.Runner, name string) error {
 		vars, err := m.StageData()
 		if err != nil {
 			t.Fatalf("stage %s: %v", name, err)
@@ -54,7 +55,7 @@ func expectTakenUpAtEveryStage(t *testing.T, src, flow, fields string, want ...s
 	}
 	for k, p := range kept {
 		var out bytes.Buffer
-		machine := vm.NewVM()
+		machine := runtest.NewRunner(t)
 		machine.SetOutput(&out)
 		if _, err := machine.StartAtStage(chunk, flow+".run", p.stage, p.vars); err != nil {
 			t.Fatalf("taken up at pass %d, stage %s: %v\n%s", k+1, p.stage, err, out.String())
@@ -150,14 +151,14 @@ impl Flow<Int> for One {
 }
 fn main() {}
 `)
-	if _, err := vm.NewVM().StartAtStage(chunk, "One.run", "half", map[string]json.RawMessage{"self": json.RawMessage(`{"$type": "One", "n": 1}`)}); err == nil || !strings.Contains(err.Error(), "x, which is not given") {
+	if _, err := runtest.NewRunner(t).StartAtStage(chunk, "One.run", "half", map[string]json.RawMessage{"self": json.RawMessage(`{"$type": "One", "n": 1}`)}); err == nil || !strings.Contains(err.Error(), "x, which is not given") {
 		t.Errorf("expected the missing variable named, got %v", err)
 	}
-	if _, err := vm.NewVM().StartAtStage(chunk, "One.run", "whole", nil); err == nil || !strings.Contains(err.Error(), "has no stage whole") {
+	if _, err := runtest.NewRunner(t).StartAtStage(chunk, "One.run", "whole", nil); err == nil || !strings.Contains(err.Error(), "has no stage whole") {
 		t.Errorf("expected the missing stage named, got %v", err)
 	}
-	result, err := vm.NewVM().StartAtStage(chunk, "One.run", "half", map[string]json.RawMessage{"self": json.RawMessage(`{"$type": "One", "n": 1}`), "x": json.RawMessage(`21`)})
-	if err != nil || result.AsInt() != 21 {
+	result, err := runtest.NewRunner(t).StartAtStage(chunk, "One.run", "half", map[string]json.RawMessage{"self": json.RawMessage(`{"$type": "One", "n": 1}`), "x": json.RawMessage(`21`)})
+	if err != nil || result != int64(21) {
 		t.Errorf("expected 21, got %v %v", result, err)
 	}
 }
@@ -179,17 +180,17 @@ impl Flow<Int> for Two {
 }
 fn main() {}
 `)
-	data, err := vm.SerializeChunk(chunk)
+	data, err := chunk.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := vm.DeserializeChunk(data)
+	loaded, err := qprogram.Decode(data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var shape map[string]string
-	for _, proto := range loaded.Prototypes {
-		for _, stage := range proto.Stages {
+	for _, fn := range loaded.Manifest.Functions {
+		for _, stage := range fn.Stages {
 			if stage.Name == "second" {
 				shape = stage.Shape
 			}
@@ -198,9 +199,9 @@ fn main() {}
 	if got := fmt.Sprint(shape); got != "map[self:Two self.n:Int x:Int]" {
 		t.Errorf("the shape of stage second: %s", got)
 	}
-	result, err := vm.NewVM().StartAtStage(loaded, "Two.run", "second", map[string]json.RawMessage{
+	result, err := runtest.NewRunner(t).StartAtStage(loaded, "Two.run", "second", map[string]json.RawMessage{
 		"self": json.RawMessage(`{"$type": "Two", "n": 5}`), "x": json.RawMessage(`10`)})
-	if err != nil || result.AsInt() != 11 {
+	if err != nil || result != int64(11) {
 		t.Errorf("expected 11 from the bytecode read back, got %v %v", result, err)
 	}
 }

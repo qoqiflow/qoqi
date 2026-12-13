@@ -450,6 +450,7 @@ EXPORT(rt_collect) void rt_collect(void) {
 	drain();
 
 	// Sweep, joining free neighbours
+	positions_forget();
 	for (u32 i = 0; i < CLASSES; i++) {
 		free_lists[i] = 0;
 	}

@@ -111,7 +111,7 @@ func (f *lfn) newBlock() *block {
 	return b
 }
 
-// ---- Boxed values, as internal/vm/value.go ----
+// ---- Boxed values, as runtime/rt.h has them ----
 
 const (
 	nanBase    = 0x7FF0000000000000
@@ -470,7 +470,10 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 			name, _ := c.Val.(string)
 			i, ok := l.g.funcIndex[name]
 			if !ok {
-				return fmt.Errorf("unsupported by the wasm backend: the host function %s as a value", name)
+				var err error
+				if i, err = l.g.hostValue(name); err != nil {
+					return err
+				}
 			}
 			l.rt(d, "rt_func_value", raw(i))
 			return nil
@@ -481,7 +484,10 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 			name, _ := c.Val.(string)
 			i, ok := l.g.funcIndex[name]
 			if !ok {
-				return fmt.Errorf("unsupported by the wasm backend: the host function %s as a value", name)
+				var err error
+				if i, err = l.g.hostValue(name); err != nil {
+					return err
+				}
 			}
 			l.rt(d, "rt_func_value", raw(i))
 			return nil

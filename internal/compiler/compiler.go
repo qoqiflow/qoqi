@@ -4,13 +4,13 @@ package compiler
 
 import (
 	"fmt"
+	"github.com/qoqiflow/qoqi/internal/token"
 	"os"
 	"runtime/debug"
 	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/analysis"
 	"github.com/qoqiflow/qoqi/internal/ast"
-	"github.com/qoqiflow/qoqi/internal/codegen"
 	"github.com/qoqiflow/qoqi/internal/desugar"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowlock"
@@ -19,12 +19,12 @@ import (
 	"github.com/qoqiflow/qoqi/internal/irgen"
 	"github.com/qoqiflow/qoqi/internal/modules"
 	"github.com/qoqiflow/qoqi/internal/monomorph"
+	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/parser"
 	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/resolve"
 	"github.com/qoqiflow/qoqi/internal/stdlib"
 	"github.com/qoqiflow/qoqi/internal/types"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // Error codes for the compiler driver
@@ -45,10 +45,6 @@ type Result struct {
 
 	// IR is the intermediate representation.
 	IR *ir.Program
-
-	// Chunk is the executable bytecode. It is nil unless the whole
-	// pipeline succeeded.
-	Chunk *vm.Chunk
 
 	// Program is the program as it is deployed and run (its IR, its
 	// manifest, its lines), when the whole pipeline succeeded.
@@ -300,10 +296,8 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	}
 	result.IR.Hosts = hostFunctions(prog)
 
-	// 8. Bytecode generation
-	backend := codegen.NewGenerator(result.IR, hostFunctions(prog), errs)
-	backend.SetSourceLines(lines)
-	chunk := backend.Generate()
+	// 8. The entry point
+	checkEntryPoint(result.IR, errs)
 	if failed() {
 		return result
 	}
@@ -311,12 +305,9 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	// The types the tests of the program as it is compiled name
 	told.tell(typeInfo, true, new(bool))
 	if len(told.decls) > 0 {
-		chunk.Types = told.decls
 		result.IR.Types = told.decls
 	}
-	chunk.Held, chunk.Traits = told.held, told.traits
 	result.IR.Held, result.IR.Traits = told.held, told.traits
-	result.Chunk = chunk
 	entry := file
 	result.Program = program.New(result.IR, func(file string, n int) (string, bool) {
 		if text, ok := errs.SourceLine(file, n); ok {
@@ -325,7 +316,6 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 		text, ok := lines[n]
 		return text, ok && file == entry
 	})
-	codegen.Keep(result.Program, chunk)
 	return result
 }
 
@@ -394,7 +384,7 @@ func giveShowMethods(prog *ast.Program) {
 			continue
 		}
 		if template == nil {
-			src := "impl T { pub fn " + vm.ShowMethod + "() -> String { return self." + types.MethodShow + "(); } }"
+			src := "impl T { pub fn " + ir.ShowMethod + "() -> String { return self." + types.MethodShow + "(); } }"
 			parsed := parser.Parse(src, "<show>", errors.NewHandler())
 			template = parsed.Decls[0].(*ast.ImplDecl).Methods[0]
 		}
@@ -416,7 +406,7 @@ func giveEqualMethods(prog *ast.Program) {
 			continue
 		}
 		if template == nil {
-			src := "impl T { pub fn " + vm.EqualMethod + "(other: Self) -> Bool { return self.equals(other); } }"
+			src := "impl T { pub fn " + ir.EqualMethod + "(other: Self) -> Bool { return self.equals(other); } }"
 			parsed := parser.Parse(src, "<equal>", errors.NewHandler())
 			template = parsed.Decls[0].(*ast.ImplDecl).Methods[0]
 		}
@@ -496,7 +486,7 @@ func withStandardLibrary(opts Options) Options {
 // that was given a native function of that name.
 func checkExterns(prog *ast.Program, hosted func(string) bool, errs *errors.Handler, lines map[int]string) {
 	for _, fn := range prog.Externs {
-		if vm.IsNative(fn.Name) || (hosted != nil && hosted(fn.Name)) {
+		if natives.Known(fn.Name) || (hosted != nil && hosted(fn.Name)) {
 			continue
 		}
 		errs.ReportErrorWithSuggestion(ErrUnknownExtern,
@@ -520,4 +510,24 @@ func hostFunctions(prog *ast.Program) []string {
 		names = append(names, fn.Name)
 	}
 	return names
+}
+
+// ErrMissingMain is a program without a main a run can start from.
+const ErrMissingMain = "E6006"
+
+// checkEntryPoint says whether the program has a main a run starts from:
+// one without parameters.
+func checkEntryPoint(prog *ir.Program, errs *errors.Handler) {
+	for _, fn := range prog.Functions {
+		if fn.Name != "main" {
+			continue
+		}
+		if n := len(fn.Params); n != 0 {
+			errs.ReportErrorWithSuggestion(ErrMissingMain, fmt.Sprintf("'main' must not take parameters, it has %d", n),
+				"Declare it as: fn main() -> Int { ... }", token.Token{EndPos: token.Position{Col: 1}}, nil)
+		}
+		return
+	}
+	errs.ReportErrorWithSuggestion(ErrMissingMain, "program has no 'main' function",
+		"Add an entry point: fn main() -> Int { return 0; }", token.Token{EndPos: token.Position{Col: 1}}, nil)
 }

@@ -8,11 +8,13 @@ import (
 
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	_ "github.com/qoqiflow/qoqi/internal/inspect" // The natives of std.compiler
+	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/parser"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 	"github.com/qoqiflow/qoqi/internal/stdlib"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // run compiles and runs a program that uses the library. imports are the
@@ -31,10 +33,7 @@ func run(t *testing.T, imports, body, input string) (string, error) {
 	}
 
 	var out bytes.Buffer
-	machine := vm.NewVM()
-	machine.SetOutput(&out)
-	machine.SetInput(strings.NewReader(input))
-	_, err := machine.Exec(result.Chunk)
+	_, err := runtest.Run(t, result.Program, runtest.Options{Out: &out, In: strings.NewReader(input)})
 	return out.String(), err
 }
 
@@ -76,7 +75,7 @@ func expectFailure(t *testing.T, imports, body, want string) {
 func expectFailureInProgram(t *testing.T, imports, body, want, source string) {
 	t.Helper()
 	_, err := run(t, imports, body, "")
-	failure, ok := err.(*vm.RuntimeError)
+	failure, ok := err.(*core.RuntimeError)
 	if !ok || !strings.Contains(failure.Message, want) {
 		t.Fatalf("expected a runtime error containing %q, got %v", want, err)
 	}
@@ -137,11 +136,11 @@ func TestExternsMatchNatives(t *testing.T) {
 	}
 
 	for name := range declared {
-		if !vm.IsNative(name) {
-			t.Errorf("%s is declared with extern fn but the virtual machine has no such native", name)
+		if !natives.Known(name) {
+			t.Errorf("%s is declared with extern fn but the machine has no such native", name)
 		}
 	}
-	for _, name := range vm.NativeNames() {
+	for _, name := range natives.Names() {
 		if declared[name] == nil {
 			t.Errorf("the native %s is not declared by any module of the library", name)
 		}

@@ -5,9 +5,9 @@ import (
 	"sort"
 
 	"github.com/qoqiflow/qoqi/internal/ast"
+	"github.com/qoqiflow/qoqi/internal/ir"
 	"github.com/qoqiflow/qoqi/internal/resolve"
 	"github.com/qoqiflow/qoqi/internal/types"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // The types the runtime is told of.
@@ -31,8 +31,8 @@ const reflectPrefix = types.ReflectPrefix
 type teller struct {
 	prog   *ast.Program
 	made   int
-	decls  map[string]*vm.TypeDecl
-	held   map[string]*vm.HeldDecl
+	decls  map[string]*ir.TypeDecl
+	held   map[string]*ir.HeldDecl
 	traits map[string]string
 }
 
@@ -84,7 +84,7 @@ func (t *teller) tell(info *types.Info, shapes bool, callers *bool) bool {
 	}
 
 	if t.decls == nil {
-		t.decls = make(map[string]*vm.TypeDecl, len(codes))
+		t.decls = make(map[string]*ir.TypeDecl, len(codes))
 	}
 	for _, code := range codes {
 		d := info.Declared[code]
@@ -92,7 +92,7 @@ func (t *teller) tell(info *types.Info, shapes bool, callers *bool) bool {
 		if told := t.decls[code]; told != nil && (told.Looked || !looked) {
 			continue
 		}
-		decl := &vm.TypeDecl{
+		decl := &ir.TypeDecl{
 			Code:   d.Code,
 			Name:   d.Name,
 			Args:   d.Args,
@@ -107,7 +107,7 @@ func (t *teller) tell(info *types.Info, shapes bool, callers *bool) bool {
 			fields = structFields(prog, d.Name)
 		}
 		for i, field := range d.Fields {
-			f := vm.FieldDecl{
+			f := ir.FieldDecl{
 				Name:    field.Name,
 				Code:    field.Code,
 				Private: field.Private,
@@ -122,13 +122,13 @@ func (t *teller) tell(info *types.Info, shapes bool, callers *bool) bool {
 			decl.Fields = append(decl.Fields, f)
 		}
 		for _, variant := range d.Variants {
-			decl.Variants = append(decl.Variants, vm.VariantDecl{Name: variant.Name, Values: variant.Values})
+			decl.Variants = append(decl.Variants, ir.VariantDecl{Name: variant.Name, Values: variant.Values})
 		}
 		for _, m := range d.Methods {
 			if !looked {
 				break
 			}
-			method := vm.MethodDecl{
+			method := ir.MethodDecl{
 				Name:    m.Name,
 				Returns: m.Returns,
 				Static:  m.Static,
@@ -137,7 +137,7 @@ func (t *teller) tell(info *types.Info, shapes bool, callers *bool) bool {
 				Trait:   m.Trait,
 			}
 			for _, p := range m.Params {
-				method.Params = append(method.Params, vm.ParamDecl{Name: p.Name, Code: p.Code})
+				method.Params = append(method.Params, ir.ParamDecl{Name: p.Name, Code: p.Code})
 			}
 			// What is not pub is called only in its module, or in the
 			// program's own, as written
@@ -165,16 +165,16 @@ func (t *teller) tell(info *types.Info, shapes bool, callers *bool) bool {
 func (t *teller) hold(info *types.Info) {
 	for name, h := range info.Held {
 		if t.held == nil {
-			t.held = make(map[string]*vm.HeldDecl)
+			t.held = make(map[string]*ir.HeldDecl)
 		}
-		decl := &vm.HeldDecl{Name: h.Name, Params: h.Params, Enum: h.Enum}
+		decl := &ir.HeldDecl{Name: h.Name, Params: h.Params, Enum: h.Enum}
 		for _, f := range h.Fields {
-			decl.Fields = append(decl.Fields, vm.HeldValue{Name: f.Name, Code: f.Code})
+			decl.Fields = append(decl.Fields, ir.HeldValue{Name: f.Name, Code: f.Code})
 		}
 		for _, v := range h.Variants {
-			variant := vm.HeldVariant{Name: v.Name}
+			variant := ir.HeldVariant{Name: v.Name}
 			for _, value := range v.Values {
-				variant.Values = append(variant.Values, vm.HeldValue{Name: value.Name, Code: value.Code})
+				variant.Values = append(variant.Values, ir.HeldValue{Name: value.Name, Code: value.Code})
 			}
 			decl.Variants = append(decl.Variants, variant)
 		}
@@ -310,8 +310,8 @@ func structOf(t types.Type) string {
 // as many as it has parameters (the runtime has counted them). It tests
 // the value and each argument against its type, as `is` does, before it
 // casts them: [true, what the method returns], or [false, which was not]:
-// the position of an argument, vm.CallerTarget for the value, or
-// vm.CallerUntestable when a type cannot be tested, which nothing then calls.
+// the position of an argument, ir.CallerTarget for the value, or
+// ir.CallerUntestable when a type cannot be tested, which nothing then calls.
 //
 //	fn __reflect.4(target: Any, arguments: [Any]) -> [Any] {
 //	    if !(target is Box<Int>) { return [false, -1]; }
@@ -353,7 +353,7 @@ func methodCaller(name string, d *types.Declared, m types.DeclaredMethod) *ast.F
 		testable = testable && param.Testable
 	}
 	if !testable {
-		return caller([]ast.Stmt{answer(truth(false), number(vm.CallerUntestable))})
+		return caller([]ast.Stmt{answer(truth(false), number(ir.CallerUntestable))})
 	}
 
 	var body []ast.Stmt
@@ -373,7 +373,7 @@ func methodCaller(name string, d *types.Declared, m types.DeclaredMethod) *ast.F
 	if m.Static {
 		callee = &ast.Ident{BaseNode: at, Name: m.Callee, TypeArgs: m.TypeArgs}
 	} else {
-		check(ident("target"), (&ast.Cloner{}).Type(d.Self), vm.CallerTarget)
+		check(ident("target"), (&ast.Cloner{}).Type(d.Self), ir.CallerTarget)
 		callee = &ast.MemberExpr{BaseNode: at, Expr: &ast.CastExpr{BaseNode: at, Expr: ident("target"), Type: (&ast.Cloner{}).Type(d.Self)}, Name: m.Name}
 	}
 	var args []ast.Expr

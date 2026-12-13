@@ -177,16 +177,48 @@ u32 string_runes(String *s) {
 	return (u32)s->runes;
 }
 
+// Where the last position asked of a text outside ASCII was: a text read
+// in order, or by pieces near each other, is walked from there and not
+// from its start. A collection forgets it, the text's place possibly given
+// to another.
+static String *pos_text;
+static u32 pos_rune, pos_byte;
+
+void positions_forget(void) { pos_text = 0; }
+
 // The byte where the character at a position starts; the length for the
 // end.
 u32 string_offset(String *s, u32 i) {
 	if ((u32)s->runes == s->len) {
 		return i < s->len ? i : s->len;
 	}
-	u32 n = 0;
-	for (u32 b = 0; b < s->len; b++) {
+	u32 n = 0, b = 0;
+	if (s == pos_text && pos_byte <= s->len) {
+		if (i >= pos_rune) {
+			n = pos_rune;
+			b = pos_byte;
+		} else if (i > pos_rune / 2) {
+			// Nearer from there, backwards
+			n = pos_rune;
+			b = pos_byte;
+			while (n > i && b > 0) {
+				b--;
+				while (b > 0 && (s->data[b] & 0xC0) == 0x80) {
+					b--;
+				}
+				n--;
+			}
+			pos_rune = n;
+			pos_byte = b;
+			return b;
+		}
+	}
+	for (; b < s->len; b++) {
 		if ((s->data[b] & 0xC0) != 0x80) {
 			if (n == i) {
+				pos_text = s;
+				pos_rune = n;
+				pos_byte = b;
 				return b;
 			}
 			n++;

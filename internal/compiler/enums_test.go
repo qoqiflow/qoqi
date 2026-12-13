@@ -521,11 +521,11 @@ func TestConstantsAreNotInTheBytecode(t *testing.T) {
 	if errs.HasErrors() {
 		t.Fatalf("unexpected diagnostics: %v", errs.Diagnostics)
 	}
-	if len(result.Chunk.Prototypes) != 1 || result.Chunk.Prototypes[0].Name != "main" {
-		t.Errorf("expected main to be the only function, got %v", result.Chunk.Prototypes)
+	if len(result.IR.Functions) != 1 || result.IR.Functions[0].Name != "main" {
+		t.Errorf("expected main to be the only function, got %d", len(result.IR.Functions))
 	}
 	// The unused text was never put in the program
-	for _, s := range result.Chunk.StringPool {
+	for _, s := range stringsOf(result) {
 		if s == "n" {
 			t.Error("did not expect the value of an unused constant in the string pool")
 		}
@@ -558,7 +558,7 @@ func TestEnumAndConstantErrors(t *testing.T) {
 			if !errs.HasErrors() {
 				t.Fatal("expected a diagnostic, got none")
 			}
-			if result.Chunk != nil {
+			if result.Program != nil {
 				t.Error("expected no bytecode for a rejected program")
 			}
 			d := errs.Diagnostics[0]

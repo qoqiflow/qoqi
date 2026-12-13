@@ -3,15 +3,20 @@ package wasmrt
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	qerrors "github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
-// sameAsVM runs a program on the VM and on wasm: both must print the same
-// and fail the same way.
+// sameAsVM runs a program on wasm: it must print what the VM printed, and
+// fail as it did, kept in testdata/asthevm by the name of the test and
+// the number of the program in it, from when the VM was there to ask.
+var asked = map[string]int{}
+
 func sameAsVM(t *testing.T, src string) {
 	t.Helper()
 	errs := qerrors.NewHandler()
@@ -19,22 +24,29 @@ func sameAsVM(t *testing.T, src string) {
 	if errs.HasErrors() {
 		t.Fatalf("compiling: %v", errs.Diagnostics)
 	}
-	var vmOut bytes.Buffer
-	machine := vm.NewVM()
-	machine.SetOutput(&vmOut)
-	_, vmErr := machine.Exec(res.Chunk)
+	asked[t.Name()]++
+	base := filepath.Join("testdata", "asthevm", fmt.Sprintf("%s.%d", t.Name(), asked[t.Name()]))
+	wantOut, err := os.ReadFile(base + ".out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantErr, _ := os.ReadFile(base + ".err")
 
-	mod, err := Generate(res, nil)
+	mod, err := Generate(res.IR, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var wasmOut bytes.Buffer
 	_, wasmErr := RunMain(context.Background(), mod, Config{Out: &wasmOut, SourceLine: errs.SourceLine})
-	if vmOut.String() != wasmOut.String() {
-		t.Errorf("the VM printed\n%s\nwasm printed\n%s", vmOut.String(), wasmOut.String())
+	if string(wantOut) != wasmOut.String() {
+		t.Errorf("the VM printed\n%s\nwasm printed\n%s", wantOut, wasmOut.String())
 	}
-	if (vmErr == nil) != (wasmErr == nil) || (vmErr != nil && vmErr.Error() != wasmErr.Error()) {
-		t.Errorf("the VM failed with\n%v\nwasm with\n%v", vmErr, wasmErr)
+	got := ""
+	if wasmErr != nil {
+		got = wasmErr.Error()
+	}
+	if got != string(wantErr) {
+		t.Errorf("the VM failed with\n%s\nwasm with\n%s", wantErr, got)
 	}
 }
 

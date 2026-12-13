@@ -1,5 +1,5 @@
 // The natives of std.strings the runtime does itself, as
-// internal/vm/native_strings.go does them. Each gives the word 0 for what
+// internal/natives does the others. Each gives the word 0 for what
 // it leaves to the host: a text with characters outside ASCII where what
 // Go's unicode package says matters (case, spaces), and the failures,
 // whose messages are the VM's.

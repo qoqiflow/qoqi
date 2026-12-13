@@ -10,7 +10,7 @@
 // and their results are copied back; what they keep between calls (the
 // servers they opened, the databases, what failed last) is in the Context
 // of the program, which the machine makes. The WebAssembly backend
-// (internal/wasmrt) calls them so; the VM has its own, internal/vm.
+// (internal/wasmrt) calls them so.
 //
 // The type checker has verified the arguments against the declaration, but
 // the natives check them again: what calls them may not have.
@@ -135,6 +135,65 @@ func register(prefix string, list ...Native) {
 // runs: one that needs what this package cannot import.
 func Register(name string, args int, fn func(c *Context, args []Value) (Value, error)) {
 	table[name] = Native{Name: name, Args: args, Fn: fn}
+}
+
+// ofTheMachine are the externs of the standard library the machine
+// carries out itself (internal/wasmrt and its runtime): they change the
+// program's own values in place, look at its types, or run its tasks.
+var ofTheMachine = map[string]bool{
+	"std.arrays.cutAll":            true,
+	"std.arrays.cutAt":             true,
+	"std.arrays.cutLast":           true,
+	"std.arrays.putAt":             true,
+	"std.dict.find":                true,
+	"std.dict.indexDrop":           true,
+	"std.dict.indexPut":            true,
+	"std.dict.indexed":             true,
+	"std.flow.deliver":             true,
+	"std.flow.deliverUndone":       true,
+	"std.flow.noteUndo":            true,
+	"std.flow.watchInstance":       true,
+	"std.json.typed":               true,
+	"std.json.untyped":             true,
+	"std.reflect.annotationMakers": true,
+	"std.reflect.callerOf":         true,
+	"std.reflect.codeOf":           true,
+	"std.reflect.defaultMaker":     true,
+	"std.reflect.defaultMakers":    true,
+	"std.reflect.fieldsOf":         true,
+	"std.reflect.get":              true,
+	"std.reflect.identical":        true,
+	"std.reflect.invoked":          true,
+	"std.reflect.kindOf":           true,
+	"std.reflect.look":             true,
+	"std.reflect.make":             true,
+	"std.reflect.methodsOf":        true,
+	"std.reflect.partsOf":          true,
+	"std.reflect.traitsOf":         true,
+	"std.reflect.valueCode":        true,
+	"std.reflect.variant":          true,
+	"std.reflect.variantsOf":       true,
+	"std.reflect.writtenOf":        true,
+	"std.result.callers":           true,
+	"std.result.failure":           true,
+	"std.result.outcome":           true,
+	"std.result.protect":           true,
+	"std.task.alive":               true,
+	"std.task.fault":               true,
+	"std.task.resume":              true,
+	"std.task.running":             true,
+	"std.task.spawn":               true,
+	"std.task.suspend":             true,
+	"std.task.suspendFor":          true,
+	"std.task.watchTask":           true,
+	"std.task.yield":               true,
+}
+
+// Known says whether an extern of that name is carried out: by a native
+// here, or by the machine.
+func Known(name string) bool {
+	_, ok := table[name]
+	return ok || ofTheMachine[name]
 }
 
 // Has says whether there is a native of that name.
@@ -517,3 +576,10 @@ func isTrue(v Value) bool {
 }
 
 func nowMillis() int64 { return time.Now().UnixMilli() }
+
+// Args is how many arguments a native takes, and whether there is one of
+// that name.
+func Args(name string) (int, bool) {
+	n, ok := table[name]
+	return n.Args, ok
+}

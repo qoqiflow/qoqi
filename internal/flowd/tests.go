@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	qerrors "github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowtest" // the trials of std.flow
 	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/testrun"
-	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmrt"
 )
 
@@ -35,10 +35,10 @@ const (
 // what it prints is written to out, it reads in (nothing, for none), and
 // nothing of the process is its, not the signals. It is stopped once ctx
 // is done.
-func runQuietly(ctx context.Context, prog *program.Program, out io.Writer, in string, file string, args []string) (vm.Value, error) {
+func runQuietly(ctx context.Context, prog *program.Program, out io.Writer, in string, file string, args []string) (core.Value, error) {
 	mod, err := wasmrt.ModuleOf(prog)
 	if err != nil {
-		return vm.NewNull(), err
+		return core.NewNull(), err
 	}
 	nat := natives.NewContext()
 	nat.Out = out
@@ -50,7 +50,7 @@ func runQuietly(ctx context.Context, prog *program.Program, out io.Writer, in st
 		HeapLimit: testHeap, MaxDepth: 10_000,
 	})
 	if err != nil {
-		return vm.NewNull(), err
+		return core.NewNull(), err
 	}
 	defer machine.Close()
 	defer flowtest.Release(machine)

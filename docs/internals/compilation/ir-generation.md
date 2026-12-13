@@ -1,6 +1,6 @@
 # IR Generation Specification
 
-This document describes how the desugared AST is translated into Qoqi IR, the last stage that works on the AST. It follows desugaring and closure analysis in the [compilation pipeline](pipeline.md); its output is consumed by [bytecode generation](bytecode-generation.md).
+This document describes how the desugared AST is translated into Qoqi IR, the last stage that works on the AST. It follows desugaring and closure analysis in the [compilation pipeline](pipeline.md); its output is consumed by [the WebAssembly backend](../wasm.md).
 
 The IR data structures are in `internal/ir`, the translation in `internal/irgen`.
 
@@ -17,7 +17,7 @@ type Instruction struct {
 }
 ```
 
-*   **Registers are virtual and unlimited.** `%v1`, `%v2`, ... are numbered per function. Mapping them to the VM's registers is the backend's job.
+*   **Registers are virtual and unlimited.** `%v1`, `%v2`, ... are numbered per function. Mapping them to locals of WebAssembly is the backend's job.
 *   **Registers are not single-assignment.** A variable keeps one register for its whole life and assignments write to it again. There are no phi nodes. This keeps generation direct; the backend recovers the lifetime information it needs.
 *   **Constants** carry a type tag that tells the backend how to load them: `Int`, `Float`, `Bool`, `Null`, `String`, `FuncRef` (the name of a function), `Upvalue` (an upvalue index, only as a closure capture).
 
@@ -51,7 +51,7 @@ b2:
 | Arrays | `NEW_ARRAY capacity`, `GET_INDEX arr, i`, `SET_INDEX arr, i, value`, `LEN value`, `PUSH arr, value` |
 | Closures | `MAKE_CLOSURE fn, captures...`, `LOAD_UPVALUE i`, `STORE_UPVALUE i, value`, `CLOSE_UPVALUES regs...` |
 
-`AND`, `OR` and `CALL_TRAIT` exist in the instruction set but are not produced: short-circuit operators become branches and method calls become a field read plus a call. The backend rejects them (`E6004`).
+`AND`, `OR` and `CALL_TRAIT` exist in the instruction set but are not produced: short-circuit operators become branches and method calls become a field read plus a call. The backend rejects them.
 
 ## Functions
 
@@ -136,7 +136,7 @@ exit:                            index = index + 1
 
 `break` and `continue` jump to the exit and condition blocks of the innermost loop, tracked on a loop stack. Outside a loop they are `E5005`.
 
-**Per-iteration variables.** Each loop on the stack also collects the registers of variables declared in its body that a closure captured. Before the jump back to the condition, and before each `continue`, `CLOSE_UPVALUES` is emitted for them, so closures made in one iteration do not see the next one's values (see [closure-spec.md](../closures.md#loops-one-variable-per-iteration)). A loop whose body creates no such closure gets nothing extra.
+**Per-iteration variables.** Each loop on the stack also collects the registers of variables declared in its body that a closure captured. Before the jump back to the condition, and before each `continue`, `CLOSE_UPVALUES` is emitted for them, so closures made in one iteration do not see the next one's values. A loop whose body creates no such closure gets nothing extra.
 
 **Code after a terminator.** After `return`, `break` and `continue` the generator switches to a fresh block. Statements that follow (unreachable code) land there instead of after a terminator, which keeps every block well formed. Nothing jumps to these blocks and the backend drops them.
 
@@ -154,7 +154,7 @@ The ways out the compiler writes get a copy of the deferred statements, the last
 | `return`, and the return of a `?` | those of every open scope of the function, after the value is in its register |
 | `break`, `continue` | those of the scopes inside the loop |
 
-A failure can come from any instruction, so it is not a way out the compiler can write a copy for. Where the `defer` stands, the function leaves a handler with the VM instead:
+A failure can come from any instruction, so it is not a way out the compiler can write a copy for. Where the `defer` stands, the function leaves a handler with the machine instead:
 
 ```
 defer close();        TRY handler, body
@@ -165,7 +165,7 @@ work();               body:    work()
                                RETHROW            ; a failure in work() comes here
 ```
 
-Every copy starts with `END_TRY`: from there a failure, in the cleanup itself for one, belongs to the handlers further out. The handler block is entered by the VM only; `TRY` names it as an operand so that the bytecode generator sees it as reachable and keeps the variables it reads in registers of their own.
+Every copy starts with `END_TRY`: from there a failure, in the cleanup itself for one, belongs to the handlers further out. The handler block is entered by the machine only; `TRY` names it as an operand so that the backend sees it as reachable.
 
 The statements are compiled once per copy, each time with the variables that were in scope where the `defer` was written: a name declared after it does not hide the one it meant.
 
@@ -211,7 +211,7 @@ b4:
 	...                     ; odd += 1
 ```
 
-No register holds the answer, and each test sits right before the branch on it, which is what lets bytecode generation write the two as one instruction ([bytecode_generation.md](bytecode-generation.md#one-instruction-for-several)).
+No register holds the answer, and each test sits right before the branch on it, which is what lets the backend write the two as one test and branch.
 
 The blocks made on the way are placed where they run: those of a condition before the block it guards, which was made first because they lead to it (`Builder.PlaceBefore`), and what follows a loop after the loop's own blocks (`Builder.PlaceLast`). Blocks are written out in the order they are in, and a block that follows the one leading to it needs no jump to be reached.
 
@@ -262,9 +262,9 @@ Type arguments of a method call (`stack.map<String>(f)`) only matter to the type
 
 ### Methods found on values
 
-A value of a struct or of an enum carries the name of its type, and the methods of a type are functions named after it: `Square.area`, or `Shape.area` for every variant of the enum `Shape`. `GET_METHOD value, "area"` is therefore all a call through a trait needs: when the program runs, the value says what it is a value of and the machine finds the function of that name ([luvm.md](../vm.md#fields)). Nothing is kept on the value for it: making one sets its fields and no more, and a struct may have a field and a method of the same name.
+A value of a struct or of an enum carries the name of its type, and the methods of a type are functions named after it: `Square.area`, or `Shape.area` for every variant of the enum `Shape`. `GET_METHOD value, "area"` is therefore all a call through a trait needs: when the program runs, the value says what it is a value of and the machine finds the function of that name. Nothing is kept on the value for it: making one sets its fields and no more, and a struct may have a field and a method of the same name.
 
-The program's table of methods (`ir.Program.Methods`: type, method, function) tells bytecode generation which functions such a call may reach. A function no instruction names is otherwise left out of the program; the methods of a name a `GET_METHOD` asks for are all kept, whichever types the program makes values of.
+The program's table of methods (`ir.Program.Methods`: type, method, function) tells the backend which functions such a call may reach. A function no instruction names is otherwise left out of the program; the methods of a name a `GET_METHOD` asks for are all kept, whichever types the program makes values of.
 
 The same lookup is the fallback when a receiver's type is not available to IR generation: if exactly one struct defines the method it is called directly; if several do, the value is asked.
 
@@ -330,7 +330,7 @@ PUSH %v5, %v4
 %v6 = CALL, %v1, %v2, %v5        ; sum(1, [2, 3])
 ```
 
-A call with no extra arguments passes an empty array. Packing depends on knowing the callee's declaration, so it happens only for direct calls by name; a variadic function called through a variable receives its arguments as written. The builtins (`print`, `println`) are variadic in the VM itself and are never packed.
+A call with no extra arguments passes an empty array. Packing depends on knowing the callee's declaration, so it happens only for direct calls by name; a variadic function called through a variable receives its arguments as written. The builtins (`print`, `println`) are variadic in the machine itself and are never packed.
 
 ## Closures
 
@@ -349,7 +349,7 @@ Each capture operand says where the enclosing function finds the variable:
 *   a **register**: it is one of the enclosing function's own locals;
 *   an **`Upvalue` constant**: the enclosing function captured it itself and passes it on by index.
 
-A lambda that captures nothing is just a `FuncRef`. Captures are by reference; the runtime mechanics are in [closure-spec.md](../closures.md).
+A lambda that captures nothing is just a `FuncRef`. Captures are by reference: a variable captured and changed is a cell the function and its closures share.
 
 ## Source Positions
 

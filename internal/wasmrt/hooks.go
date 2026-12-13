@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/natives"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // Go code that waits while the program goes on.
@@ -40,7 +40,7 @@ type hookEvent struct {
 	behind bool       // the world, in the background
 	until  int64
 
-	result   vm.Value
+	result   core.Value
 	native   natives.Value // what a native gave
 	answered bool
 	err      error

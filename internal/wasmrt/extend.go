@@ -5,9 +5,9 @@ import (
 	"io"
 	"os"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/program"
-	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
 )
 
@@ -100,7 +100,7 @@ func (h *Host) FunctionName(i int) (string, bool) {
 // data, in a task of its own, and gives what it returned as data, and
 // what it noted with flow.undo. It is called from an extension, any one
 // of the machine's, whose task waits meanwhile.
-func (h *Host) Call(f Held, args [][]byte) ([]byte, []vm.Undo, error) {
+func (h *Host) Call(f Held, args [][]byte) ([]byte, []core.Undo, error) {
 	m := h.m
 	if len(args) > wasmgen.MaxHostCall {
 		return nil, nil, fmt.Errorf("%s takes %d arguments, more than a host calls a function with", f.Name, len(args))
@@ -123,7 +123,7 @@ func (h *Host) Call(f Held, args [][]byte) ([]byte, []vm.Undo, error) {
 	m.rtCall("rt_inhibit", 0)
 
 	var result []byte
-	var undos []vm.Undo
+	var undos []core.Undo
 	var failure error
 	waiter := s.running
 	if waiter == nil || waiter.hook == nil {

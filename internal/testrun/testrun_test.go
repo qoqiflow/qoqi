@@ -10,8 +10,8 @@ import (
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/memguard"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 	"github.com/qoqiflow/qoqi/internal/testrun"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // TestMain guards the tests: they run Qoqi programs.
@@ -179,13 +179,13 @@ func run(t *testing.T, src string, tests []testrun.Test) (string, int) {
 		t.FailNow()
 	}
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
-	value, err := machine.Exec(result.Chunk)
+	value, err := machine.Exec(result.Program)
 	if err != nil {
 		t.Fatalf("the tests stopped: %v", err)
 	}
-	return out.String(), int(value.AsInt())
+	return out.String(), int(value.(int64))
 }
 
 // The program made of a test file runs its tests in the order they are

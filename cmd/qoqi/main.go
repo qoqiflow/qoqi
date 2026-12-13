@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
-	"github.com/qoqiflow/qoqi/internal/dump"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	_ "github.com/qoqiflow/qoqi/internal/flowtest" // The trials of std.flow
 	"github.com/qoqiflow/qoqi/internal/formatter"
@@ -22,7 +22,6 @@ import (
 	"github.com/qoqiflow/qoqi/internal/project"
 	"github.com/qoqiflow/qoqi/internal/runner"
 	"github.com/qoqiflow/qoqi/internal/testrun"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // version is what qoqi version says: set when a release is built
@@ -146,14 +145,10 @@ func parseOptions(args []string) []string {
 		if arg == "--" && afterFile {
 			return append(rest, args[i+1:]...)
 		}
-		isOurs := name == "--heap-mb" || name == "--max-depth" || name == "--cpuprofile" || name == "--wasm"
+		isOurs := name == "--heap-mb" || name == "--max-depth" || name == "--cpuprofile"
 		ofTool := len(rest) >= 2 && rest[1] != "run"
 		if !strings.HasPrefix(arg, "--") || ((afterFile || ofTool) && !isOurs) {
 			rest = append(rest, arg)
-			continue
-		}
-		if name == "--wasm" {
-			useWasm = true
 			continue
 		}
 		if name == "--cpuprofile" {
@@ -289,7 +284,7 @@ func printHelp() {
 	fmt.Println("  qoqi test [files]           Run the tests: the functions test...() of the files *_test.qi")
 	fmt.Println("  qoqi check [--json] [files] Compile without running and say what is wrong; --json for tools")
 	fmt.Println("  qoqi fmt [files]            Format .qi files where they are; --check only says which would change")
-	fmt.Println("  qoqi dump <file> [--ir]     What the compiler made of a program: its bytecode, or --ir its intermediate form")
+	fmt.Println("  qoqi dump <file>            What the compiler made of a program: its intermediate form")
 	fmt.Println("  qoqi pkg <command>          The packages of the project: require, install, update, remove, show, why, outdated")
 	fmt.Println("  qoqi lsp                    Start the language server, for an editor to talk to")
 	fmt.Println("  qoqi version                Say which qoqi this is")
@@ -334,17 +329,6 @@ func compileSourceWith(inputFile string) (*compiler.Result, *errors.Handler) {
 	return result, errs
 }
 
-// newVM creates a virtual machine with the limits from the command line
-// and the project file, and what follows the file as the program's
-// arguments.
-func newVM() *vm.VM {
-	var args []string
-	if len(os.Args) > 3 {
-		args = os.Args[3:]
-	}
-	return runner.Machine(runner.Limits{HeapMB: heapMB, MaxDepth: maxDepth}, args, programFile, exit)
-}
-
 // leaveIfAsked ends the process with the status the program asked for, if
 // the run ended by a call of std.os.exit and not by a failure. A program
 // stopped from the keyboard ends as the shell expects, having said where
@@ -360,13 +344,26 @@ var programFile string
 // cmdRun runs a program. An Int returned by main becomes the process exit
 // code; the run writes nothing of its own.
 func cmdRun(inputFile string) {
-	if onWasm() {
-		cmdRunWasm(inputFile)
-		return
+	result, _ := compileSourceWith(inputFile)
+	var args []string
+	if len(os.Args) > 3 {
+		args = os.Args[3:]
 	}
-	chunk := compileSource(inputFile).Chunk
-	result, err := newVM().Exec(chunk)
-	runner.Finish(result, err, exit)
+	value, err := runner.Run(result.Program, runner.Limits{HeapMB: heapMB, MaxDepth: maxDepth}, args, programFile, exit)
+	if err != nil {
+		if _, ok := err.(*core.RuntimeError); !ok && !core.Leaving(err) {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			exit(1)
+			return
+		}
+	}
+	runner.Finish(value, err, exit)
+}
+
+// execute runs the main of a program compiled, with its arguments: what it
+// returned, or how it failed.
+func execute(result *compiler.Result, args []string) (core.Value, error) {
+	return runner.Run(result.Program, runner.Limits{HeapMB: heapMB, MaxDepth: maxDepth}, args, programFile, exit)
 }
 
 // runTool runs a Qoqi program kept in the binary, with what follows the
@@ -394,8 +391,8 @@ func runToolWith(source, file string, opts compiler.Options, args []string) int 
 		fmt.Fprint(os.Stderr, strings.TrimRight(err.Error(), "\n")+"\n")
 		return 1
 	}
-	if value.IsInt() {
-		return int(value.AsInt() & 0xFF)
+	if n, ok := value.(int64); ok {
+		return int(n & 0xFF)
 	}
 	return 0
 }
@@ -624,10 +621,10 @@ func runTests(file, src string, apart bool) (failed int, ok bool) {
 
 	value, err := execute(result, nil)
 	if err != nil {
-		if vm.IsInterrupted(err) {
+		if core.IsInterrupted(err) {
 			leaveIfAsked(err)
 		}
-		if status, asked := vm.ExitCode(err); asked {
+		if status, asked := core.ExitCode(err); asked {
 			// os.exit is not a failure a suite catches: it ends the program
 			fmt.Fprintf(os.Stderr, "%s: a test ended the program with os.exit(%d): the tests after it did not run\n", file, status)
 			return 0, false
@@ -635,20 +632,19 @@ func runTests(file, src string, apart bool) (failed int, ok bool) {
 		fmt.Fprint(os.Stderr, strings.TrimRight(err.Error(), "\n")+"\n")
 		return 0, false
 	}
-	return int(value.AsInt()), true
+	n, _ := value.(int64)
+	return int(n), true
 }
 
-// cmdDump prints what the compiler made of a program: its bytecode, or
-// with --ir the intermediate form of its source. For looking at what the
-// virtual machine runs, when a flow does not do what its source says.
+// cmdDump prints what the compiler made of a program: the intermediate
+// form of its source, which the machine is compiled from. For looking at
+// what runs, when a flow does not do what its source says.
 func cmdDump(args []string) {
-	usage := "Usage: qoqi dump [file.qi | project folder] [--ir]"
-	ir := false
+	usage := "Usage: qoqi dump [file.qi | project folder]"
 	var rest []string
 	for _, arg := range args {
 		if arg == "--ir" {
-			ir = true
-			continue
+			continue // what it prints
 		}
 		rest = append(rest, arg)
 	}
@@ -657,11 +653,7 @@ func cmdDump(args []string) {
 		exit(1)
 	}
 	result := compileSource(sourceFile(firstOf(rest), usage))
-	if ir {
-		fmt.Print(result.IR.Dump())
-		return
-	}
-	fmt.Print(dump.Disassemble(result.Chunk))
+	fmt.Print(result.IR.Dump())
 }
 
 // firstOf is the first of the arguments, or "".

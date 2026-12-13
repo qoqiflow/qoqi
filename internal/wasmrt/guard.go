@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/core"
 )
 
 // The guards of a machine (wasmgen/guard.go, runtime/rt.h): how deep its
@@ -27,7 +27,7 @@ const (
 )
 
 // DefaultMaxDepth is how deep calls may nest by default, as on the VM.
-const DefaultMaxDepth = vm.DefaultMaxCallDepth
+const DefaultMaxDepth = core.DefaultMaxCallDepth
 
 // setGuards gives the program its limits: as it starts, and once thawed,
 // the memory of the frozen program written over them.
@@ -95,7 +95,7 @@ func (m *Machine) stopFuel() {
 // interrupted is the failure of a program interrupted while it waited:
 // where its main task waits.
 func (m *Machine) interrupted(s *scheduler) error {
-	e := &vm.RuntimeError{Kind: vm.KindInterrupted, Message: "interrupted"}
+	e := &core.RuntimeError{Kind: core.KindInterrupted, Message: "interrupted"}
 	if s != nil && s.main != nil {
 		e.Stack = m.frames(s.main.stack, true)
 	}
@@ -103,12 +103,12 @@ func (m *Machine) interrupted(s *scheduler) error {
 }
 
 // stopKind is the failure the guards stopped the program with.
-func (m *Machine) stopMessage(kind uint64, msg string) (vm.ErrorKind, string) {
+func (m *Machine) stopMessage(kind uint64, msg string) (core.ErrorKind, string) {
 	switch kind {
 	case kindInterrupted:
-		return vm.KindInterrupted, "interrupted"
+		return core.KindInterrupted, "interrupted"
 	case kindBudget:
-		return vm.KindBudget, fmt.Sprintf("the program ran for more than the %d steps it may", m.cfg.Steps)
+		return core.KindBudget, fmt.Sprintf("the program ran for more than the %d steps it may", m.cfg.Steps)
 	}
 	return "", msg
 }

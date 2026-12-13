@@ -6,13 +6,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/program"
 )
 
 // runProgram compiles and executes source, returning what it printed, the
 // value main returned and the runtime error, if any.
-func runProgram(t *testing.T, src string) (string, vm.Value, error) {
+func runProgram(t *testing.T, src string) (string, core.Value, error) {
 	t.Helper()
 
 	errs := errors.NewHandler()
@@ -23,14 +24,8 @@ func runProgram(t *testing.T, src string) (string, vm.Value, error) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	if result.Chunk == nil {
-		t.Fatal("compilation produced no bytecode")
-	}
-
 	var out bytes.Buffer
-	machine := vm.NewVM()
-	machine.SetOutput(&out)
-	value, err := machine.Exec(result.Chunk)
+	value, err := execute(t, result, &out)
 	return out.String(), value, err
 }
 
@@ -56,8 +51,8 @@ func TestMainReturnValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runtime error: %v", err)
 	}
-	if !value.IsInt() || value.AsInt() != 42 {
-		t.Errorf("expected main to return 42, got %s", vm.FormatValue(value))
+	if !isInt(value, 42) {
+		t.Errorf("expected main to return 42, got %s", formatValue(value))
 	}
 }
 
@@ -483,7 +478,7 @@ func TestWarningsDoNotStopCompilation(t *testing.T) {
 	errs := errors.NewHandler()
 	result := Compile(src, "test.qi", errs)
 
-	if errs.HasErrors() || result.Chunk == nil {
+	if errs.HasErrors() || result.Program == nil {
 		t.Fatalf("expected the program to compile, got %v", errs.Diagnostics)
 	}
 	if len(errs.Diagnostics) != 1 {
@@ -495,11 +490,9 @@ func TestWarningsDoNotStopCompilation(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	machine := vm.NewVM()
-	machine.SetOutput(&out)
-	value, err := machine.Exec(result.Chunk)
-	if err != nil || out.String() != "runs\n" || !value.IsInt() || value.AsInt() != 3 {
-		t.Errorf("expected the reachable part to run and return 3, got %q, %s, %v", out.String(), vm.FormatValue(value), err)
+	value, err := execute(t, result, &out)
+	if err != nil || out.String() != "runs\n" || !isInt(value, 3) {
+		t.Errorf("expected the reachable part to run and return 3, got %q, %s, %v", out.String(), formatValue(value), err)
 	}
 }
 
@@ -1035,9 +1028,8 @@ func TestLargeArraysStayFast(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	machine := vm.NewVM()
-	machine.SetOutput(&out)
-	if _, err := machine.Exec(result.Chunk); err != nil {
+	machine := machineOf(t, result, &out, 0)
+	if _, err := machine.Run("main"); err != nil {
 		t.Fatalf("runtime error: %v", err)
 	}
 	if want := "200000 2000 item 199900 0 599994\n"; out.String() != want {
@@ -1047,7 +1039,7 @@ func TestLargeArraysStayFast(t *testing.T) {
 	// The measure of "fast" that does not depend on the machine: how often
 	// the collector ran. It used to run thousands of times here, each run
 	// walking the whole array; now its runs spread out as the data grows.
-	if got := machine.GetHeap().Collections(); got > 40 {
+	if got := machine.Collections(); got > 40 {
 		t.Errorf("expected a few dozen collections at most, got %d", got)
 	}
 }
@@ -1060,8 +1052,7 @@ func TestOutOfMemoryIsReported(t *testing.T) {
 		t.Fatalf("unexpected errors: %v", errs.Diagnostics)
 	}
 
-	machine := vm.NewVMWithHeapSize(256 * 1024)
-	_, err := machine.Exec(result.Chunk)
+	_, err := machineOf(t, result, nil, 256*1024).Run("main")
 	if err == nil {
 		t.Fatal("expected the program to run out of memory")
 	}
@@ -1366,7 +1357,7 @@ func TestCompileErrors(t *testing.T) {
 			errs := errors.NewHandler()
 			result := Compile(tt.src, "test.qi", errs)
 
-			if result.Chunk != nil {
+			if result.Program != nil {
 				t.Error("expected no bytecode for a program with errors")
 			}
 			if len(errs.Diagnostics) == 0 {
@@ -1395,7 +1386,7 @@ func TestCompileStopsAtFirstFailingStage(t *testing.T) {
 	if result.AST == nil {
 		t.Error("expected the AST of the parsed program")
 	}
-	if result.IR != nil || result.Chunk != nil {
+	if result.IR != nil || result.Program != nil {
 		t.Error("expected later stages not to run")
 	}
 }
@@ -1416,8 +1407,8 @@ func TestCompileExposesStageResults(t *testing.T) {
 	if !strings.Contains(result.IR.Dump(), "fn main()") {
 		t.Error("expected IR for main")
 	}
-	if result.Chunk.FindPrototype("main") < 0 {
-		t.Error("expected bytecode for main")
+	if result.Program == nil || result.Program.Manifest == nil {
+		t.Error("expected the program, to deploy and run")
 	}
 }
 
@@ -1495,44 +1486,34 @@ func TestLargeProgram(t *testing.T) {
 	for _, d := range errs.Diagnostics {
 		t.Fatalf("unexpected diagnostic:\n%s", d.String())
 	}
-	chunk := result.Chunk
-
-	// The program really is past the old limits
-	if len(chunk.Prototypes) <= 256 {
-		t.Errorf("expected more than 256 functions, got %d", len(chunk.Prototypes))
-	}
-	if len(chunk.Constants) <= 256 {
-		t.Errorf("expected more than 256 constants, got %d", len(chunk.Constants))
-	}
-	if idx := chunk.FindPrototype("wide"); idx < 0 || chunk.Prototypes[idx].RegisterCount <= 256 {
-		t.Errorf("expected 'wide' to need more than 256 registers")
+	// The program really is past what one-byte operands held
+	if n := len(result.IR.Functions); n <= 256 {
+		t.Errorf("expected more than 256 functions, got %d", n)
 	}
 
-	run := func(chunk *vm.Chunk) string {
+	run := func(result *Result) string {
 		t.Helper()
 		var out bytes.Buffer
-		machine := vm.NewVM()
-		machine.SetOutput(&out)
-		if _, err := machine.Exec(chunk); err != nil {
+		if _, err := execute(t, result, &out); err != nil {
 			t.Fatalf("runtime error: %v", err)
 		}
 		return out.String()
 	}
-	if got := run(chunk); got != want {
+	if got := run(result); got != want {
 		t.Errorf("unexpected output\n--- want ---\n%s--- got ---\n%s", want, got)
 	}
 
-	// The bytecode file holds the same program
-	data, err := vm.SerializeChunk(chunk)
+	// The program as it is deployed is the same program
+	data, err := result.Program.Encode()
 	if err != nil {
-		t.Fatalf("serialization failed: %v", err)
+		t.Fatalf("encoding failed: %v", err)
 	}
-	loaded, err := vm.DeserializeChunk(data)
+	loaded, err := program.Decode(data)
 	if err != nil {
-		t.Fatalf("deserialization failed: %v", err)
+		t.Fatalf("decoding failed: %v", err)
 	}
-	if got := run(loaded); got != want {
-		t.Errorf("unexpected output from the bytecode file\n--- want ---\n%s--- got ---\n%s", want, got)
+	if got := run(&Result{Program: loaded}); got != want {
+		t.Errorf("unexpected output from the program read back\n--- want ---\n%s--- got ---\n%s", want, got)
 	}
 }
 
@@ -1647,8 +1628,8 @@ func TestGeneratedInstancesHaveAStableOrder(t *testing.T) {
 			t.Fatalf("unexpected diagnostics: %v", errs.Diagnostics)
 		}
 		var names []string
-		for _, proto := range result.Chunk.Prototypes {
-			names = append(names, proto.Name)
+		for _, fn := range result.IR.Functions {
+			names = append(names, fn.Name)
 		}
 		if run == 0 {
 			first = names

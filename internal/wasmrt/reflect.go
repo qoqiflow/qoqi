@@ -17,7 +17,7 @@ import (
 // struct or an enum is made of is in the declarations the program
 // carries (wasmgen.Result.Types). What reads them gives data; what reads
 // or makes values works on the values themselves, in the program's
-// memory, as the VM does (internal/vm/native_reflect.go): a field read is
+// memory: a field read is
 // the value the struct holds, not a copy. What the compiler wrote to make
 // a value (a default, an annotation) or to call a method is handed to the
 // program as a function, which the program calls (reflect.qi).
@@ -507,7 +507,7 @@ func (m *Machine) hidden(structName, field string) bool {
 }
 
 // codeParts splits a code into its kind and the codes or names it is made
-// of (see internal/vm/native_reflect.go).
+// of.
 func (m *Machine) codeParts(code string) (kind string, parts []string) {
 	switch {
 	case code == "Int" || code == "Float" || code == "String" || code == "Bool" || code == "Null" || code == "Any":

@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/program"
-	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmrt"
 )
 
@@ -95,7 +95,7 @@ func Run(prog *program.Program, limits Limits) (string, error) {
 	limits = limits.withDefaults()
 	mod, err := wasmrt.ModuleOf(prog)
 	if err != nil {
-		return "", &vm.RuntimeError{Kind: vm.KindInternal, Message: fmt.Sprintf("the program cannot be made a module: %v", err)}
+		return "", &core.RuntimeError{Kind: core.KindInternal, Message: fmt.Sprintf("the program cannot be made a module: %v", err)}
 	}
 
 	// Steps bound what the program computes; the clock is for what they
@@ -111,7 +111,7 @@ func Run(prog *program.Program, limits Limits) (string, error) {
 		HeapLimit: limits.HeapBytes, MaxDepth: limits.Depth, Steps: limits.Steps, Permit: Permitted,
 	})
 	if err != nil {
-		return "", &vm.RuntimeError{Kind: vm.KindInternal, Message: err.Error()}
+		return "", &core.RuntimeError{Kind: core.KindInternal, Message: err.Error()}
 	}
 	defer machine.Close()
 	_, err = machine.Run("main")
@@ -121,6 +121,6 @@ func Run(prog *program.Program, limits Limits) (string, error) {
 // Broke reports whether a run ended in a way that is a defect of Qoqi
 // rather than of the program: the machine or a native function failed.
 func Broke(err error) bool {
-	failure, ok := err.(*vm.RuntimeError)
-	return ok && failure.Kind == vm.KindInternal
+	failure, ok := err.(*core.RuntimeError)
+	return ok && failure.Kind == core.KindInternal
 }

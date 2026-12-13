@@ -1,4 +1,4 @@
-// What the instructions of internal/vm/exec.go do, for the cases the
+// What the instructions of the IR do, for the cases the
 // generated code does not do itself: it adds two Ints, and calls rt_add
 // for anything else.
 #include "rt.h"
@@ -630,6 +630,14 @@ void equal_roots(void (*mark)(Value)) {
 
 // rt_equal is ==: a Bool, or 0 when an Equal method must be called first
 // (rt_equal_need_a).
+// The pairs == has still to compare, in memory the collector leaves alone
+static Text eq_todo;
+
+static void todo_push(Value x, Value y) {
+	Value pair[2] = {x, y};
+	text_put(&eq_todo, pair, sizeof pair);
+}
+
 EXPORT(rt_equal) Value rt_equal(Value a, Value b) {
 	if (a == b && !is_number(a)) {
 		return V_TRUE;
@@ -637,15 +645,16 @@ EXPORT(rt_equal) Value rt_equal(Value a, Value b) {
 	if (!holds_values(a) || !holds_values(b)) {
 		return mk_bool(values_equal(a, b));
 	}
-	// Pairs still to compare, and those seen (a structure may hold itself)
-	Value todo[512];
-	u32 n = 0;
+	// Pairs still to compare, as many as the values are deep, and those
+	// seen (a structure may hold itself)
+	eq_todo.len = 0;
 	Value seen[256];
 	u32 nseen = 0;
-	todo[n++] = a;
-	todo[n++] = b;
-	while (n) {
-		Value y = todo[--n], x = todo[--n];
+	todo_push(a, b);
+	while (eq_todo.len) {
+		eq_todo.len -= 16;
+		Value *pair = (Value *)(eq_todo.data + eq_todo.len);
+		Value x = pair[0], y = pair[1];
 		if (x == y && !is_number(x)) {
 			continue;
 		}
@@ -679,11 +688,7 @@ EXPORT(rt_equal) Value rt_equal(Value a, Value b) {
 				return V_FALSE;
 			}
 			for (u32 i = xs->len; i-- > 0;) {
-				if (n + 2 > 512) {
-					return fail(K_OTHER, "values too deep to compare");
-				}
-				todo[n++] = xs->buf->items[i];
-				todo[n++] = ys->buf->items[i];
+				todo_push(xs->buf->items[i], ys->buf->items[i]);
 			}
 			continue;
 		}
@@ -716,9 +721,6 @@ EXPORT(rt_equal) Value rt_equal(Value a, Value b) {
 			return V_FALSE;
 		}
 		for (u32 i = va->len; i-- > 0;) {
-			if (n + 2 > 512) {
-				return fail(K_OTHER, "values too deep to compare");
-			}
 			Value other;
 			if (va->shape == vb->shape) {
 				other = vb->slots->items[i];
@@ -729,8 +731,7 @@ EXPORT(rt_equal) Value rt_equal(Value a, Value b) {
 					return V_FALSE;
 				}
 			}
-			todo[n++] = va->slots->items[i];
-			todo[n++] = other;
+			todo_push(va->slots->items[i], other);
 		}
 	}
 	return V_TRUE;
