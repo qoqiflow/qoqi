@@ -27,6 +27,8 @@ var leftOut = map[string]bool{
 	"std.time.now":      true, "std.time.ticks": true, "std.task.clock": true,
 	"std.random.seed": true, "std.random.below": true, "std.random.between": true, "std.random.float": true,
 	"std.random.uuid": true, "std.random.token": true,
+	"std.http.transfer": true, "std.http.openStream": true, "std.http.streamLine": true, "std.http.streamRest": true,
+	"std.http.streamClose": true,
 }
 
 func pool() []natives.Value {

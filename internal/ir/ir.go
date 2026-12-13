@@ -131,6 +131,15 @@ type Program struct {
 	// The fields written priv, by the name of their struct: what
 	// std.reflect neither shows nor changes.
 	Private map[string][]string
+
+	// What the program tells the runtime of its types (see types.go):
+	// the structs and enums it looks at as values, by their code; the
+	// generic ones it tests values against, by name; and what a value of
+	// each trait named in their codes is tested against, as a cast
+	// descriptor, by the name of the trait.
+	Types  map[string]*TypeDecl
+	Held   map[string]*HeldDecl
+	Traits map[string]string
 }
 
 // Method says that a function is the method Name of the struct or enum Type.
@@ -138,6 +147,11 @@ type Method struct {
 	Type string
 	Name string
 	Func string
+
+	// For is, of a method made again for the values of some type
+	// arguments, the code of the type they carry ("Box<Int>"): the method
+	// of a value carrying that type, in place of the one for any.
+	For string
 }
 
 // Inbox is an inbox of a flow: its field, and how many messages it holds.

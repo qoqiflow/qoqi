@@ -1,0 +1,64 @@
+// Types as values (std.reflect) and what json.decode types: the same on
+// either backend. A method of a trait chosen by the type of a value, and
+// toString given as a function.
+
+import std.reflect;
+import std.json;
+import std.ops.{Show};
+
+struct Label {
+    text: String = "none";
+}
+
+struct Issue {
+    key: String;
+    labels: [String] = ["new"];
+    priv secret: Int = 7;
+}
+
+struct Box<T> {
+    items: [T] = [];
+}
+
+enum Shape {
+    Circle(Float),
+    Empty,
+}
+
+struct K {
+    prefix: String = "";
+}
+
+impl K {
+    pub fn shown(s: Show) -> String {
+        return self.prefix + s.show();
+    }
+}
+
+fn shownOf(s: Show) -> String {
+    return s.show();
+}
+
+fn main() -> Int {
+    let issue = reflect.typeOf<Issue>();
+    for field in issue.fields() {
+        println(field.name, field.type, field.hasDefault(), field.isPrivate());
+    }
+    let made = issue.make(["MC-1", ["a"], 99]) as Issue;
+    println(made.key, made.labels, issue.fields()[2].get(made));
+
+    let shape = reflect.typeOf<Shape>();
+    println(shape.kind(), shape.variant("Circle", [1.5]) as Shape, shape.variant("Empty", []) as Shape);
+
+    let box = reflect.typeOf<Box<Int>>();
+    println(box, box.fields()[0].type, reflect.typeOfValue(Box<String> { items: ["x"] }));
+
+    let call = reflect.typeOf<K>().method("shown")!;
+    println(call.call(K {}, [3]), call.call(K {}, ["a"]), call.call(K {}, []));
+
+    println(shownOf(4), shownOf(2.5), [1, 2].map(toString));
+
+    let decoded = json.decode<Box<Int>>("{\"items\": [1, 2]}");
+    println(decoded);
+    return 0;
+}

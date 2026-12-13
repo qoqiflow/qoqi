@@ -285,7 +285,11 @@ static Shape *roots[4096];
 static u32 nroots;
 static Shape *plain;
 
-Shape *root_shape(String *type, int variant) {
+static int same_text(String *a, String *b) {
+	return a == b || (a && b && string_eq(a, b));
+}
+
+Shape *root_shape(String *type, int variant, String *of, String *shown) {
 	if (!type) {
 		if (!plain) {
 			plain = gc_alloc(T_SHAPE, sizeof(Shape));
@@ -298,12 +302,12 @@ Shape *root_shape(String *type, int variant) {
 	// The same text first (the compiler makes each once), then the same
 	// characters (a name the host made)
 	for (u32 i = 0; i < nroots; i++) {
-		if (roots[i]->type == type && roots[i]->variant == (u32)variant) {
+		if (roots[i]->type == type && roots[i]->variant == (u32)variant && roots[i]->of == of) {
 			return roots[i];
 		}
 	}
 	for (u32 i = 0; i < nroots; i++) {
-		if (string_eq(roots[i]->type, type) && roots[i]->variant == (u32)variant) {
+		if (string_eq(roots[i]->type, type) && roots[i]->variant == (u32)variant && same_text(roots[i]->of, of)) {
 			return roots[i];
 		}
 	}
@@ -311,8 +315,10 @@ Shape *root_shape(String *type, int variant) {
 	s->h.flags |= F_PERM;
 	s->type = type;
 	s->variant = (u32)variant;
+	s->of = of;
+	s->shown = shown ? shown : of;
 	s->root = s;
-	s->methods = methods_of_type(type);
+	s->methods = methods_of_type(type, (u32)variant, of);
 	gc_keep_shape(s);
 	if (nroots < 4096) {
 		roots[nroots++] = s;
@@ -345,6 +351,8 @@ Shape *shape_with(Shape *s, String *key) {
 	c->h.flags |= F_PERM;
 	c->type = s->type;
 	c->variant = s->variant;
+	c->of = s->of;
+	c->shown = s->shown;
 	c->root = s->root;
 	c->methods = s->methods;
 	c->nkeys = s->nkeys + 1;
@@ -388,12 +396,14 @@ int object_set(Object *o, String *key, Value v) {
 // The object and its slots are made as one: the slots are a buffer that
 // follows the object in the same block of the heap. Should the object grow
 // past them, it gets a buffer of its own.
-EXPORT(rt_new_object) Value rt_new_object(u32 kind, Value name, u32 nfields) {
+// of and shown: the type the value carries, by its code and as written,
+// or null (see Shape).
+EXPORT(rt_new_object) Value rt_new_object(u32 kind, Value name, Value of, Value shown, u32 nfields) {
 	u32 size = sizeof(Object) + (nfields ? 8 + 8 * nfields : 0);
 	if (!gc_room(size + sizeof(Shape))) {
 		return signal_gc();
 	}
-	Shape *s = root_shape(kind ? string_of(name) : NULLPTR, kind == 2);
+	Shape *s = root_shape(kind ? string_of(name) : NULLPTR, kind == 2, kind ? string_of(of) : NULLPTR, kind ? string_of(shown) : NULLPTR);
 	Object *o = gc_alloc(T_OBJECT, size);
 	o->shape = s;
 	if (nfields) {
@@ -409,10 +419,10 @@ EXPORT(rt_new_object) Value rt_new_object(u32 kind, Value name, u32 nfields) {
 // A struct made where it was made before: with the shape it had once its
 // fields were set, which the site keeps (rt_site_done). The generated code
 // sets each field in its slot.
-EXPORT(rt_new_site) Value rt_new_site(Shape **site, u32 kind, Value name, u32 nfields) {
+EXPORT(rt_new_site) Value rt_new_site(Shape **site, u32 kind, Value name, Value of, Value shown, u32 nfields) {
 	Shape *s = *site;
 	if (!s) {
-		return rt_new_object(kind, name, nfields);
+		return rt_new_object(kind, name, of, shown, nfields);
 	}
 	u32 size = sizeof(Object) + 8 + 8 * nfields;
 	if (!gc_room(size)) {
@@ -519,6 +529,11 @@ const char *type_name(Value v, u32 *len) {
 			break;
 		case T_OBJECT: {
 			Shape *sh = ((Object *)h)->shape;
+			if (sh->shown && !sh->variant) {
+				// A struct carrying its type arguments: Box<Int>
+				*len = sh->shown->len;
+				return (const char *)sh->shown->data;
+			}
 			if (sh->type) {
 				*len = sh->type->len;
 				return (const char *)sh->type->data;
@@ -538,4 +553,24 @@ const char *type_name(Value v, u32 *len) {
 	}
 	*len = cstrlen(s);
 	return s;
+}
+
+// __carry: an object made to carry the type of a code (of, as written
+// shown), the fields it has kept as they are. False when a collection is
+// wanted first.
+EXPORT(rt_stamp) u32 rt_stamp(Value v, Value of, Value shown) {
+	Object *o = object_of(v);
+	if (!o || !o->shape->root->type) {
+		return 1;
+	}
+	Shape *old = o->shape;
+	if (!gc_room((sizeof(Shape) + 8 + 4 * (old->nkeys + 1)) * (old->nkeys + 1))) {
+		return 0;
+	}
+	Shape *s = root_shape(old->root->type, old->variant, string_of(of), string_of(shown));
+	for (u32 i = 0; i < old->nkeys; i++) {
+		s = shape_with(s, old->keys[i]);
+	}
+	o->shape = s;
+	return 1;
 }

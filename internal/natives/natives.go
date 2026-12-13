@@ -52,6 +52,11 @@ type Object struct {
 	Variant bool
 	Keys    []string
 	Values  []Value
+
+	// Of is, of a value of a generic struct or enum that carries its type
+	// arguments, the code of its type with them: "Box<Int>", and for
+	// Option.Some(1) "Option<Int>". Empty otherwise.
+	Of string
 }
 
 // Field is the value of a field, and whether there is one of that name.
@@ -294,6 +299,9 @@ type Context struct {
 	problem    string
 	servers    map[int64]*httpServer
 	lastServer int64
+	mu         sync.Mutex            // guards streams
+	streams    map[int64]*httpStream // the answers of std.http read as they come
+	lastStream int64
 	sqlState   *sqlState
 	signals    *signalState
 }

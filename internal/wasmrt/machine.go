@@ -136,10 +136,12 @@ type Machine struct {
 	callers []int // the places of the calls in progress, once unwound to see them
 	sched   *scheduler
 
-	clock func() int64
-	wakes chan *task    // tasks the world is done with (hooks.go)
-	done  chan struct{} // closed with the machine
-	flow  flowState     // what the runtime of flows gave (flow.go)
+	clock     func() int64
+	wakes     chan *task     // tasks the world is done with (hooks.go)
+	done      chan struct{}  // closed with the machine
+	flow      flowState      // what the runtime of flows gave (flow.go)
+	casts     *caster        // the descriptors and codes read (cast.go)
+	funcIndex map[string]int // the functions of the program by name (reflect.go)
 }
 
 // New instantiates a compiled program.
@@ -269,7 +271,7 @@ func takeInstance(ctx context.Context, m *Machine, res *wasmgen.Result) (*instan
 	}
 	m.rtCall("rt_init_selectors", uint64(res.Selectors))
 	for _, method := range res.Methods {
-		m.rtCall("rt_def_method", method.Type, method.Name, uint64(method.Func), uint64(uint32(int32(method.Selector))))
+		m.rtCall("rt_def_method", method.Type, method.Name, uint64(method.Func), uint64(uint32(int32(method.Selector))), method.For)
 	}
 	m.rtCall("rt_init_once", uint64(res.Onces))
 	m.rtCall("rt_init_chars")
@@ -482,7 +484,7 @@ func (m *Machine) frames(trace []int, failing bool) []vm.StackFrame {
 		if i > 0 && strings.HasSuffix(place.Func, "."+vm.ShowMethod) {
 			continue
 		}
-		frame := vm.StackFrame{Function: place.Func, File: place.Pos.File, Line: place.Pos.Line, Column: place.Pos.Col}
+		frame := vm.StackFrame{Function: place.Written, File: place.Pos.File, Line: place.Pos.Line, Column: place.Pos.Col}
 		if m.cfg.SourceLine != nil {
 			frame.SourceLine, _ = m.cfg.SourceLine(place.Pos.File, place.Pos.Line)
 		}
@@ -570,6 +572,9 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 	if waitingNatives[name] {
 		return m.waitingNative(name)
 	}
+	if fn := m.reflectNative(name); fn != nil {
+		return fn
+	}
 	switch name {
 	case "print", "print_line":
 		end := ""
@@ -619,29 +624,42 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 			return m.stringArray(append([]string{string(e.Kind), e.Message}, frameParts(e.Stack)...))
 		}
 	case "__cast", "__is":
-		// What the runtime leaves: a function's type, and the messages
+		// What the runtime leaves: a function's type, a generic type, and
+		// the messages. A third argument is the value whose type
+		// arguments the type is read from
 		return func(args []uint64) uint64 {
-			v, err := m.toGo(args[0], 0)
+			c := m.caster()
+			descriptor := m.stringAt(args[1])
+			var typ *castType
+			var err error
+			if len(args) == 3 {
+				typ, err = c.selfType(descriptor, args[2])
+			} else {
+				typ, err = c.typeFor(descriptor)
+			}
 			if err != nil {
-				m.fail(kindOther, fmt.Sprintf("%s: %v", name, err))
+				m.raiseNative(name, err)
 				return 0
 			}
 			if name == "__is" {
-				is, err := natives.Is(v, m.stringAt(args[1]))
-				if err != nil {
-					m.raiseNative(name, err)
-					return 0
-				}
-				if is {
+				if typ.matches(args[0]) {
 					return trueBits
 				}
 				return falseBits
 			}
-			if _, err := natives.Cast(v, m.stringAt(args[1])); err != nil {
-				m.raiseNative(name, err)
+			if err := c.castTo(args[0], typ); err != nil {
+				m.fail(kindCode(vm.KindCast), err.Error())
 				return 0
 			}
 			return args[0] // the value itself
+		}
+	case "__carry":
+		return func(args []uint64) uint64 {
+			if err := m.caster().carry(args[0], m.stringAt(args[1]), args[2]); err != nil {
+				m.raiseNative(name, err)
+				return 0
+			}
+			return args[0]
 		}
 	}
 	return func(args []uint64) uint64 {

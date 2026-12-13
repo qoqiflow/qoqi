@@ -84,7 +84,8 @@ type StageInfo struct {
 type MethodInfo struct {
 	Type, Name uint64 // static texts
 	Func       int
-	Selector   int // its name's number, -1 if no instruction asks for it
+	Selector   int    // its name's number, -1 if no instruction asks for it
+	For        uint64 // of a method made for some type arguments, their code (ir.Method.For); null otherwise
 }
 
 // HostImport is a function of the host the module calls.
@@ -95,8 +96,9 @@ type HostImport struct {
 
 // Place is where a call is, for the stack of a failure.
 type Place struct {
-	Func string
-	Pos  token.Position
+	Func    string
+	Pos     token.Position
+	Written string // the function as a person reads its name (ir.Function.WrittenName)
 }
 
 // Result is a compiled module and what the host needs to run it.
@@ -114,6 +116,13 @@ type Result struct {
 	// Waiting are the functions of the program that can be suspended,
 	// and so are compiled with frames.
 	Waiting []string
+
+	// What the program tells the runtime of its types (ir.Program)
+	Types  map[string]*ir.TypeDecl
+	Held   map[string]*ir.HeldDecl
+	Traits map[string]string
+	// Private: the priv fields of each struct, hidden from reflection
+	Private map[string][]string
 }
 
 type gen struct {
@@ -239,7 +248,7 @@ func reachable(prog *ir.Program) []*ir.Function {
 }
 
 func (g *gen) run() (*Result, error) {
-	g.prog = &ir.Program{Functions: reachable(g.prog), Methods: g.prog.Methods, Private: g.prog.Private}
+	g.prog = &ir.Program{Functions: reachable(g.prog), Methods: g.prog.Methods, Private: g.prog.Private, Types: g.prog.Types, Held: g.prog.Held, Traits: g.prog.Traits}
 	for i, fn := range g.prog.Functions {
 		g.defined[fn.Name] = fn
 		g.funcIndex[fn.Name] = i
@@ -247,6 +256,10 @@ func (g *gen) run() (*Result, error) {
 	helpers := g.helpers()
 	for i, h := range helpers {
 		g.funcIndex[h.name] = len(g.prog.Functions) + i
+	}
+	// toString as a value is the helper it is made of
+	if i, ok := g.funcIndex[helperText]; ok {
+		g.funcIndex["toString"] = i
 	}
 	for _, fn := range g.prog.Functions {
 		l, err := g.lower(fn)
@@ -333,10 +346,15 @@ func (g *gen) run() (*Result, error) {
 			if !asked {
 				sel = -1
 			}
-			res.Methods = append(res.Methods, MethodInfo{Type: g.statics.str(m.Type), Name: g.statics.str(m.Name), Func: i, Selector: sel})
+			info := MethodInfo{Type: g.statics.str(m.Type), Name: g.statics.str(m.Name), Func: i, Selector: sel, For: valueNull}
+			if m.For != "" {
+				info.For = g.statics.str(m.For)
+			}
+			res.Methods = append(res.Methods, info)
 		}
 	}
 	res.Selectors = len(g.selectors)
+	res.Types, res.Held, res.Traits, res.Private = g.prog.Types, g.prog.Held, g.prog.Traits, g.prog.Private
 	res.Stages = g.stages
 
 	g.mod.table = true
@@ -540,7 +558,10 @@ func equalInts(a, b []int) bool {
 // ---- Places ----
 
 func (g *gen) place(f *lfn, pos token.Position) int32 {
-	p := Place{Func: f.name, Pos: pos}
+	p := Place{Func: f.name, Pos: pos, Written: f.name}
+	if f.ir != nil {
+		p.Written = f.ir.WrittenName()
+	}
 	if i, ok := g.placeOf[p]; ok {
 		return int32(i)
 	}
@@ -553,7 +574,7 @@ func (g *gen) place(f *lfn, pos token.Position) int32 {
 // those that take any number of arguments, how many.
 func hostKey(in *inst) string {
 	switch in.name {
-	case "print", "print_line", "panic", "$step_ask", "$stage":
+	case "print", "print_line", "panic", "$step_ask", "$stage", "__is", "__cast":
 		return fmt.Sprintf("%s/%d", in.name, len(in.args))
 	}
 	return in.name
