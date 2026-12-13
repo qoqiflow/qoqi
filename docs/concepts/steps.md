@@ -135,3 +135,41 @@ A step declared `by` a queue has no body: the daemon hands it to your applicatio
 step fn charge(customer: String, cents: Int) -> Result<String, Decline>
     within 30.seconds() by payments undo refund;
 ```
+
+## Open steps: the call says who carries it out
+
+A step with neither a body nor a queue is **open**: its declaration says what it takes and returns, and each call says what carries it out, after `by`.
+
+```qoqi
+import std.llm;
+import std.llm.{Model};
+import std.flow.{Per};
+
+const opus = Model.Anthropic("claude-opus-5-5");
+const writer = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(5.0, Per.Day));
+
+@llm.Describe { text: "A reminder for an unpaid invoice, in French, polite" }
+step fn write(invoice: Invoice, round: Int) -> Letter;
+
+let letter = write(invoice, 0) by writer;
+let last = write(invoice, 2) by opus;
+```
+
+Nothing is hidden behind `by`: an open step is a generic step, `step fn write<Carrier: flow.Carrier>(invoice: Invoice, round: Int, by: Carrier) -> Letter`, whose body the compiler writes. It makes a `flow.Call`, the step's name, its notes (annotations such as `@llm.Describe`), what it was given as JSON, and the type it returns, and hands it to `by.carry(call)`. What the carrier answers is read as the type the step returns. A call `write(invoice, 0) by writer` is the call `write(invoice, 0, writer)`.
+
+A carrier is any value whose type implements `std.flow.Carrier`:
+
+```qoqi
+pub trait Carrier {
+    fn carry(call: Call) -> Result<Json, String>;
+}
+```
+
+It is kept with the flow, as what a step is given is, so it is data (`F0004`). It is chosen like any value: a constant, a field of the flow, an expression, `if round < 2 { writer } else { opus }`. The library has two:
+
+- `std.llm.Model`, a model: `Model.Anthropic("claude-haiku-5-5")`, and what its const fns make of it, `short(tokens)`, `orElse(other)`, `budget(dollars, Per.Day)`, `batched(within)`. See [std.llm](../reference/language/stdlib.md#stdllm).
+- `std.flow.Queue`, a queue of your application: `flow.queue("warehouse")`, or `flow.queue("warehouse").within(5.seconds())`. The step is sent as a step declared `by warehouse` is, with the same shape: the application cannot tell the two apart. The queue's address and secret are read from `qoqi.json` (`F0012` when it does not declare it).
+
+An open step is a step like the others: its key, its attempts, `flow.retry`, its time limit (`within` after its signature) and its result kept for good. Each type of carrier it is called with makes a step of its own in the program, `write$std.llm.Model`; a test replaces them all by the step's name, `trial.replace("write", ...)`.
+
+`by` after a call that is not of an open step, and an open step called without `by`, are errors (`E2050`). An open step cannot be undone by a queue: a step whose undo is a step of the application is declared with its queue, `by warehouse undo release`.

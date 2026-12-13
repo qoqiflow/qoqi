@@ -23,6 +23,20 @@ step fn refund(charge: String) -> Result<Void, Decline> by payments;
 
 A step by a queue is a step like any other for the flow: its key, its result kept, `Settled<T>` for one never sent twice.
 
+### Or say the queue at the call
+
+An [open step](../concepts/steps.md#open-steps-the-call-says-who-carries-it-out), with neither a body nor a queue, is carried out by what its call says. A queue is a value, `flow.queue("warehouse")`, so a constant may name it:
+
+```qoqi
+const warehouse = flow.queue("warehouse");      // .within(30.seconds()) for longer than a minute
+
+step fn ship(hold: Hold, to: String, speed: Speed) -> Result<String, Problem>;
+
+let parcel = ship(hold, customer, speed) by warehouse?;
+```
+
+The application sees the same step as `step fn ship(...) by warehouse;` would send, of the same shape: the queue's handler, the generated types and `qoqi.json` do not change. The same step may be carried out by a model elsewhere, `ship(...) by model`. A step undone by another (`undo`) is declared with its queue.
+
 ## 2. Say where the queue is
 
 In `qoqi.json`:

@@ -1449,8 +1449,8 @@ chat.usage                                              // the tokens of every c
 
 | Function / method | Result |
 |-------------------|--------|
-| `llm.anthropic(model = "claude-opus-5-5", key = "", address = "")` | A model of Anthropic. The key is `ANTHROPIC_API_KEY` and the address `ANTHROPIC_BASE_URL` unless given. The models that take them are given server-side fallbacks: a request one of them declines is answered by another in the same call |
-| `llm.openai(model, key = "", address = "https://api.openai.com/v1")` | A model of a service that answers as OpenAI's chat completions do: OpenAI with the key in `OPENAI_API_KEY`, or another at its address (Mistral, Groq, vLLM, Ollama) |
+| `llm.anthropic(model = "claude-opus-5-5", key = "", address = "")` | A `Client` of a model of Anthropic. The key is `ANTHROPIC_API_KEY` and the address `ANTHROPIC_BASE_URL` unless given. The models that take them are given server-side fallbacks: a request one of them declines is answered by another in the same call |
+| `llm.openai(model, key = "", address = "https://api.openai.com/v1")` | A `Client` of a model of a service that answers as OpenAI's chat completions do: OpenAI with the key in `OPENAI_API_KEY`, or another at its address (Mistral, Groq, vLLM, Ollama) |
 | `llm.fake(respond: fn(Request) -> Reply)` | A model that answers what a function says, without the network: for tests. `llm.answer(text)` and `llm.asking(calls)` make its replies |
 | `model.withSystem(text)`, `withEffort("low" ... "max")`, `withMaxTokens(n)`, `cached()` | The same model, changed. `cached` keeps the system text and the tools in the provider's cache |
 | `model.ask(prompt, attachments = []) -> Result<String, Error>`, `extract<T>(prompt, attempts = 3, attachments = []) -> Result<T, Error>` | One question, with the images and documents it shows |
@@ -1490,6 +1490,33 @@ An `Attachment` has its `media` (`Media.Image` or `Media.Document`), its `type` 
 **Failures.** A call that fails for a while, too many requests (429), the service overloaded (529) or failing (5xx), the network, is made again `model.retries` times (2), after what the service says to wait or a little longer each time, as long as it says it may be. What still fails is an `Error`: its `kind` (`Network`, `Auth`, `RateLimited`, `Overloaded`, `Server`, `BadRequest`, `TooLarge`, `Refused`, `Shape`, `Other`), `status`, `message`, `retryAfter: Int?` in milliseconds, and `retryable()`. In a flow, a model is asked in a step, like anything else that reaches the network; a step that gets a retryable error can call `flow.retry(error.describe(), (error.retryAfter ?? 30000).milliseconds())`, which waits without holding anything.
 
 A model that declines (`Stop.Refusal`) is an `Error` of kind `Refused`; an answer cut short (`Stop.MaxTokens`) one of kind `Other` that says to give it more tokens.
+
+What `llm.anthropic`, `llm.openai` and `llm.fake` give is a `Client`: the program holds it, and calls it. It was named `Model` before; `Model` is now the model as a value of data, below.
+
+### Models that carry out open steps
+
+`Model` is an enum: a model named, and what is made of it. It is data, so a flow keeps it, and it implements `std.flow.Carrier`, so it carries out an [open step](../../concepts/steps.md#open-steps-the-call-says-who-carries-it-out): `write(invoice, 0) by writer`. Its methods are const fns: a constant can be made of them.
+
+```rust
+import std.llm.{Model};
+import std.flow.{Per};
+
+const opus = Model.Anthropic("claude-opus-5-5");
+const writer = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(5.0, Per.Day));
+const nightly = writer.batched(6.hours());
+```
+
+| Variant, or const fn | What it carries out the step with |
+|----------------------|-----------------------------------|
+| `Model.Anthropic(name)`, `Model.OpenAI(name)` | The model of that name, the key and the address as `llm.anthropic` and `llm.openai` read them |
+| `model.short(tokens)` | The same, the answer in so many tokens at most |
+| `model.orElse(other)` | `other` when the first fails, an answer cut short included: `haiku.short(800).orElse(opus)` is Haiku when 800 tokens are enough, and Opus, not short, when they are not |
+| `model.budget(dollars, Per.Day)` | The model while what the program spent on models over the last day, hour or month (`Per.Hour`, `Per.Day`, `Per.Month`) is under `dollars`; past it, a failure: the model an `orElse` around it gives, or the step is not carried out |
+| `model.batched(within)` | Sent in a batch of Anthropic's Message Batches, at half the price, the step waiting `within` at most for it |
+
+The model is asked the step's `@llm.Describe`, or "Carry out" and its name, then what it was given as JSON, and told the shape of what it returns, as `extract` is. Each call measures what it cost, with `flow.measure`: `llm.tokens`, and `llm.dollars`, from the price of the model. A failure that may pass, a 429, a 529, the network, is the step asking to be run again (`flow.retry`).
+
+A step carried out by a model waits for its batch inside the step: a daemon that restarts sends it again.
 
 ---
 
