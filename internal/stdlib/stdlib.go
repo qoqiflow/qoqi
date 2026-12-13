@@ -62,8 +62,9 @@ func Modules() []string {
 }
 
 // declaration is a name a module of the library offers at its top level:
-// pub fn, pub extern fn, pub struct, pub enum, pub trait, pub const.
-var declaration = regexp.MustCompile(`(?m)^pub (?:extern )?(?:fn|struct|enum|trait|const) +([A-Za-z_][A-Za-z0-9_]*)`)
+// pub fn, pub extern fn, pub const fn, pub struct, pub enum, pub trait,
+// pub const.
+var declaration = regexp.MustCompile(`(?m)^pub (?:const (?:extern )?fn|(?:extern )?(?:fn|struct|enum|trait|const)) +([A-Za-z_][A-Za-z0-9_]*)`)
 
 var (
 	declaredOnce sync.Once

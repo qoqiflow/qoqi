@@ -8,14 +8,14 @@ import std.dict.{Dict};
 import std.ops.{Ordered};
 
 // How many items an array holds.
-fn len<T>(items: [T]) -> Int {
+const fn len<T>(items: [T]) -> Int {
     return __len(items);
 }
 
 // --- Making ---
 
 // The whole numbers from `from` up to, not including, `to`.
-pub fn range(from: Int, to: Int) -> [Int] {
+pub const fn range(from: Int, to: Int) -> [Int] {
     let out: [Int] = [];
 
     for n in from..to {
@@ -26,7 +26,7 @@ pub fn range(from: Int, to: Int) -> [Int] {
 }
 
 // An array of `count` times the same value.
-pub fn fill<T>(count: Int, value: T) -> [T] {
+pub const fn fill<T>(count: Int, value: T) -> [T] {
     let out: [T] = [];
 
     for i in 0..count {
@@ -36,7 +36,7 @@ pub fn fill<T>(count: Int, value: T) -> [T] {
     return out;
 }
 
-fn copy<T>(items: [T]) -> [T] {
+const fn copy<T>(items: [T]) -> [T] {
     let out: [T] = [];
 
     for item in items {
@@ -48,7 +48,7 @@ fn copy<T>(items: [T]) -> [T] {
 
 // The items from position `from` up to, not including, `to`. Positions
 // outside the array are brought back to its ends.
-fn slice<T>(items: [T], from: Int, to: Int) -> [T] {
+const fn slice<T>(items: [T], from: Int, to: Int) -> [T] {
     let out: [T] = [];
     let i = from;
 
@@ -65,7 +65,7 @@ fn slice<T>(items: [T], from: Int, to: Int) -> [T] {
 }
 
 // The items of `first` followed by those of `second`.
-fn concat<T>(first: [T], second: [T]) -> [T] {
+const fn concat<T>(first: [T], second: [T]) -> [T] {
     let out: [T] = [];
 
     for item in first {
@@ -79,7 +79,7 @@ fn concat<T>(first: [T], second: [T]) -> [T] {
     return out;
 }
 
-fn reversed<T>(items: [T]) -> [T] {
+const fn reversed<T>(items: [T]) -> [T] {
     let out: [T] = [];
     let i = len(items) - 1;
 
@@ -92,7 +92,7 @@ fn reversed<T>(items: [T]) -> [T] {
 }
 
 // The array without the item at `index`. An index outside it changes nothing.
-fn without<T>(items: [T], index: Int) -> [T] {
+const fn without<T>(items: [T], index: Int) -> [T] {
     let out: [T] = [];
 
     for i, item in items {
@@ -105,7 +105,7 @@ fn without<T>(items: [T], index: Int) -> [T] {
 }
 
 // The array with `value` put at `index`, the items from there on moved up.
-fn inserted<T>(items: [T], index: Int, value: T) -> [T] {
+const fn inserted<T>(items: [T], index: Int, value: T) -> [T] {
     let out: [T] = [];
 
     for i, item in items {
@@ -126,7 +126,7 @@ fn inserted<T>(items: [T], index: Int, value: T) -> [T] {
 // --- One item ---
 
 // The first item, or null for an empty array.
-fn first<T>(items: [T]) -> T? {
+const fn first<T>(items: [T]) -> T? {
     if len(items) == 0 {
         return null;
     }
@@ -135,7 +135,7 @@ fn first<T>(items: [T]) -> T? {
 }
 
 // The last item, or null for an empty array.
-fn last<T>(items: [T]) -> T? {
+const fn last<T>(items: [T]) -> T? {
     if len(items) == 0 {
         return null;
     }
@@ -144,7 +144,7 @@ fn last<T>(items: [T]) -> T? {
 }
 
 // The item at `index`, or null if there is none there.
-fn at<T>(items: [T], index: Int) -> T? {
+const fn at<T>(items: [T], index: Int) -> T? {
     if index < 0 || index >= len(items) {
         return null;
     }
@@ -177,7 +177,7 @@ fn findIndex<T>(items: [T], wanted: fn(T) -> Bool) -> Int? {
 // The position of the first item equal to `wanted`, or null. Numbers,
 // texts and booleans are equal when they have the same value; an array or
 // a struct is only equal to itself.
-fn indexOf<T>(items: [T], wanted: T) -> Int? {
+const fn indexOf<T>(items: [T], wanted: T) -> Int? {
     for i, item in items {
         if item == wanted {
             return i;
@@ -189,12 +189,12 @@ fn indexOf<T>(items: [T], wanted: T) -> Int? {
 
 // --- Asking ---
 
-fn isEmpty<T>(items: [T]) -> Bool {
+const fn isEmpty<T>(items: [T]) -> Bool {
     return len(items) == 0;
 }
 
 // Whether an item is equal to `wanted`; see indexOf.
-fn contains<T>(items: [T], wanted: T) -> Bool {
+const fn contains<T>(items: [T], wanted: T) -> Bool {
     for item in items {
         if item == wanted {
             return true;
@@ -399,7 +399,7 @@ fn minBy<T, R: Ordered>(items: [T], rank: fn(T) -> R) -> T? {
 }
 
 // Changes the array itself: the items at the two positions change places.
-fn swap<T>(items: [T], a: Int, b: Int) {
+const fn swap<T>(items: [T], a: Int, b: Int) {
     let held = items[a];
     items[a] = items[b];
     items[b] = held;
@@ -417,7 +417,7 @@ fn swap<T>(items: [T], a: Int, b: Int) {
 //
 // In an array of optionals an item can itself be null, and then null says
 // nothing about whether there was one: ask isEmpty first.
-fn pop<T>(items: [T]) -> T? {
+const fn pop<T>(items: [T]) -> T? {
     let count = len(items);
 
     if count == 0 {
@@ -431,7 +431,7 @@ fn pop<T>(items: [T]) -> T? {
 
 // Takes the item at `index` out and returns it, the items after it moving
 // down one place. Null, and nothing changed, if there is none there.
-fn removeAt<T>(items: [T], index: Int) -> T? {
+const fn removeAt<T>(items: [T], index: Int) -> T? {
     if index < 0 || index >= len(items) {
         return null;
     }
@@ -444,19 +444,19 @@ fn removeAt<T>(items: [T], index: Int) -> T? {
 // Puts `value` at `index`, the items from there on moving up one place.
 // An index at or past the end puts it at the end; a negative one changes
 // nothing. That is what `inserted` does with the same indexes.
-fn insertAt<T>(items: [T], index: Int, value: T) {
+const fn insertAt<T>(items: [T], index: Int, value: T) {
     putAt(items, index, value);
 }
 
 // Takes every item out.
-fn clear<T>(items: [T]) {
+const fn clear<T>(items: [T]) {
     cutAll(items);
 }
 
 // --- Pieces and groups ---
 
 // The first `count` items, or all of them if there are fewer.
-fn take<T>(items: [T], count: Int) -> [T] {
+const fn take<T>(items: [T], count: Int) -> [T] {
     if count <= 0 {
         return [];
     }
@@ -469,7 +469,7 @@ fn take<T>(items: [T], count: Int) -> [T] {
 }
 
 // All but the first `count` items.
-fn drop<T>(items: [T], count: Int) -> [T] {
+const fn drop<T>(items: [T], count: Int) -> [T] {
     if count <= 0 {
         return copy<T>(items);
     }
@@ -483,7 +483,7 @@ fn drop<T>(items: [T], count: Int) -> [T] {
 
 // The items in pieces of `size`, the last one shorter if it does not
 // divide: chunks([1, 2, 3, 4, 5], 2) is [[1, 2], [3, 4], [5]].
-fn chunks<T>(items: [T], size: Int) -> [[T]] {
+const fn chunks<T>(items: [T], size: Int) -> [[T]] {
     if size <= 0 {
         panic("the size of a chunk must be at least 1, got ${size}");
     }
@@ -506,7 +506,7 @@ fn chunks<T>(items: [T], size: Int) -> [[T]] {
 }
 
 // The items of every array, one after the other.
-pub fn flatten<T>(arrays: [[T]]) -> [T] {
+pub const fn flatten<T>(arrays: [[T]]) -> [T] {
     let out: [T] = [];
 
     for items in arrays {
@@ -608,7 +608,7 @@ fn partition<T>(items: [T], wanted: fn(T) -> Bool) -> ([T], [T]) {
 // The items of two arrays side by side, as many as the shorter has.
 //
 //     for (name, age) in arrays.zip(names, ages) { ... }
-pub fn zip<A, B>(first: [A], second: [B]) -> [(A, B)] {
+pub const fn zip<A, B>(first: [A], second: [B]) -> [(A, B)] {
     let out: [(A, B)] = [];
 
     for i, item in first {
@@ -623,7 +623,7 @@ pub fn zip<A, B>(first: [A], second: [B]) -> [(A, B)] {
 }
 
 // The other way round: the first values of the pairs, and the second.
-pub fn unzip<A, B>(pairs: [(A, B)]) -> ([A], [B]) {
+pub const fn unzip<A, B>(pairs: [(A, B)]) -> ([A], [B]) {
     let first: [A] = [];
     let second: [B] = [];
 
@@ -648,7 +648,7 @@ fn sumOf<T>(items: [T], amount: fn(T) -> Int) -> Int {
 
 // --- Numbers and texts ---
 
-fn sum(numbers: [Int]) -> Int {
+const fn sum(numbers: [Int]) -> Int {
     let total = 0;
 
     for n in numbers {
@@ -659,7 +659,7 @@ fn sum(numbers: [Int]) -> Int {
 }
 
 // The smallest number, or null for an empty array.
-fn smallest(numbers: [Int]) -> Int? {
+const fn smallest(numbers: [Int]) -> Int? {
     if len(numbers) == 0 {
         return null;
     }
@@ -676,7 +676,7 @@ fn smallest(numbers: [Int]) -> Int? {
 }
 
 // The largest number, or null for an empty array.
-fn largest(numbers: [Int]) -> Int? {
+const fn largest(numbers: [Int]) -> Int? {
     if len(numbers) == 0 {
         return null;
     }
@@ -702,7 +702,7 @@ fn sortedTexts(texts: [String]) -> [String] {
     return sorted<String>(texts, (a, b) -> a < b);
 }
 
-fn sumFloats(numbers: [Float]) -> Float {
+const fn sumFloats(numbers: [Float]) -> Float {
     let total = 0.0;
 
     for n in numbers {
@@ -712,7 +712,7 @@ fn sumFloats(numbers: [Float]) -> Float {
     return total;
 }
 
-fn smallestFloat(numbers: [Float]) -> Float? {
+const fn smallestFloat(numbers: [Float]) -> Float? {
     if len(numbers) == 0 {
         return null;
     }
@@ -728,7 +728,7 @@ fn smallestFloat(numbers: [Float]) -> Float? {
     return best;
 }
 
-fn largestFloat(numbers: [Float]) -> Float? {
+const fn largestFloat(numbers: [Float]) -> Float? {
     if len(numbers) == 0 {
         return null;
     }
@@ -746,15 +746,15 @@ fn largestFloat(numbers: [Float]) -> Float? {
 
 // The orders sorted() takes when it is given none: smallest first,
 // alphabetical for texts.
-fn intBefore(a: Int, b: Int) -> Bool {
+const fn intBefore(a: Int, b: Int) -> Bool {
     return a < b;
 }
 
-fn floatBefore(a: Float, b: Float) -> Bool {
+const fn floatBefore(a: Float, b: Float) -> Bool {
     return a < b;
 }
 
-fn textBefore(a: String, b: String) -> Bool {
+const fn textBefore(a: String, b: String) -> Bool {
     return a < b;
 }
 
@@ -762,10 +762,10 @@ fn textBefore(a: String, b: String) -> Bool {
 // take an array of any type, and return nothing: pop and removeAt read the
 // item themselves before it is cut out, which gives it its type without a
 // cast.
-extern fn cutLast(items: Any);
-extern fn cutAt(items: Any, index: Int);
-extern fn putAt(items: Any, index: Int, value: Any);
-extern fn cutAll(items: Any);
+const extern fn cutLast(items: Any);
+const extern fn cutAt(items: Any, index: Int);
+const extern fn putAt(items: Any, index: Int, value: Any);
+const extern fn cutAll(items: Any);
 
 // --- The same, as methods ---
 //
@@ -775,62 +775,62 @@ extern fn cutAll(items: Any);
 
 impl<T> [T] {
     // Adds an item at the end.
-    pub fn push(value: T) {
+    pub const fn push(value: T) {
         __push(self, value);
     }
 
     // The items of this array and of another, in pairs, as many as the
     // shorter of the two has.
-    pub fn zip<B>(other: [B]) -> [(T, B)] {
+    pub const fn zip<B>(other: [B]) -> [(T, B)] {
         return zip(self, other);
     }
 
     // How many items an array holds.
-    pub fn len() -> Int {
+    pub const fn len() -> Int {
         return len(self);
     }
 
-    pub fn copy() -> [T] {
+    pub const fn copy() -> [T] {
         return copy(self);
     }
 
     // The items from position `from` up to, not including, `to`. Positions
     // outside the array are brought back to its ends.
-    pub fn slice(from: Int, to: Int) -> [T] {
+    pub const fn slice(from: Int, to: Int) -> [T] {
         return slice(self, from, to);
     }
 
     // The items of `first` followed by those of `second`.
-    pub fn concat(second: [T]) -> [T] {
+    pub const fn concat(second: [T]) -> [T] {
         return concat(self, second);
     }
 
-    pub fn reversed() -> [T] {
+    pub const fn reversed() -> [T] {
         return reversed(self);
     }
 
     // The array without the item at `index`. An index outside it changes nothing.
-    pub fn without(index: Int) -> [T] {
+    pub const fn without(index: Int) -> [T] {
         return without(self, index);
     }
 
     // The array with `value` put at `index`, the items from there on moved up.
-    pub fn inserted(index: Int, value: T) -> [T] {
+    pub const fn inserted(index: Int, value: T) -> [T] {
         return inserted(self, index, value);
     }
 
     // The first item, or null for an empty array.
-    pub fn first() -> T? {
+    pub const fn first() -> T? {
         return first(self);
     }
 
     // The last item, or null for an empty array.
-    pub fn last() -> T? {
+    pub const fn last() -> T? {
         return last(self);
     }
 
     // The item at `index`, or null if there is none there.
-    pub fn at(index: Int) -> T? {
+    pub const fn at(index: Int) -> T? {
         return at(self, index);
     }
 
@@ -847,16 +847,16 @@ impl<T> [T] {
     // The position of the first item equal to `wanted`, or null. Numbers,
     // texts and booleans are equal when they have the same value; an array or
     // a struct is only equal to itself.
-    pub fn indexOf(wanted: T) -> Int? {
+    pub const fn indexOf(wanted: T) -> Int? {
         return indexOf(self, wanted);
     }
 
-    pub fn isEmpty() -> Bool {
+    pub const fn isEmpty() -> Bool {
         return isEmpty(self);
     }
 
     // Whether an item is equal to `wanted`; see indexOf.
-    pub fn contains(wanted: T) -> Bool {
+    pub const fn contains(wanted: T) -> Bool {
         return contains(self, wanted);
     }
 
@@ -935,7 +935,7 @@ impl<T> [T] {
     }
 
     // Changes the array itself: the items at the two positions change places.
-    pub fn swap(a: Int, b: Int) {
+    pub const fn swap(a: Int, b: Int) {
         swap(self, a, b);
     }
 
@@ -944,41 +944,41 @@ impl<T> [T] {
     //
     // In an array of optionals an item can itself be null, and then null says
     // nothing about whether there was one: ask isEmpty first.
-    pub fn pop() -> T? {
+    pub const fn pop() -> T? {
         return pop(self);
     }
 
     // Takes the item at `index` out and returns it, the items after it moving
     // down one place. Null, and nothing changed, if there is none there.
-    pub fn removeAt(index: Int) -> T? {
+    pub const fn removeAt(index: Int) -> T? {
         return removeAt(self, index);
     }
 
     // Puts `value` at `index`, the items from there on moving up one place.
     // An index at or past the end puts it at the end; a negative one changes
     // nothing. That is what `inserted` does with the same indexes.
-    pub fn insertAt(index: Int, value: T) {
+    pub const fn insertAt(index: Int, value: T) {
         insertAt(self, index, value);
     }
 
     // Takes every item out.
-    pub fn clear() {
+    pub const fn clear() {
         clear(self);
     }
 
     // The first `count` items, or all of them if there are fewer.
-    pub fn take(count: Int) -> [T] {
+    pub const fn take(count: Int) -> [T] {
         return take(self, count);
     }
 
     // All but the first `count` items.
-    pub fn drop(count: Int) -> [T] {
+    pub const fn drop(count: Int) -> [T] {
         return drop(self, count);
     }
 
     // The items in pieces of `size`, the last one shorter if it does not
     // divide: chunks([1, 2, 3, 4, 5], 2) is [[1, 2], [3, 4], [5]].
-    pub fn chunks(size: Int) -> [[T]] {
+    pub const fn chunks(size: Int) -> [[T]] {
         return chunks(self, size);
     }
 
@@ -1021,17 +1021,17 @@ impl<T> [T] {
 
 // What only arrays of whole numbers have.
 impl [Int] {
-    pub fn sum() -> Int {
+    pub const fn sum() -> Int {
         return sum(self);
     }
 
     // The smallest number, or null for an empty array.
-    pub fn smallest() -> Int? {
+    pub const fn smallest() -> Int? {
         return smallest(self);
     }
 
     // The largest number, or null for an empty array.
-    pub fn largest() -> Int? {
+    pub const fn largest() -> Int? {
         return largest(self);
     }
 
@@ -1054,17 +1054,17 @@ impl [Int] {
 
 // What only arrays of numbers with a fraction have.
 impl [Float] {
-    pub fn sum() -> Float {
+    pub const fn sum() -> Float {
         return sumFloats(self);
     }
 
     // The smallest number, or null for an empty array.
-    pub fn smallest() -> Float? {
+    pub const fn smallest() -> Float? {
         return smallestFloat(self);
     }
 
     // The largest number, or null for an empty array.
-    pub fn largest() -> Float? {
+    pub const fn largest() -> Float? {
         return largestFloat(self);
     }
 

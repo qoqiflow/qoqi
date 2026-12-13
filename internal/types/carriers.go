@@ -84,15 +84,6 @@ func (c *Checker) checkConstFn(d *ast.FnDecl) {
 		return
 	}
 	ast.Walk(d.Body, func(n ast.Expr) {
-		if binary, ok := n.(*ast.BinaryExpr); ok {
-			if c.operatorConstFn(binary) == nil {
-				method := c.info.OperatorMethods[binary]
-				c.errorfWithSuggestion(binary.Token(), ErrConstFn,
-					"Call only const fns from it, or remove `const` from "+d.Name,
-					"%s is a const fn, and %s calls %s, which is not one", d.Name, binary.Op, method)
-			}
-			return
-		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return
@@ -100,7 +91,7 @@ func (c *Checker) checkConstFn(d *ast.FnDecl) {
 		if isInterpolation(call) || c.isVariantRef(variantCallee(call)) || c.constCallee(call) != nil {
 			return
 		}
-		if ident, ok := call.Func.(*ast.Ident); ok && (ident.Name == "panic" || ident.Name == "toString") {
+		if ident, ok := call.Func.(*ast.Ident); ok && constBuiltins[ident.Name] {
 			return
 		}
 		c.errorfWithSuggestion(call.Token(), ErrConstFn,
@@ -109,24 +100,18 @@ func (c *Checker) checkConstFn(d *ast.FnDecl) {
 	}, func(ast.Stmt) {})
 }
 
-// operatorConstFn is what an operator calls, given that it is a const
-// fn: the operator itself (a stand-in, never nil) when it calls nothing,
-// on numbers and texts; the method when it is a const fn; nil when the
-// operator calls a method that is not one.
-func (c *Checker) operatorConstFn(e *ast.BinaryExpr) any {
-	method, ok := c.info.OperatorMethods[e]
-	if !ok {
-		return e
-	}
-	left := c.info.Types[e.Left]
-	if left == nil {
-		return e
-	}
-	decl := c.methodDecl(left, method)
-	if decl == nil || !decl.Const {
-		return nil
-	}
-	return decl
+// constBuiltins are the functions of the language a const fn may call:
+// they give the same answer for the same arguments, and touch nothing
+// else than an array the function holds. __len, __slice, __text and
+// __push are what len(), items[1..3], an interpolated value and
+// items.push(x) are made of.
+var constBuiltins = map[string]bool{
+	"panic":                true,
+	"toString":             true,
+	resolve.LengthFunction: true,
+	resolve.SliceFunction:  true,
+	resolve.PushFunction:   true,
+	"__text":               true,
 }
 
 // constCallee is the const fn a call calls, if it calls one.

@@ -33,7 +33,7 @@ pub fn after(length: Duration) -> After {
 
 // A moment, as something to wait for: `wait time.until(renewal)`. One that
 // has passed is ready at once.
-pub fn until(moment: Int) -> After {
+pub const fn until(moment: Int) -> After {
     return After { at: moment };
 }
 
@@ -114,19 +114,19 @@ impl Int {
 
 // Parts of a unit, to the nearest millisecond: 1.5.hours(), 0.25.seconds().
 impl Float {
-    pub fn seconds() -> Duration {
+    pub const fn seconds() -> Duration {
         return Duration { ms: (self * 1000.0).round() };
     }
 
-    pub fn minutes() -> Duration {
+    pub const fn minutes() -> Duration {
         return Duration { ms: (self * 60000.0).round() };
     }
 
-    pub fn hours() -> Duration {
+    pub const fn hours() -> Duration {
         return Duration { ms: (self * 3600000.0).round() };
     }
 
-    pub fn days() -> Duration {
+    pub const fn days() -> Duration {
         return Duration { ms: (self * 86400000.0).round() };
     }
 }
@@ -138,19 +138,19 @@ impl Duration {
         return self.ms;
     }
 
-    pub fn inSeconds() -> Int {
+    pub const fn inSeconds() -> Int {
         return self.ms / msSecond;
     }
 
-    pub fn inMinutes() -> Int {
+    pub const fn inMinutes() -> Int {
         return self.ms / msMinute;
     }
 
-    pub fn inHours() -> Int {
+    pub const fn inHours() -> Int {
         return self.ms / msHour;
     }
 
-    pub fn inDays() -> Int {
+    pub const fn inDays() -> Int {
         return self.ms / msDay;
     }
 
@@ -160,45 +160,45 @@ impl Duration {
     }
 
     // The moment that long after another: 3.days().after(started).
-    pub fn after(moment: Int) -> Int {
+    pub const fn after(moment: Int) -> Int {
         return moment + self.ms;
     }
 
     // The moment that long before another: 3.days().before(end).
-    pub fn before(moment: Int) -> Int {
+    pub const fn before(moment: Int) -> Int {
         return moment - self.ms;
     }
 
     // So many of it: 30.days().times(3).
-    pub fn times(count: Int) -> Duration {
+    pub const fn times(count: Int) -> Duration {
         return Duration { ms: self.ms * count };
     }
 
-    pub fn isZero() -> Bool {
+    pub const fn isZero() -> Bool {
         return self.ms == 0;
     }
 }
 
 impl Add for Duration {
-    fn plus(other: Duration) -> Duration {
+    const fn plus(other: Duration) -> Duration {
         return Duration { ms: self.ms + other.ms };
     }
 }
 
 impl Subtract for Duration {
-    fn minus(other: Duration) -> Duration {
+    const fn minus(other: Duration) -> Duration {
         return Duration { ms: self.ms - other.ms };
     }
 }
 
 impl Equal for Duration {
-    fn equals(other: Duration) -> Bool {
+    const fn equals(other: Duration) -> Bool {
         return self.ms == other.ms;
     }
 }
 
 impl Ordered for Duration {
-    fn compare(other: Duration) -> Int {
+    const fn compare(other: Duration) -> Int {
         return self.ms - other.ms;
     }
 }
@@ -263,7 +263,7 @@ impl Stopwatch {
 pub enum Weekday { Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday }
 
 impl Weekday {
-    pub fn name() -> String {
+    pub const fn name() -> String {
         return match self {
             case Weekday.Monday: "Monday";
             case Weekday.Tuesday: "Tuesday";
@@ -275,7 +275,7 @@ impl Weekday {
         };
     }
 
-    pub fn isWeekend() -> Bool {
+    pub const fn isWeekend() -> Bool {
         return self == Weekday.Saturday || self == Weekday.Sunday;
     }
 }
@@ -283,7 +283,7 @@ impl Weekday {
 const monthNames = "January February March April May June July August September October November December";
 
 // The name of a month from its number, 1 for January.
-pub fn monthName(month: Int) -> String {
+pub const fn monthName(month: Int) -> String {
     let names = monthNames.split(" ");
 
     if month < 1 || month > 12 {
@@ -299,7 +299,7 @@ pub fn daysIn(year: Int, month: Int) -> Int {
     return utc(moment([year, month + 1, 0, 0, 0, 0, 0], false)).day;
 }
 
-pub fn isLeapYear(year: Int) -> Bool {
+pub const fn isLeapYear(year: Int) -> Bool {
     return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
 }
 
@@ -359,7 +359,7 @@ pub fn parse(text: String) -> Date? {
     return utc(read(text)?);
 }
 
-fn told(f: [Int]) -> Date {
+const fn told(f: [Int]) -> Date {
     let days = [
         Weekday.Sunday,
         Weekday.Monday,
@@ -451,19 +451,19 @@ impl Date {
     }
 
     // Whether both name the same day of the calendar.
-    pub fn isSameDay(other: Date) -> Bool {
+    pub const fn isSameDay(other: Date) -> Bool {
         return self.year == other.year && self.dayOfYear == other.dayOfYear;
     }
 
     // The date alone: 2026-10-13.
-    pub fn iso() -> String {
+    pub const fn iso() -> String {
         return self.format("YYYY-MM-DD");
     }
 
     // The date, the time and the time zone: 2026-10-13T14:30:00Z, or
     // ...+02:00 two hours ahead of UTC, with the milliseconds when there
     // are some: 2026-10-13T14:30:00.250Z.
-    pub fn isoTime() -> String {
+    pub const fn isoTime() -> String {
         if self.millisecond != 0 {
             return self.format("YYYY-MM-DDTHH:mm:ss.SSSZ");
         }
@@ -482,7 +482,7 @@ impl Date {
     //
     // Other characters are kept; letters to be kept go in brackets:
     // format("[on] D MMMM").
-    pub fn format(pattern: String) -> String {
+    pub const fn format(pattern: String) -> String {
         let hour12 = (self.hour + 11) % 12 + 1;
         let out: [String] = [];
         let i = 0;
@@ -602,7 +602,7 @@ impl Date {
     }
 
     // The time zone as an offset: "Z" for UTC, "+02:00", "-05:30".
-    pub fn zone() -> String {
+    pub const fn zone() -> String {
         if self.offset == 0 {
             return "Z";
         }
@@ -683,7 +683,7 @@ impl Show for Date {
     }
 }
 
-fn pad(n: Int, width: Int) -> String {
+const fn pad(n: Int, width: Int) -> String {
     let digits = toString(n);
     return "0".repeat(0.max(width - digits.len())) + digits;
 }

@@ -92,7 +92,7 @@ func TestDescribe(t *testing.T) {
 		// A method, through a value
 		{23, 26, "fn Point.sum() -> Int", "Both coordinates added.", "main.qi", [2]int{11, 8}, [2]int{26, 29}},
 		// A function of the library, named through its module: one name
-		{23, 40, "fn Int.abs() -> Int", "", "<std>/math.qi", [2]int{213, 12}, [2]int{40, 43}},
+		{23, 40, "fn Int.abs() -> Int", "", "<std>/math.qi", [2]int{213, 18}, [2]int{40, 43}},
 		{24, 24, "fn map<U>(convert: fn(T) -> U) -> [U]", "What the function makes of each item, in the same order.", "<std>/arrays.qi", [2]int{879, 12}, [2]int{24, 27}},
 		// A struct where a value of it is made
 		{22, 14, "struct Point {\n    x: Int;\n    y: Int;\n}", "A place on the grid.", "main.qi", [2]int{7, 8}, [2]int{13, 18}},
@@ -365,7 +365,7 @@ func TestLibraryFilesOnDisk(t *testing.T) {
 	t.Setenv("LocalAppData", filepath.Join(t.TempDir(), "cache")) // Where Windows keeps caches
 	path := OnDisk("<std>/math.qi")
 	data, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(data), "pub fn abs(") {
+	if err != nil || !strings.Contains(string(data), "pub const fn abs(") {
 		t.Fatalf("expected std.math written out at %q, got %v", path, err)
 	}
 	if info, _ := os.Stat(path); info.Mode().Perm()&0o222 != 0 {
@@ -377,7 +377,7 @@ func TestLibraryFilesOnDisk(t *testing.T) {
 	if again := OnDisk("<std>/math.qi"); again != path {
 		t.Errorf("expected the same path, got %q", again)
 	}
-	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "pub fn abs(") {
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "pub const fn abs(") {
 		t.Error("expected the file to be put right")
 	}
 	if got := OnDisk("/somewhere/main.qi"); got != "/somewhere/main.qi" {

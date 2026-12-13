@@ -7,10 +7,10 @@ import std.arrays;
 // How many bytes a text takes in UTF-8: "é" is one character and two
 // bytes. For what counts in bytes: a file's size, the length a protocol
 // announces.
-extern fn byteLength(text: String) -> Int;
+const extern fn byteLength(text: String) -> Int;
 
 // How many characters a text has.
-fn len(text: String) -> Int {
+const fn len(text: String) -> Int {
     return __len(text);
 }
 
@@ -18,15 +18,15 @@ fn len(text: String) -> Int {
 
 // The characters from `from` up to, not including, `to`. Fails if the
 // range is not inside the text.
-extern fn substring(text: String, from: Int, to: Int) -> String;
+const extern fn substring(text: String, from: Int, to: Int) -> String;
 
 // The text from position `from` to its end.
-fn from(text: String, from: Int) -> String {
+const fn from(text: String, from: Int) -> String {
     return substring(text, from, len(text));
 }
 
 // The first `count` characters, or the whole text if it is shorter.
-fn first(text: String, count: Int) -> String {
+const fn first(text: String, count: Int) -> String {
     if count >= len(text) {
         return text;
     }
@@ -39,7 +39,7 @@ fn first(text: String, count: Int) -> String {
 }
 
 // The last `count` characters, or the whole text if it is shorter.
-fn last(text: String, count: Int) -> String {
+const fn last(text: String, count: Int) -> String {
     if count >= len(text) {
         return text;
     }
@@ -53,14 +53,14 @@ fn last(text: String, count: Int) -> String {
 
 // The pieces between occurrences of the separator: split("a,b", ",") is
 // ["a", "b"]. An empty separator gives the characters.
-extern fn split(text: String, separator: String) -> [String];
+const extern fn split(text: String, separator: String) -> [String];
 
-fn chars(text: String) -> [String] {
+const fn chars(text: String) -> [String] {
     return split(text, "");
 }
 
 // The lines of a text, without their line ends.
-fn lines(text: String) -> [String] {
+const fn lines(text: String) -> [String] {
     let parts = split(replace(text, "\r\n", "\n"), "\n");
 
     // A text ending in a line end has no empty line after it
@@ -80,7 +80,7 @@ fn lines(text: String) -> [String] {
 }
 
 // The words of a text: what is between spaces, tabs and line ends.
-fn words(text: String) -> [String] {
+const fn words(text: String) -> [String] {
     let out: [String] = [];
     let word = "";
 
@@ -106,14 +106,14 @@ fn words(text: String) -> [String] {
 // --- Putting together ---
 
 // The parts with the separator between them: join(["a", "b"], ", ").
-extern fn join(parts: [String], separator: String) -> String;
+const extern fn join(parts: [String], separator: String) -> String;
 
 // The text `count` times over.
-extern fn repeat(text: String, count: Int) -> String;
+const extern fn repeat(text: String, count: Int) -> String;
 
 // The text with `fill` in front until it is `width` characters long:
 // "7".padLeft(3, "0") is "007".
-fn padLeft(text: String, width: Int, fill: String = " ") -> String {
+const fn padLeft(text: String, width: Int, fill: String = " ") -> String {
     if len(text) >= width || fill == "" {
         return text;
     }
@@ -122,7 +122,7 @@ fn padLeft(text: String, width: Int, fill: String = " ") -> String {
 }
 
 // The text with `fill` after it until it is `width` characters long.
-fn padRight(text: String, width: Int, fill: String = " ") -> String {
+const fn padRight(text: String, width: Int, fill: String = " ") -> String {
     if len(text) >= width || fill == "" {
         return text;
     }
@@ -130,7 +130,7 @@ fn padRight(text: String, width: Int, fill: String = " ") -> String {
     return text + substring(repeat(fill, width - len(text)), 0, width - len(text));
 }
 
-fn reverse(text: String) -> String {
+const fn reverse(text: String) -> String {
     let parts = chars(text);
     let out: [String] = [];
     let i = parts.len() - 1;
@@ -146,12 +146,12 @@ fn reverse(text: String) -> String {
 // --- Searching ---
 
 // Where `part` first occurs, or null.
-extern fn indexOf(text: String, part: String) -> Int?;
+const extern fn indexOf(text: String, part: String) -> Int?;
 
 // Where `part` last occurs, or null.
-extern fn lastIndexOf(text: String, part: String) -> Int?;
+const extern fn lastIndexOf(text: String, part: String) -> Int?;
 
-fn contains(text: String, part: String) -> Bool {
+const fn contains(text: String, part: String) -> Bool {
     return indexOf(text, part) != null;
 }
 
@@ -159,12 +159,12 @@ fn contains(text: String, part: String) -> Bool {
 // it; null if the text does not hold it.
 //
 //     let (name, value) = "port=8080".cut("=") ?? ("", "");
-fn cut(text: String, separator: String) -> (String, String)? {
+const fn cut(text: String, separator: String) -> (String, String)? {
     let at = indexOf(text, separator)?;
     return (first(text, at), from(text, at + len(separator)));
 }
 
-fn startsWith(text: String, start: String) -> Bool {
+const fn startsWith(text: String, start: String) -> Bool {
     if len(start) > len(text) {
         return false;
     }
@@ -172,7 +172,7 @@ fn startsWith(text: String, start: String) -> Bool {
     return substring(text, 0, len(start)) == start;
 }
 
-fn endsWith(text: String, end: String) -> Bool {
+const fn endsWith(text: String, end: String) -> Bool {
     if len(end) > len(text) {
         return false;
     }
@@ -181,7 +181,7 @@ fn endsWith(text: String, end: String) -> Bool {
 }
 
 // How many times `part` occurs, not counting overlaps.
-fn count(text: String, part: String) -> Int {
+const fn count(text: String, part: String) -> Int {
     if part == "" {
         return 0;
     }
@@ -192,21 +192,21 @@ fn count(text: String, part: String) -> Int {
 // --- Changing ---
 
 // Every occurrence of `old` replaced. Fails if `old` is empty.
-extern fn replace(text: String, old: String, with: String) -> String;
+const extern fn replace(text: String, old: String, with: String) -> String;
 
-extern fn upper(text: String) -> String;
-extern fn lower(text: String) -> String;
+const extern fn upper(text: String) -> String;
+const extern fn lower(text: String) -> String;
 
 // Without the spaces, tabs and line ends at both ends.
-extern fn trim(text: String) -> String;
+const extern fn trim(text: String) -> String;
 
 // Without the spaces, tabs and line ends at the start only, or at the end
 // only.
-extern fn trimStart(text: String) -> String;
-extern fn trimEnd(text: String) -> String;
+const extern fn trimStart(text: String) -> String;
+const extern fn trimEnd(text: String) -> String;
 
 // The first character in upper case: capitalize("ada") is "Ada".
-fn capitalize(text: String) -> String {
+const fn capitalize(text: String) -> String {
     if text == "" {
         return text;
     }
@@ -216,17 +216,17 @@ fn capitalize(text: String) -> String {
 
 // --- Asking ---
 
-fn isEmpty(text: String) -> Bool {
+const fn isEmpty(text: String) -> Bool {
     return len(text) == 0;
 }
 
 // Empty, or only spaces, tabs and line ends.
-fn isBlank(text: String) -> Bool {
+const fn isBlank(text: String) -> Bool {
     return len(trim(text)) == 0;
 }
 
 // Whether every character is a digit, and there is at least one.
-fn isDigits(text: String) -> Bool {
+const fn isDigits(text: String) -> Bool {
     if text == "" {
         return false;
     }
@@ -242,42 +242,42 @@ fn isDigits(text: String) -> Bool {
 
 // Whether every character is a letter, of any alphabet: "été" is, "a1"
 // is not. False for "".
-extern fn isLetters(text: String) -> Bool;
+const extern fn isLetters(text: String) -> Bool;
 
 // Whether every character is a letter or a digit. False for "".
-extern fn isAlphanumeric(text: String) -> Bool;
+const extern fn isAlphanumeric(text: String) -> Bool;
 
 // Whether every character is a space, a tab or a line end. False for "",
 // which isBlank accepts.
-extern fn isSpaces(text: String) -> Bool;
+const extern fn isSpaces(text: String) -> Bool;
 
 // Whether the text has letters and they are all capitals: "HTTP/2" is.
-extern fn isUpper(text: String) -> Bool;
+const extern fn isUpper(text: String) -> Bool;
 
 // Whether the text has letters and none is a capital: "x2" is.
-extern fn isLower(text: String) -> Bool;
+const extern fn isLower(text: String) -> Bool;
 
 // --- Numbers and characters ---
 
 // The whole number a text spells, or null: parseInt("42") is 42,
 // parseInt("4x") is null.
-extern fn parseInt(text: String) -> Int?;
+const extern fn parseInt(text: String) -> Int?;
 
 // The number a text spells, or null. Only the plain way of writing one is
 // read: a sign or none, digits with a point among them or not, then an
 // exponent or none, with spaces around it: "2.5", "-1e3", ".5" and "5."
 // are numbers, "nan", "inf", "1_000" and "0x1p4" are not.
-extern fn parseFloat(text: String) -> Float?;
+const extern fn parseFloat(text: String) -> Float?;
 
 // The number of the first character: code("A") is 65. Fails for "".
-extern fn code(text: String) -> Int;
+const extern fn code(text: String) -> Int;
 
 // The character with that number: fromCode(65) is "A".
-pub extern fn fromCode(code: Int) -> String;
+pub const extern fn fromCode(code: Int) -> String;
 
 // A number that is the same for equal texts and, almost always, different
 // for different ones. Never negative.
-extern fn hash(text: String) -> Int;
+const extern fn hash(text: String) -> Int;
 
 // --- The same, as methods ---
 //
@@ -289,88 +289,88 @@ impl String {
     // How many bytes a text takes in UTF-8: "é" is one character and two
     // bytes. For what counts in bytes: a file's size, the length a protocol
     // announces.
-    pub fn byteLength() -> Int {
+    pub const fn byteLength() -> Int {
         return byteLength(self);
     }
 
     // How many characters a text has.
-    pub fn len() -> Int {
+    pub const fn len() -> Int {
         return len(self);
     }
 
     // The characters from `from` up to, not including, `to`. Fails if the
     // range is not inside the text.
-    pub fn substring(from: Int, to: Int) -> String {
+    pub const fn substring(from: Int, to: Int) -> String {
         return substring(self, from, to);
     }
 
     // The text from position `from` to its end.
-    pub fn from(start: Int) -> String {
+    pub const fn from(start: Int) -> String {
         return from(self, start);
     }
 
     // The first `count` characters, or the whole text if it is shorter.
-    pub fn first(count: Int) -> String {
+    pub const fn first(count: Int) -> String {
         return first(self, count);
     }
 
     // The last `count` characters, or the whole text if it is shorter.
-    pub fn last(count: Int) -> String {
+    pub const fn last(count: Int) -> String {
         return last(self, count);
     }
 
     // The pieces between occurrences of the separator: split("a,b", ",") is
     // ["a", "b"]. An empty separator gives the characters.
-    pub fn split(separator: String) -> [String] {
+    pub const fn split(separator: String) -> [String] {
         return split(self, separator);
     }
 
-    pub fn chars() -> [String] {
+    pub const fn chars() -> [String] {
         return chars(self);
     }
 
     // The lines of a text, without their line ends.
-    pub fn lines() -> [String] {
+    pub const fn lines() -> [String] {
         return lines(self);
     }
 
     // The words of a text: what is between spaces, tabs and line ends.
-    pub fn words() -> [String] {
+    pub const fn words() -> [String] {
         return words(self);
     }
 
     // The text `count` times over.
-    pub fn repeat(count: Int) -> String {
+    pub const fn repeat(count: Int) -> String {
         return repeat(self, count);
     }
 
     // The text with `fill`, a space unless said, in front until it is
     // `width` characters long: "7".padLeft(3, "0") is "007".
-    pub fn padLeft(width: Int, fill: String = " ") -> String {
+    pub const fn padLeft(width: Int, fill: String = " ") -> String {
         return padLeft(self, width, fill);
     }
 
     // The text with `fill`, a space unless said, after it until it is
     // `width` characters long.
-    pub fn padRight(width: Int, fill: String = " ") -> String {
+    pub const fn padRight(width: Int, fill: String = " ") -> String {
         return padRight(self, width, fill);
     }
 
-    pub fn reverse() -> String {
+    pub const fn reverse() -> String {
         return reverse(self);
     }
 
     // Where `part` first occurs, or null.
-    pub fn indexOf(part: String) -> Int? {
+    pub const fn indexOf(part: String) -> Int? {
         return indexOf(self, part);
     }
 
     // Where `part` last occurs, or null.
-    pub fn lastIndexOf(part: String) -> Int? {
+    pub const fn lastIndexOf(part: String) -> Int? {
         return lastIndexOf(self, part);
     }
 
-    pub fn contains(part: String) -> Bool {
+    pub const fn contains(part: String) -> Bool {
         return contains(self, part);
     }
 
@@ -378,119 +378,119 @@ impl String {
     // it; null if the text does not hold it.
     //
     //     let (name, value) = "port=8080".cut("=") ?? ("", "");
-    pub fn cut(separator: String) -> (String, String)? {
+    pub const fn cut(separator: String) -> (String, String)? {
         return cut(self, separator);
     }
 
-    pub fn startsWith(start: String) -> Bool {
+    pub const fn startsWith(start: String) -> Bool {
         return startsWith(self, start);
     }
 
-    pub fn endsWith(end: String) -> Bool {
+    pub const fn endsWith(end: String) -> Bool {
         return endsWith(self, end);
     }
 
     // How many times `part` occurs, not counting overlaps.
-    pub fn count(part: String) -> Int {
+    pub const fn count(part: String) -> Int {
         return count(self, part);
     }
 
     // Every occurrence of `old` replaced. Fails if `old` is empty.
-    pub fn replace(old: String, with: String) -> String {
+    pub const fn replace(old: String, with: String) -> String {
         return replace(self, old, with);
     }
 
-    pub fn upper() -> String {
+    pub const fn upper() -> String {
         return upper(self);
     }
 
-    pub fn lower() -> String {
+    pub const fn lower() -> String {
         return lower(self);
     }
 
     // Without the spaces, tabs and line ends at both ends.
-    pub fn trim() -> String {
+    pub const fn trim() -> String {
         return trim(self);
     }
 
     // Without the spaces, tabs and line ends at the start only, or at the
     // end only.
-    pub fn trimStart() -> String {
+    pub const fn trimStart() -> String {
         return trimStart(self);
     }
 
-    pub fn trimEnd() -> String {
+    pub const fn trimEnd() -> String {
         return trimEnd(self);
     }
 
     // The first character in upper case: capitalize("ada") is "Ada".
-    pub fn capitalize() -> String {
+    pub const fn capitalize() -> String {
         return capitalize(self);
     }
 
-    pub fn isEmpty() -> Bool {
+    pub const fn isEmpty() -> Bool {
         return isEmpty(self);
     }
 
     // Empty, or only spaces, tabs and line ends.
-    pub fn isBlank() -> Bool {
+    pub const fn isBlank() -> Bool {
         return isBlank(self);
     }
 
     // Whether every character is a digit, and there is at least one.
-    pub fn isDigits() -> Bool {
+    pub const fn isDigits() -> Bool {
         return isDigits(self);
     }
 
     // Whether every character is a letter, of any alphabet, and there is
     // at least one: what a lexer asks of the character it is at.
-    pub fn isLetters() -> Bool {
+    pub const fn isLetters() -> Bool {
         return isLetters(self);
     }
 
     // Whether every character is a letter or a digit, and there is at
     // least one.
-    pub fn isAlphanumeric() -> Bool {
+    pub const fn isAlphanumeric() -> Bool {
         return isAlphanumeric(self);
     }
 
     // Whether every character is a space, a tab or a line end, and there
     // is at least one.
-    pub fn isSpaces() -> Bool {
+    pub const fn isSpaces() -> Bool {
         return isSpaces(self);
     }
 
     // Whether the text has letters and they are all capitals.
-    pub fn isUpper() -> Bool {
+    pub const fn isUpper() -> Bool {
         return isUpper(self);
     }
 
     // Whether the text has letters and none is a capital.
-    pub fn isLower() -> Bool {
+    pub const fn isLower() -> Bool {
         return isLower(self);
     }
 
     // The whole number a text spells, or null: parseInt("42") is 42,
     // parseInt("4x") is null.
-    pub fn parseInt() -> Int? {
+    pub const fn parseInt() -> Int? {
         return parseInt(self);
     }
 
     // The number a text spells, or null. Only the plain way of writing one
     // is read: "2.5", "-1e3", ".5" and "5." are numbers, "nan", "inf",
     // "1_000" and "0x1p4" are not.
-    pub fn parseFloat() -> Float? {
+    pub const fn parseFloat() -> Float? {
         return parseFloat(self);
     }
 
     // The number of the first character: code("A") is 65. Fails for "".
-    pub fn code() -> Int {
+    pub const fn code() -> Int {
         return code(self);
     }
 
     // A number that is the same for equal texts and, almost always, different
     // for different ones. Never negative.
-    pub fn hash() -> Int {
+    pub const fn hash() -> Int {
         return hash(self);
     }
 }
@@ -498,7 +498,7 @@ impl String {
 impl [String] {
     // The texts one after the other, with a separator between them:
     // ["a", "b"].join(", ") is "a, b".
-    pub fn join(separator: String) -> String {
+    pub const fn join(separator: String) -> String {
         return join(self, separator);
     }
 }

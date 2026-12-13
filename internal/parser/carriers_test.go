@@ -92,7 +92,11 @@ func TestParseConstFns(t *testing.T) {
 	prog := parsed(t, `
 const fn double(n: Int) -> Int { return n * 2; }
 impl Model { const fn short(tokens: Int) -> Model { return Model.Short(self, tokens); } }
+const extern fn upper(text: String) -> String;
 `)
+	if fn := fnNamed(prog, "upper"); fn == nil || !fn.Const || !fn.Extern {
+		t.Errorf("expected upper to be a const extern fn")
+	}
 	if fn := fnNamed(prog, "double"); fn == nil || !fn.Const {
 		t.Errorf("expected double to be a const fn")
 	}

@@ -143,7 +143,9 @@ Full description: [enums.md](enums.md).
 
 ### Const fns
 - `const fn` before a function or a method says it may make a constant: `const opus = Model.Anthropic("claude-opus-5-5"); const writer = opus.short(800);`.
-- Its body calls nothing but other `const fn`s, the variants of enums, `panic` and `toString` (`E2051`), so that it reaches nothing outside the program. An operator on structs calls the method of its trait (`a + b` is `a.plus(b)`): it may be used there, and in a constant, when that method is a `const fn` (`E2051`, `E2032`): `const total = price + fee;`.
+- Its body calls nothing but other `const fn`s, the variants of enums, `panic` and `toString` (`E2051`), so that it reaches nothing outside the program. It may build an array of its own: `len()`, `items[1..3]` and `push` are allowed.
+- A method of a trait's impl can be a `const fn` too. An operator a trait gives a meaning makes a constant only when its method is one: `const GRACE = 90.minutes() + 30.seconds();` (`E2032` otherwise).
+- The helpers of the standard library that only compute are const fns, so a constant can be made of them: `const RETENTION = 5.days();`, `const SLUG = "Hello World".lower().replace(" ", "-");`, `const ROOT = 16.0.sqrt();`. That covers durations, numbers, texts, encodings, options, results and arrays. Those that read the clock (`fromNow()`, `time.now()`), and those that take a function (`map`, `filter`, `sortedBy`, ...), are not.
 - Called in a constant, with constant arguments, its value is the constant's: made once, the first time the constant is used. Called anywhere else, it is an ordinary call.
 
 ### Methods

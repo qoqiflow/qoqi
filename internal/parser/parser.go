@@ -470,6 +470,16 @@ func (p *Parser) parseDecl() ast.Decl {
 			fn.Const = true
 			return fn
 		}
+		if p.peekAt(1).Type == token.EXTERN {
+			// const extern fn upper(...): a function of the runtime that
+			// gives the same for the same, and reaches nothing outside
+			p.next()
+			decl := p.parseExternDecl()
+			if fn, ok := decl.(*ast.FnDecl); ok {
+				fn.Const = true
+			}
+			return decl
+		}
 		return p.parseConstDecl()
 	case token.EXTERN:
 		return p.parseExternDecl()

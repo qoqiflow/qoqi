@@ -46,6 +46,50 @@ func TestConstFns(t *testing.T) {
 	`, "haiku in 800 tokens, else opus, 20$ a day\n360 42\nopus in 6 tokens\n")
 }
 
+// The helpers of the library that only compute are const fns: durations,
+// numbers, texts, encodings, options, results and arrays that are built
+// without a function passed in. A constant can be made with them.
+func TestConstantsMadeWithTheLibrary(t *testing.T) {
+	expectOutput(t, `
+		import std.time;
+		import std.math;
+		import std.encoding;
+
+		const RETENTION = 5.days();
+		const GRACE = 90.minutes() + 30.seconds();
+		const SHOUT = "  hello  ".trim().upper();
+		const PARTS = "a,b,c".split(",");
+		const SLUG = "Hello World".lower().replace(" ", "-");
+		const PADDED = "7".padLeft(3, "0");
+		const ROOT = 16.0.sqrt();
+		const LIMIT = 10.clamp(0, 5);
+		const TOKEN = encoding.toBase64("qoqi");
+		const SECOND = [3, 1, 2].reversed().first();
+		const NAME = "ada".capitalize();
+	`, `
+		println(RETENTION.inHours(), GRACE.inSeconds());
+		println(SHOUT, PARTS.len(), SLUG, PADDED);
+		println(ROOT, LIMIT, TOKEN, SECOND ?? 0, NAME);
+	`, "120 5430\nHELLO 3 hello-world 007\n4 5 cW9xaQ== 2 Ada\n")
+}
+
+// What only reaches outside the program is not a const fn, and cannot make
+// a constant: the time it is now. Nor can an operator a trait gives a
+// meaning with a method that is not a const fn.
+func TestConstantsNotMadeWithTheLibrary(t *testing.T) {
+	for _, src := range []string{
+		"import std.time;\nconst NOW = time.now();\nfn main() -> Int { return 0; }\n",
+		"import std.time;\nconst LATER = 2.days().fromNow();\nfn main() -> Int { return 0; }\n",
+		"import std.ops.{Add};\nstruct Money { cents: Int; }\nimpl Add for Money { fn plus(other: Money) -> Money { return Money { cents: self.cents + other.cents }; } }\nconst TWO = Money { cents: 1 } + Money { cents: 1 };\nfn main() -> Int { return 0; }\n",
+	} {
+		errs := errors.NewHandler()
+		Compile(src, "test.qi", errs)
+		if !errs.HasErrors() {
+			t.Errorf("expected an error for:\n%s", src)
+		}
+	}
+}
+
 // An open step is called with what carries it out, after `by`; `by` goes
 // with nothing else.
 func TestCarrierErrors(t *testing.T) {
