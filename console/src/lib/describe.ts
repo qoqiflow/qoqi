@@ -1,6 +1,6 @@
 import { qoqi } from './qoqi';
 import { relative } from './time';
-import type { Place, View } from './types';
+import type { Place, Report, View } from './types';
 
 // What an instance is doing now, in a few words: what the lists show
 // beside each one, and what the page of one says first.
@@ -25,6 +25,18 @@ export function awaited(inst: View): { instances: string[]; inboxes: string[] } 
   };
 }
 
+/** What a deploy did, or would, of the instances alive on the version before. */
+export function movesSaid(report: Report, dry: boolean): string {
+  const before = (report.before ?? '').replace(/^sha256:/, '').slice(0, 8);
+  const moved = report.moved ?? 0;
+  const plural = (n: number) => `${n} instance${n === 1 ? '' : 's'}`;
+  if (report.new) {
+    // Held before, its bytecode of a format this qoqi does not read
+    return `Its instances set aside: ${plural(moved)} ${dry ? 'would move' : 'moved'} to it, ${report.moving} ${dry ? 'would stay' : 'stay'} aside.`;
+  }
+  return `In place of version ${before}: ${plural(moved)} ${dry ? 'would move' : 'moved'} to it, ${report.moving} at their next stage.`;
+}
+
 /** What it waits for, in words. */
 function waitText(inst: View): string {
   const { instances, inboxes } = awaited(inst);
@@ -34,6 +46,7 @@ function waitText(inst: View): string {
 }
 
 export function doing(inst: View, now: number): Doing {
+  if (inst.aside) return { text: inst.aside, tone: 'stop' };
   switch (inst.status) {
     case 'done':
       return { text: inst.phase === 'finish' && inst.cancel ? `cancelled: ${inst.cancel}` : `returned ${qoqi(inst.result)}`, tone: 'done' };

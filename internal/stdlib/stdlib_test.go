@@ -88,8 +88,8 @@ func expectFailureInProgram(t *testing.T, imports, body, want, source string) {
 func TestModulesAreEmbedded(t *testing.T) {
 	want := []string{
 		"std.arrays", "std.compiler", "std.csv", "std.dict", "std.encoding", "std.flow", "std.format", "std.formatter", "std.fs", "std.hash", "std.http", "std.io", "std.json",
-		"std.layout", "std.list", "std.log", "std.map",
-		"std.math", "std.ops", "std.option", "std.os", "std.path", "std.random", "std.regex", "std.result", "std.semver", "std.set", "std.sql", "std.strings", "std.task", "std.test", "std.time", "std.url",
+		"std.layout", "std.list", "std.llm", "std.log", "std.map",
+		"std.math", "std.ops", "std.option", "std.os", "std.path", "std.random", "std.reflect", "std.regex", "std.result", "std.semver", "std.set", "std.sql", "std.strings", "std.task", "std.test", "std.time", "std.url",
 	}
 	if got := stdlib.Modules(); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("expected the modules %v, got %v", want, got)
@@ -686,7 +686,8 @@ func TestTime(t *testing.T) {
 }
 
 func TestIO(t *testing.T) {
-	dir := t.TempDir()
+	// Written with /, which every system opens, to stand in a text of Qoqi
+	dir := strings.ReplaceAll(t.TempDir(), `\`, "/")
 	body := strings.ReplaceAll(`
 		let path = "DIR/notes.txt";
 

@@ -212,8 +212,9 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	// What nothing reaches of the standard library goes no further: the
 	// stages below are most of the work, and would do it for all of it
 	if !opts.WholeLibrary {
-		prog = pruneLibrary(prog)
+		prog = pruneLibrary(prog, typeInfo)
 	}
+	makeLibraryGlobals(prog)
 
 	// 4. Monomorphization. It adds declarations and rewrites call sites, so
 	// names and types are computed again for the new program.
@@ -223,7 +224,45 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	if failed() {
 		return result
 	}
-	table, typeInfo = reanalyze(prog)
+	table, typeInfo = reanalyzeReporting(prog, errs, types.ErrGenericExtern, types.ErrEndlessTypes)
+	if failed() {
+		return result
+	}
+
+	// The types the runtime is told of: those the program looks at as
+	// values, with the functions that make the default values of their
+	// fields and their annotations, and those it tests values against.
+	// Reflection makes values of the first: the methods made for the
+	// types of the values are made for them too, and what is made may
+	// look at more types, told in turn, until none is found.
+	asks := askedOfTypes(prog, table, typeInfo)
+	analyze := func() (*resolve.Table, *types.Info) {
+		if asks != (types.Reflection{}) {
+			// The program asks more of its types: the checker is told
+			return reanalyzeReflecting(prog, asks)
+		}
+		return reanalyze(prog)
+	}
+	if asks != (types.Reflection{}) {
+		table, typeInfo = analyze()
+	}
+	told := &teller{prog: prog}
+	for {
+		callers := false
+		wrote := told.tell(typeInfo, false, &callers)
+		if wrote {
+			table, typeInfo = analyze()
+		}
+		var grew bool
+		prog, grew = mono.Continue(typeInfo, table)
+		if failed() {
+			return result
+		}
+		if !wrote && !grew {
+			break
+		}
+		table, typeInfo = analyze()
+	}
 
 	// 5. Desugaring
 	prog, _ = desugar.NewDesugarer(prog, typeInfo, table, errs, lines).Desugar()
@@ -263,6 +302,12 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 		return result
 	}
 
+	// The types the tests of the program as it is compiled name
+	told.tell(typeInfo, true, new(bool))
+	if len(told.decls) > 0 {
+		chunk.Types = told.decls
+	}
+	chunk.Held, chunk.Traits = told.held, told.traits
 	result.Chunk = chunk
 	if Compiled != nil {
 		Compiled(result)
@@ -344,7 +389,9 @@ func giveShowMethods(prog *ast.Program) {
 			parsed := parser.Parse(src, "<show>", errors.NewHandler())
 			template = parsed.Decls[0].(*ast.ImplDecl).Methods[0]
 		}
-		impl.Methods = append(impl.Methods, (&ast.Cloner{}).Fn(template))
+		given := (&ast.Cloner{}).Fn(template)
+		given.Hidden = true
+		impl.Methods = append(impl.Methods, given)
 	}
 }
 
@@ -364,7 +411,9 @@ func giveEqualMethods(prog *ast.Program) {
 			parsed := parser.Parse(src, "<equal>", errors.NewHandler())
 			template = parsed.Decls[0].(*ast.ImplDecl).Methods[0]
 		}
-		impl.Methods = append(impl.Methods, (&ast.Cloner{}).Fn(template))
+		given := (&ast.Cloner{}).Fn(template)
+		given.Hidden = true
+		impl.Methods = append(impl.Methods, given)
 	}
 }
 
@@ -372,6 +421,36 @@ func giveEqualMethods(prog *ast.Program) {
 // stage. The source program already passed both checks, so diagnostics here
 // would only describe compiler-generated code and are discarded; anything
 // that is really unusable is caught again by IR generation.
+// reanalyzeReporting is reanalyze, which also reports what it finds of
+// the problems with those codes: the ones only the copies of generic
+// functions show, such as what a call of reflect.codeOf<T>() is for.
+func reanalyzeReporting(prog *ast.Program, errs *errors.Handler, codes ...string) (*resolve.Table, *types.Info) {
+	scratch := errs.Scratch()
+	table := resolve.NewResolver(scratch).Resolve(prog)
+	typeInfo := types.NewChecker(prog, table, scratch).Check()
+	seen := map[string]bool{}
+	for _, d := range scratch.Diagnostics {
+		key := fmt.Sprintf("%s %v %s", d.Code, d.Pos, d.Message)
+		for _, code := range codes {
+			if d.Code == code && !seen[key] {
+				seen[key] = true
+				errs.Add(d)
+			}
+		}
+	}
+	return table, typeInfo
+}
+
+// reanalyzeReflecting is reanalyze, telling the runtime what the program
+// asks of its types (see types.Reflection).
+func reanalyzeReflecting(prog *ast.Program, asks types.Reflection) (*resolve.Table, *types.Info) {
+	scratch := errors.NewHandler()
+	table := resolve.NewResolver(scratch).Resolve(prog)
+	checker := types.NewChecker(prog, table, scratch)
+	checker.Reflect(asks)
+	return table, checker.Check()
+}
+
 func reanalyze(prog *ast.Program) (*resolve.Table, *types.Info) {
 	scratch := errors.NewHandler()
 	table := resolve.NewResolver(scratch).Resolve(prog)
@@ -427,7 +506,7 @@ func hostFunctions(prog *ast.Program) []string {
 		names = append(names, fn.Name)
 	}
 	// Intrinsics the compiler calls itself; they are not visible as names
-	names = append(names, irgen.CastIntrinsic, irgen.TypeTestIntrinsic)
+	names = append(names, irgen.CastIntrinsic, irgen.TypeTestIntrinsic, irgen.CarryIntrinsic)
 	for _, fn := range prog.Externs {
 		names = append(names, fn.Name)
 	}

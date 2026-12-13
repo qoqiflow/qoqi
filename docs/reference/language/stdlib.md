@@ -15,7 +15,7 @@ fn main() -> Int {
 }
 ```
 
-Whole programs built on it: a [report on a web server's log](../../../examples/logs/main.qi), a [sales report](../../../examples/sales/main.qi) from a CSV file, [invoices](../../../examples/invoices/main.qi) from packages, and the [flows](../../../examples/flows) of a shop and of subscriptions.
+Whole programs built on it: a [report on a web server's log](../../../examples/logs/main.qi), a [sales report](../../../examples/sales/main.qi) from a CSV file, a [report on issues](../../../examples/issues/main.qi) read from JSON into structs, [invoices](../../../examples/invoices/main.qi) from packages, and the [flows](../../../examples/flows) of a shop and of subscriptions.
 
 | Module | For |
 |--------|-----|
@@ -35,16 +35,19 @@ Whole programs built on it: a [report on a web server's log](../../../examples/l
 | [`std.os`](#stdos) | Program arguments, exit, running other programs |
 | [`std.log`](#stdlog) | Messages about what a program does, with levels and values, as text or JSON |
 | [`std.format`](#stdformat) | Numbers, sizes, durations and tables written for people |
-| [`std.json`](#stdjson) | Reading, searching and writing JSON |
+| [`std.json`](#stdjson) | Reading, searching and writing JSON; JSON read into structs and written from them |
+| [`std.reflect`](#stdreflect) | Types as values: their fields, methods, default values and annotations |
 | [`std.regex`](#stdregex) | Regular expressions |
 | [`std.csv`](#stdcsv) | Tables as text |
 | [`std.set`](#stdset) | `Set<T>`: values without repeats |
 | [`std.semver`](#stdsemver) | Versions, 1.4.2, and the constraints on them, `^1.2 \|\| ^2.0` |
 | [`std.encoding`, `std.hash`](#stdencoding-and-stdhash) | Base64, hex, URL encoding; SHA, MD5, HMAC |
-| [`std.http`](#stdhttp) | Asking web servers, and being one |
+| [`std.http`](#stdhttp) | Asking web servers, and being one; files, forms, OAuth2, AWS signatures |
+| [`std.llm`](#stdllm) | Language models: texts, data of a type, tools, answers as they come, images and PDFs; Anthropic and OpenAI |
 | [`std.url`](#stdurl) | Addresses taken apart, changed and resolved |
 | [`std.sql`](#stdsql) | Databases: SQLite, Postgres and MySQL, rows and transactions |
 | [`std.task`](#stdtask) | Doing several things at once: tasks and channels |
+| [`std.flow`](../../concepts/flows.md) | Flows, programs that wait for days: steps, [inboxes and their addresses](../../concepts/waiting.md#messages-from-outside), [trials](../../guides/testing-flows.md) |
 | [`std.compiler`](#stdcompiler) | Asking the compiler about a program: its mistakes, its declarations, what a name is |
 | [`std.test`](#stdtest) | Tests and checks; what `qoqi test` runs |
 | [`std.layout`](#stdlayout) | Text laid out to fit a width |
@@ -608,6 +611,7 @@ Output goes through the builtins `print` and `println`. Reading and writing a fi
 | `readLines() -> [String]` | Every remaining line of the input |
 | `readFile(path) -> Result<String, Error>` | The whole content of a file, or why it cannot be read |
 | `readFileLines(path) -> Result<[String], Error>` | Its lines |
+| `readBase64(path) -> Result<String, Error>` | The bytes of a file in base64, whatever they are, without being read as a text: an image or a PDF put in a JSON document |
 | `writeFile(path, text) -> Result<Int, Error>` | Writes the text, replacing what was in the file. How many characters were written |
 | `appendFile(path, text) -> Result<Int, Error>` | Adds to the end of the file, creating it if needed |
 | `exists(path) -> Bool` | |
@@ -961,6 +965,134 @@ println(reply.stringify());         // {"name":"ada","visits":3,"tags":["a","b"]
 
 The keys of an object stay in the order they were written. Numbers are `Float`s; `int()` gives one that is whole and that an `Int` holds, up to 140737488355327 either side of 0, and `null` for `1e15`.
 
+### Into structs, and back
+
+| Function | Result |
+|----------|--------|
+| `json.decode<T>(text) -> Result<T, DecodeError>` | The value of type `T` the text describes |
+| `json.decodeValue<T>(document: Json) -> Result<T, DecodeError>` | The same, from a document already read |
+| `json.encode(value) -> Json` | A value as a document |
+
+```rust
+struct Issue {
+    @json.Key { name: "issue_key" }
+    key: String;
+    fields: Fields;
+    labels: [String] = [];
+}
+struct Fields { summary: String; status: Status?; }
+struct Status { name: String; }
+
+let issue = json.decode<Issue>(text)?;
+println(issue.fields.status?.name ?? "none");
+println(json.encode(issue).stringify());  // {"issue_key":"MC-1","fields":{...},"labels":[]}
+```
+
+An object fills a struct by the names of its fields:
+
+- a key the struct does not have is passed over;
+- a field that is optional, `T?`, is `null` when its key is missing or `null`;
+- a field with a default value keeps it when its key is missing;
+- any other field has to be there: `key: missing`.
+
+`Int`, `Float`, `String` and `Bool` are read from their kind of JSON (an `Int` from a whole number only), `[T]`, `List<T>` and `Set<T>` from an array, `Dict<V>` from an object, `Map<K, V>` from an object when `K` is `String` and from an array of `[key, value]` pairs otherwise, a union from the first of its types that fits, and a field of type `Json` or `Any` takes the document as it is. A field written `priv` keeps its default value; a struct with a `priv` field that has none cannot be read, which `decode` says. A variant of an enum that holds nothing is read from its name, `"High"`, one that holds values from `{"Circle": [1.5]}`, a tuple from an array: what `encode` writes of them.
+
+Two annotations change how a field is read and written:
+
+| Annotation | |
+|------------|--|
+| `@json.Key { name: "issue_key" }` | The key of the field in a document, when it is not its name |
+| `@json.Skip` | The field is neither read nor written: it keeps its default value, or is `null` when it is optional. One that has neither cannot be skipped, which `decode` says |
+
+A `DecodeError` has `path` and `message`, and prints as both: `fields.status.name: expected String, found Number`, `labels[1]: expected String, found Number`. A text that is not JSON gives the error of `parse`, with an empty path.
+
+`encode` writes a struct as an object of its fields, in the order they are declared and without the `priv` ones, and the collections of the library as `decode` reads them. What is known only as `Any`, or by a trait, is written from what it is when the program runs: a struct then has its fields in the order of their names, and `@json.Key` and `@json.Skip` are not seen.
+
+Both are written in Qoqi, on [`std.reflect`](#stdreflect): what a type is made of is asked once, then kept. Reading into a struct costs about one and a half times what the same reading written by hand costs (`test/bench/programs/decode.qi` and `decodechain.qi`).
+
+---
+
+## `std.reflect`
+
+A type, as a value. `reflect.typeOf<T>()` says what `T` is made of:
+
+```rust
+import std.reflect;
+
+struct Issue {
+    @Label { text: "the key" }
+    key: String;
+    labels: [String] = [];
+}
+
+for field in reflect.typeOf<Issue>().fields() {
+    println(field.name, field.type, field.hasDefault());  // key String false, labels [String] true
+}
+```
+
+| `Type` | |
+|--------|--|
+| `kind() -> Kind` | `Int`, `Float`, `String`, `Bool`, `Null`, `Any`, `Array`, `Optional`, `Union`, `Function`, `Trait`, `Struct` or `Enum` |
+| `name() -> String` | A struct, an enum or a trait without its type arguments, `std.dict.Dict`; any other type as it is written, `Int?` |
+| `element() -> Type?` | What an array holds, what an optional value is when it is not `null` |
+| `args() -> [Type]` | The type arguments of a struct, an enum or a trait, the members of a union |
+| `fields() -> [Field]` | The fields of a struct, in the order they are declared |
+| `variants() -> [Variant]` | The variants of an enum: `name`, and `values`, the types of what it holds |
+| `annotations() -> [Any]`, `annotation<A>() -> A?` | The annotations written before the struct or the enum |
+| `module() -> String` | The module a struct, an enum or a trait is declared in, as it is imported: `std.dict`; `""` for the program's own and any other type |
+| `methods() -> [Method]`, `method(name) -> Method?` | The methods of a struct or an enum, and the functions of its type (`static`), in the order they are written, those of its traits after its own. Of a type of the library, only those the program calls |
+| `traits() -> [Type]` | The traits a struct or an enum implements |
+| `make(values: [Any]) -> Any` | A value of the struct, from the values of its fields in their order. A `priv` field has its default value whatever it is given. Nothing is checked: cast what is made, `as T`, before using it. A value of a generic struct carries the type, `Box<Int>`, when what it is given is of the types the type arguments give its fields; otherwise it carries none, as one made of data |
+| `variant(name, values) -> Any` | A value of the enum |
+| `code() -> String` | A text that names the type, the same for the same type |
+
+| `Field` | |
+|---------|--|
+| `name`, `type` | |
+| `isPrivate()`, `hasDefault()` | |
+| `defaultValue() -> Any` | Made anew each time it is asked, `null` when there is none |
+| `annotations() -> [Any]`, `annotation<A>() -> A?` | The annotations written before the field: `field.annotation<json.Key>()?.name` |
+| `get(value) -> Any` | What the field holds in a value of the struct; `null` for a `priv` one |
+
+| `Method` | |
+|----------|--|
+| `name`, `params`, `returns` | `params` are `Param`s, with `name` and `type`; `returns` is `Null` for a method that returns nothing |
+| `isStatic()`, `isPublic()`, `isGeneric()` | `isPublic` is true of a `pub` method and of one of a trait |
+| `fromTrait() -> Type?` | The trait the method is written for, `null` for one of the type's own |
+| `call(value, args: [Any]) -> Result<Any, String>` | Calls it on a value of its type, `null` for a function of the type, with its arguments in order |
+
+A method prints as it is written, `deposit(amount: Int) -> Int`. `call` checks what it is given against the types of the method before calling it, as `is` does: the type arguments of a generic struct, the parameters of a function, each type of a union however nested, a tuple item by item, a trait by what implements it. A method a parameter of which is of a type no test can tell (a function taking a union) is not called. It says why it did not call it: `Account.deposit: amount is Int, given String`, the wrong number of arguments, a value of another type, a value given to a function of the type, which is called with `null`. It does not call a method with type parameters of its own, which nothing would say, nor one that is not `pub` of a type (struct or enum) of another module than the program's own. A method that fails, fails as it would called in the code.
+
+```rust
+let deposit = reflect.typeOf<Account>().method("deposit")!;
+println(deposit.call(account, [100]));  // Ok(100)
+```
+
+`reflect.typeOfValue(value: Any) -> Type` is the type of a value as it is known when the program runs: a value of a struct or an enum is of the type it was made of, type arguments included, `Box<Int>`, whether made by a literal, a generic function, `json.decode` or `make`; one whose type arguments nothing says, made of data (a flow state written before values carried them), is of its type for any, `Box<Any>`. An array is `[Any]`. Its methods take what that type takes.
+
+`reflect.shapeOf(value: Any) -> Shape?` needs no type: it says what a value of a struct or an enum is made of when the program runs, `Shape.Struct(name, fields)` without the `priv` fields, or `Shape.Variant(enum, variant, values)`.
+
+`reflect.identical(a, b)` asks whether two names are of the one value, not two that are equal: an array changed through one is changed through the other.
+
+Reflection reads and writes no `priv` field, in the module of the struct as elsewhere.
+
+**Annotations** are structs declared with `@Annotation`, written before a declaration with `@` and a struct literal of constants ([spec.md](spec.md#annotations)):
+
+```rust
+import std.reflect.{Annotation, Target};
+
+@Annotation { on: [Target.Field] }
+pub struct Label { text: String; }
+```
+
+`Annotation` has `on`, where the annotation may be written (`Target.Struct`, `Target.Field`, `Target.Function`, `Target.Enum`; all of them by default), and `repeatable`, whether it may be written more than once on one declaration (`false`). The compiler reads both: `on` is written as an array of targets and `repeatable` as `true` or `false`, not through a constant (`E2048`).
+
+**In a generic method.** A value of a generic type carries the type it was made of, `Box<Int>`, and a method called on it is the one of that type, however the value is known: as a `Box<Int>`, through a trait it implements, as `Any` and cast. A method that asks what its type parameters are (`typeOf<T>()`, `json.decode<T>`) is made again for each type the program names, and so is one that calls it on `self` or on a value whose type names them, a lambda inside it or the method taken as a value (`let f = box.what`) included; the one called is the one made for the type the value carries. A test or a cast to them (`value is T`, `value as T`, `case [T]:`) and a value made of them (`Box<Box<T>> { v: self }`) read them from `self`, in the methods of the library's own generic types as well, so these are compiled once. A value whose type arguments nothing says is answered as one of its type for any: `T` is `Any`, and a struct a test names (`x is Box<T>`) is told by what it holds. A method that makes a value of a larger type from `self` each time it is called (`Box<Box<T>> { v: self }`), over and over, stops the program past 64 nested type arguments rather than lose track of them.
+
+**What it costs.** A program carries what it says of types only for the types it asks `typeOf` of, and the types they are made of: one that asks nothing carries nothing. The default values and the annotations are made by small functions of their own, run when they are asked for. The methods are told only to a program that asks for them (`methods()`, `method(name)`, `traits()`), with a small function for each that calls it, which keeps the method in the program. One that asks `typeOfValue` carries what is said of all its structs and enums. What is asked is what the program reaches from its own functions and from the default values and annotations of its types, not the names it writes: a method of its own named `method` asks nothing. The functions of the runtime say what they need with `@Needs { what: Need.Methods }` written before them in `std.reflect`, which the compiler reads.
+
+**Is it reflection?** It is less than the reflection of Java or Go. A type is asked for by its name in the code, `typeOf<T>()`, and only those types and what they are made of are known when the program runs; a value tells the type it was made of (`typeOfValue`), type arguments included. Nothing can be added to a type, and a `priv` field is neither read nor written. What a program does with what it learns, `json.decode` for one, is Qoqi like any other.
+
 ---
 
 ## `std.regex`
@@ -1082,6 +1214,8 @@ A number is written without zeros in front, as semver.org has it: `01.2.3` and `
 | `hash.sha256(text)`, `sha1`, `md5` | Hexadecimal digits |
 | `hash.crc32(text) -> Int` | |
 | `hash.hmacSha256(key, text)` | A signature |
+| `hash.sha256Raw(text)`, `hmacSha256Raw(key, text)` | The 32 bytes themselves, not in hexadecimal: the key of the next signature when one is made of another (AWS), or what `toBase64` takes for a signature given in base64 |
+| `hash.equal(a, b) -> Bool` | Whether two secrets are the same, in a time that does not depend on where they differ: how a signature received is checked |
 | `hash.matches(text, sha256Sum) -> Bool` | Whether the text has that `sha256`: for checking a download against its published sum |
 
 These hashes are made to be fast: they are for telling contents apart and for signing, not for storing passwords.
@@ -1134,9 +1268,93 @@ A server that answers "not found" has answered: that is a `Response` with status
 | Function / method | Result |
 |-------------------|--------|
 | `http.get(url)`, `post(url, body, contentType)`, `postJson(url, document)` | `Result<Response, Error>` |
-| `http.to(method, url)` | A request built a part at a time: `.header`, `.query`, `.body`, `.json`, `.timeout`, then `.send()` |
+| `http.to(method, url)` | A request built a part at a time: `.header`, `.query`, `.body`, `.json`, `.fields`, `.file`, `.form`, `.saveTo`, `.auth`, `.timeout`, then `.send()`, or `.stream()` to read the answer as it comes |
+| `http.download(url, path)` | `.saveTo(path)` with ten minutes to do it |
 | `response.status`, `body`, `headers` | Header names are in lower case |
 | `response.ok()`, `header(name)`, `json()` | |
+
+**Files and forms.** A file goes to a server and comes from one as it is read, however large, never held whole in memory; a body held in memory weighs 32 MB at most.
+
+```rust
+http.to(Method.Put, url).file("clip.mp4").timeout(600000).send()           // the body: video/mp4, its length told
+let form = http.form().field("title", "Demo").file("video", "clip.mp4");
+http.to(Method.Post, url).form(form).send()                                 // multipart/form-data, its length told
+http.download(url, "clip.mp4")                                              // written whole, or not at all
+http.to(Method.Post, tokenUrl).fields({"grant_type": "client_credentials"}).send()   // application/x-www-form-urlencoded
+```
+
+| Method | Result |
+|--------|--------|
+| `call.file(path)` | The file as the body, its type told by its name unless a `Content-Type` header says otherwise |
+| `call.form(form)`, `http.form().field(name, value).file(name, path, contentType = "")` | A form; a file's type is told by its name when none is given, and the server is told its name without the folders |
+| `call.fields(values: Dict<String>)` | Names and values, encoded as a form without files |
+| `call.saveTo(path)` | The body of an answer that goes well is written to the file, by way of a file next to it renamed at the end, and the `Response` has an empty body; the body of any other answer is given, to say what went wrong |
+
+The timeout is that of the whole exchange: a large file needs more than the 30 seconds a call has. A file that cannot be read is an `Error` of kind `Other` that names it.
+
+**Reading an answer as it comes.** `call.stream()` gives the answer as soon as its headers have come, a `Stream` whose body is read a line or an event at a time, as a server that streams sends it: Server-Sent Events, a language model writing its answer. Reading waits for what has not come yet while the other [tasks](#stdtask) go on.
+
+```rust
+let answer = http.to(Method.Post, url).header("Accept", "text/event-stream").json(question).stream()?;
+defer answer.close();                         // a stream left half read is closed
+let event = answer.nextEvent()?;
+while event != null {
+    println(event.name, event.data);
+    event = answer.nextEvent()?;
+}
+```
+
+| Method | Result |
+|--------|--------|
+| `call.stream() -> Result<Stream, Error>` | The answer, its body still to read. The timeout is how long to wait for the headers, then for each line |
+| `stream.status`, `headers`, `url`, `ok()`, `header(name)` | As a `Response` has them |
+| `stream.nextLine() -> Result<String?, Error>` | The next line, without its end (`\n`, `\r\n` or `\r`); `null` at the end of the body |
+| `stream.nextEvent() -> Result<Event?, Error>` | The next event of Server-Sent Events: `name` (`"message"` unless the server says another), `data` (its lines joined by `\n`), `id` (the last the server gave). Comments are passed over, and so is an event the body ends in the middle of; `null` at the end |
+| `stream.events(capacity = 16) -> Channel<Event>` | The events sent to a [channel](#stdtask) by a task of their own as they come; the channel is closed at the end of the body, or when it cannot be read further, which `stream.failure()` then says |
+| `stream.response() -> Result<Response, Error>` | What is left of the body read whole, and the answer as `send` would have given it: for an answer that did not go well, whose body says why |
+| `stream.close()` | Stops reading; what is left is not read. The end of the body, and a body that cannot be read further, close the stream too |
+
+A body that stops before its end, the connection gone, is an `Error` of kind `Other`; a line that does not come in time, one of kind `Timeout`: `nothing came for 30000 ms`.
+
+**Proving who asks.** `call.auth(a)` applies what proves who sends the call as it is sent, after everything else is set: an `Auth`, a trait whose `sign(call) -> Result<Call, Error>` a program can implement for another scheme.
+
+```rust
+http.to(Method.Get, url).auth(http.bearer(token)).send()
+http.to(Method.Get, url).auth(http.basic("ada", password)).send()
+http.to(Method.Get, url).auth(http.apiKey("x-api-key", key)).send()          // or in the query: apiKey("key", key, true)
+```
+
+*OAuth2.* A client asks the server for a token and keeps it until a minute before it runs out:
+
+```rust
+let api = http.clientCredentials(tokenUrl, clientId, secret, ["read"]);      // a service acting for itself
+http.to(Method.Get, url).auth(api).send()
+
+let person = http.refreshing(tokenUrl, clientId, secret, refreshToken);      // acting for a person
+person.refreshToken()                                                         // the one to keep: a server may replace it with each token
+```
+
+A person agrees once, in their browser: send them to `http.authorizeUrl(endpoint, clientId, redirectUri, scopes, state, http.pkce())`, keep the `Pkce` and the `state` (`random.token(16)`), and when the server sends the browser back to `redirectUri` with a code and the same state, `client.exchangeCode(code, redirectUri, pkce.verifier)` gives the first token and the refresh token.
+
+| Function / method | Result |
+|-------------------|--------|
+| `client.token() -> Result<Token, Error>` | The token kept, or a new one: `access`, `type`, `expiresAt: Int?`, `refresh: String?`, `scope` |
+| `client.secretInHeader()` | The client proves itself with `Authorization: Basic` rather than in the body, as the server's documentation says |
+| `client.with(name, value)` | One more value with each request for a token: `audience`, `resource` |
+| `client.forget()` | The next call asks for a new token, as after an answer 401 |
+| `http.pkce() -> Pkce` | A `verifier` the client keeps and its `challenge` (S256) |
+
+A server that gives no token is an `Error` of kind `Other` that says what it said: `no token (status 401): invalid_client: ...`.
+
+*AWS Signature Version 4*, for S3 and the stores that took it up (Cloudflare R2, Backblaze B2, MinIO, Scaleway):
+
+```rust
+let store = http.sigv4(key, secret, "auto", "s3");                            // region, service; sessionToken = "" for a key of its own
+http.to(Method.Put, "https://${account}.r2.cloudflarestorage.com/videos/clip.mp4").file("clip.mp4").auth(store).send()
+store.presign(Method.Get, address, 1.hours())                                 // an address anyone can use for an hour, without the key
+```
+
+A text body is signed; a file or a form is sent `UNSIGNED-PAYLOAD`, which S3 allows, so that it is read once, as it is sent. `signAt(call, moment)` and `presignAt(method, address, valid, moment)` sign as at a moment, for tests.
 
 **Being one.** A handler is a function from a `Request` to a `Response`. A `Router` chooses one from the method and the path:
 
@@ -1194,6 +1412,84 @@ http.serve(8080, app.handler(), "0.0.0.0").expect("a free port");
 
 A server listening on another address than `127.0.0.1` can be asked by anyone who can reach the machine: check who asks (a token, a signature) before doing what they ask. A host that is not one is an `Error` of kind `BadUrl`, a name no machine has `UnknownHost`, an address that is not this machine's `Other`; the error says `cannot listen on port 8080 of 10.1.2.3: ...`.
 
+
+---
+
+## `std.llm`
+
+Asking a language model for a text, for data of a type, or for a task it carries out with the tools a program gives it.
+
+```rust
+let model = llm.anthropic();                                  // claude-opus-5-5, the key in ANTHROPIC_API_KEY
+let text = model.ask("A two-line welcome for ${name}")?;
+
+struct Notice {
+    @llm.Describe { text: "At most 40 characters" }
+    title: String;
+    body: String;
+    urgent: Bool;
+}
+let notice = model.extract<Notice>("A notice for this order: ${order}")?;
+```
+
+`extract` asks for an answer in the shape of the type, worked out from the type with [`std.reflect`](#stdreflect), and reads it with `json.decodeValue`. An answer that does not fit is sent back to the model with what is wrong, three times in all unless told otherwise: `extract<Notice>(prompt, 5)`. A struct is an object with every field required (`null` for an optional one); an enum whose variants hold nothing is one of their names; `@json.Key` and `@json.Skip` are followed; `@llm.Describe` says what a field or a struct is for. Anything but a struct is asked inside an object, and given back as it is: `extract<[String]>(...)`.
+
+**Tools.** A tool is a function of one argument, a struct whose fields are what the model gives it. What the model gives is read into the struct before the function runs; one that does not fit, or a function that fails, is said to the model, which may try again. What the function returns goes back as JSON, or as it is for a `String`.
+
+```rust
+struct Lookup { orderId: String; }
+
+let status = llm.tool("order_status", "The status of an order", fn(asked: Lookup) -> String {
+    return orders.statusOf(asked.orderId);
+});
+let chat = model.chat().system("You answer the customers of a shop.").tool(status);
+let answer = chat.send("Where is my order 1042?")?;     // the tools run until the model has an answer
+chat.usage                                              // the tokens of every call so far
+```
+
+| Function / method | Result |
+|-------------------|--------|
+| `llm.anthropic(model = "claude-opus-5-5", key = "", address = "")` | A model of Anthropic. The key is `ANTHROPIC_API_KEY` and the address `ANTHROPIC_BASE_URL` unless given. The models that take them are given server-side fallbacks: a request one of them declines is answered by another in the same call |
+| `llm.openai(model, key = "", address = "https://api.openai.com/v1")` | A model of a service that answers as OpenAI's chat completions do: OpenAI with the key in `OPENAI_API_KEY`, or another at its address (Mistral, Groq, vLLM, Ollama) |
+| `llm.fake(respond: fn(Request) -> Reply)` | A model that answers what a function says, without the network: for tests. `llm.answer(text)` and `llm.asking(calls)` make its replies |
+| `model.withSystem(text)`, `withEffort("low" ... "max")`, `withMaxTokens(n)`, `cached()` | The same model, changed. `cached` keeps the system text and the tools in the provider's cache |
+| `model.ask(prompt, attachments = []) -> Result<String, Error>`, `extract<T>(prompt, attempts = 3, attachments = []) -> Result<T, Error>` | One question, with the images and documents it shows |
+| `model.stream(prompt, each: fn(Event) -> Void, attachments = []) -> Result<String, Error>` | One question, the answer given to `each` as it comes |
+| `model.chat() -> Chat` | A conversation: `.system(text)`, `.tool(tool)`, `send(text, attachments = [])`, `sendFor<T>(text, attempts = 3, attachments = [])`, `stream(text, each, attachments = [])`, `reply()` for one call without the tools run; `messages`, `usage`, `maxTurns` (10) |
+| `model.complete(request) -> Result<Reply, Error>`, `completeStreaming(request, each)` | One request as it is: `Reply` has `text`, `calls`, `stop`, `usage`, `model`, `raw` |
+| `llm.image(path) -> Result<Attachment, Error>`, `document(path)`, `imageAt(url)`, `documentAt(url)` | An image or a PDF, of the disk or at an address |
+| `llm.user(text, attachments = [])`, `assistant(text)` | Messages, to build a conversation by hand |
+| `llm.tool<A, R>(name, description, action: fn(A) -> R) -> Tool` | A tool |
+| `llm.schemaOf<T>() -> Json` | The JSON Schema a model is told for a type |
+
+**Streaming.** `stream` gives what comes to a function as it comes, then the whole answer, as `send` would: the text, the tools run between the calls, the usage of every call in `chat.usage`. What the function is given is an `Event`: `Text(piece)`, a piece of the answer's text; `Thinking(piece)`, a piece of the model's thinking when the provider shows it; `Calling(call)`, a tool the model asks for, once what it gives the tool is whole; `Called(result)`, what a tool gave.
+
+```rust
+let answer = chat.stream("Write the description of this video", fn(event: Event) {
+    match event {
+        case Event.Text(piece): { print(piece); }
+        case Event.Calling(call): { log.info("tool", {"name": call.name}); }
+        default: {}
+    }
+})?;
+```
+
+The reply a stream puts together is the one the provider gives without streaming: Anthropic's events (`message_start`, `content_block_start`, the deltas of text, thinking, signatures and tool inputs, `message_delta`, `message_stop`) are made into the document of the Messages API, the blocks of thinking with it, which go back to the model as they came; OpenAI's chunks are made into a chat completion, the pieces of each tool's arguments put together by its index, the usage asked for in a last chunk (`stream_options.include_usage`). A provider that does not stream, as `llm.fake`, gives the whole answer at once. A stream that fails before anything came is made again as a call is; one that fails after, an `error` event in the middle of it or a body that stops (`Network`: `the answer ended before it was whole`), is an `Error`, so that the function is never given the same pieces twice.
+
+**Images and documents.** A message may show the model images (PNG, JPEG, GIF, WebP) and PDFs, given whole in base64 or by their address:
+
+```rust
+let scan = llm.document("invoice.pdf")?;                   // read from the disk, in base64
+let photo = llm.image("parcel.jpg")?;
+let total = model.extract<Total>("The total of this invoice", 3, [scan])?;
+let said = chat.send("Is the parcel damaged?", [photo, llm.imageAt("https://example.com/label.png")])?;
+```
+
+An `Attachment` has its `media` (`Media.Image` or `Media.Document`), its `type` (`"image/png"`, `"application/pdf"`), its content in base64 in `data` or its address in `url`, and the `name` of its file. Anthropic is sent blocks `image` and `document` of `source` `base64` or `url`; OpenAI a content in parts, the text then an `image_url` for each image, with a `data:` address for one given whole, and a `file` for each PDF, which it takes whole only. The file is read into base64 by the runtime (`io.readBase64`), its bytes never read as a text. A file of another kind is an `Error` of kind `BadRequest`, one that cannot be read of kind `Other`.
+
+**Failures.** A call that fails for a while, too many requests (429), the service overloaded (529) or failing (5xx), the network, is made again `model.retries` times (2), after what the service says to wait or a little longer each time, as long as it says it may be. What still fails is an `Error`: its `kind` (`Network`, `Auth`, `RateLimited`, `Overloaded`, `Server`, `BadRequest`, `TooLarge`, `Refused`, `Shape`, `Other`), `status`, `message`, `retryAfter: Int?` in milliseconds, and `retryable()`. In a flow, a model is asked in a step, like anything else that reaches the network; a step that gets a retryable error can call `flow.retry(error.describe(), (error.retryAfter ?? 30000).milliseconds())`, which waits without holding anything.
+
+A model that declines (`Stop.Refusal`) is an `Error` of kind `Refused`; an answer cut short (`Stop.MaxTokens`) one of kind `Other` that says to give it more tokens.
 
 ---
 
@@ -1536,11 +1832,11 @@ The library has two halves.
 pub extern fn sqrt(x: Float) -> Float;
 ```
 
-and provided by a Go function in the virtual machine (`internal/vm/native_*.go`) registered under the function's full name, `std.math.sqrt`. See [`extern fn`](modules.md#functions-the-runtime-provides).
+and provided by a Go function in the virtual machine (`internal/vm/native_*.go`) registered under the function's full name, `std.math.sqrt`. See [`extern fn`](modules.md#functions-the-runtime-provides). One with type parameters, `extern fn codeOf<T>() -> String`, is given what they stand for before its arguments: this is how `std.reflect` has types as values.
 
 The package `std` is found like any [package](../configuration.md#packages-modules-from-somewhere-else); the only difference is that its folder is inside the binary. In messages its files appear as `<std>/strings.qi`. A project that lists a package named `std` in its `qoqi.json` gets that one instead, whole.
 
-**Natives hand back simple things.** A native function cannot make a struct or a value of an enum: those are made by compiled code, which knows what each must hold. So a native returns a number, a text, or arrays of them, and the Qoqi half of the module builds the types the program sees. `json.parse` is the clearest case: Go checks the text and lists its tokens, and thirty lines of Qoqi build the tree of `Json` values from them. An operation that fails gives `null` and keeps the reason, which the Qoqi half fetches to build its error value.
+**Natives hand back simple things.** A native function does not make a struct or a value of an enum: those are made by compiled code, which knows what each must hold. The one exception is `std.reflect`, whose `make` follows what the program says of the struct. So a native returns a number, a text, or arrays of them, and the Qoqi half of the module builds the types the program sees. `json.parse` is the clearest case: Go checks the text and lists its tokens, and thirty lines of Qoqi build the tree of `Json` values from them. An operation that fails gives `null` and keeps the reason, which the Qoqi half fetches to build its error value.
 
 **The web server** is split the same way, for another reason: only one task of a program runs at a time. Go accepts connections and reads requests, each in its own goroutine, and queues them; the program takes them one at a time, works out each answer in Qoqi, in a task of its own if it wants several in progress, and hands it back under the number of its request.
 

@@ -47,17 +47,17 @@ func TestNameMangling(t *testing.T) {
 		{
 			name:     "identity",
 			typeArgs: []types.Type{types.Int},
-			expected: "identity_Int",
+			expected: "identity$Int",
 		},
 		{
 			name:     "map",
 			typeArgs: []types.Type{types.Int, types.String},
-			expected: "map_Int_String",
+			expected: "map$Int_String",
 		},
 		{
 			name:     "vec",
 			typeArgs: []types.Type{&types.ArrayType{ElementType: types.Int}},
-			expected: "vec_Array_Int",
+			expected: "vec$Array_Int",
 		},
 	}
 

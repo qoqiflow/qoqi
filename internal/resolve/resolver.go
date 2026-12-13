@@ -231,6 +231,7 @@ func (r *Resolver) visitDecl(decl ast.Decl) {
 }
 
 func (r *Resolver) visitFnDecl(d *ast.FnDecl) {
+	r.visitAnnotations(d.Annotations)
 	// Create new scope for function
 	r.pushScope(d)
 	defer r.popScope()
@@ -282,6 +283,10 @@ func (r *Resolver) visitFnDecl(d *ast.FnDecl) {
 }
 
 func (r *Resolver) visitStructDecl(d *ast.StructDecl) {
+	r.visitAnnotations(d.Annotations)
+	for _, f := range d.Fields {
+		r.visitAnnotations(f.Annotations)
+	}
 	// Type parameters are visible in the field types
 	r.pushScope(d)
 	defer r.popScope()
@@ -301,6 +306,14 @@ func (r *Resolver) visitStructDecl(d *ast.StructDecl) {
 	}
 }
 
+// visitAnnotations resolves the annotations of a declaration: values made
+// of what the top level declares.
+func (r *Resolver) visitAnnotations(list []ast.Expr) {
+	for _, annotation := range list {
+		r.visitExpr(annotation)
+	}
+}
+
 // visitBounds resolves the traits type parameters are required to
 // implement.
 func (r *Resolver) visitBounds(bounds map[string][]*ast.Type) {
@@ -312,6 +325,7 @@ func (r *Resolver) visitBounds(bounds map[string][]*ast.Type) {
 }
 
 func (r *Resolver) visitEnumDecl(d *ast.EnumDecl) {
+	r.visitAnnotations(d.Annotations)
 	// Type parameters are visible in the types of the variants' values
 	r.pushScope(d)
 	defer r.popScope()

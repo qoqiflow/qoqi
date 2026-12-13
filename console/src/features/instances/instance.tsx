@@ -83,7 +83,7 @@ function InstanceView({ detail, flow, program }: { detail: Detail; flow?: FlowIn
         <div className="grid min-w-0 gap-2">
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="font-mono text-2xl font-semibold tracking-tight break-all">{detail.id}</h1>
-            <StatusBadge status={detail.status} />
+            <StatusBadge status={detail.status} aside={!!detail.aside} />
           </div>
           <p className={cn('text-[0.9375rem]', d.tone === 'stop' ? 'text-destructive' : 'text-foreground')}>
             {d.text}
@@ -116,7 +116,14 @@ function InstanceView({ detail, flow, program }: { detail: Detail; flow?: FlowIn
                 <span aria-hidden="true">·</span>
                 <span title={detail.version}>
                   version <span className="font-mono">{detail.version.replace(/^sha256:/, '').slice(0, 8)}</span>
+                  {detail.behind && ', an older one'}
                 </span>
+              </>
+            )}
+            {detail.stays && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-warning">stays on it: {detail.stays}</span>
               </>
             )}
             {detail.phase === 'finish' && (
@@ -155,7 +162,7 @@ function InstanceView({ detail, flow, program }: { detail: Detail; flow?: FlowIn
           >
             <Copy />
           </Button>
-          {!ended && (
+          {!ended && !detail.aside && (
             <Button variant="destructive" onClick={() => setCancelling(true)}>
               <Ban /> Cancel…
             </Button>

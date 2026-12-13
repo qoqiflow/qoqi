@@ -362,6 +362,7 @@ func TestModulesAreNotFlaggedForHavingNoMain(t *testing.T) {
 func TestLibraryFilesOnDisk(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	t.Setenv("LocalAppData", filepath.Join(t.TempDir(), "cache")) // Where Windows keeps caches
 	path := OnDisk("<std>/math.qi")
 	data, err := os.ReadFile(path)
 	if err != nil || !strings.Contains(string(data), "pub fn abs(") {
@@ -393,6 +394,7 @@ func TestLibraryFilesOnDisk(t *testing.T) {
 func TestCheckLibraryFiles(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	t.Setenv("LocalAppData", filepath.Join(t.TempDir(), "cache")) // Where Windows keeps caches
 	for _, name := range []string{"path", "math", "fs", "task", "result", "http"} {
 		copied := OnDisk("<std>/" + name + ".qi")
 		data, err := os.ReadFile(copied)

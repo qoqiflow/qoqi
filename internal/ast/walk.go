@@ -156,29 +156,87 @@ func Walk(node Node, visitExpr func(Expr), visitStmt func(Stmt)) {
 	}
 }
 
-// CastsToParams says whether a method casts to, or tests, a type
-// parameter of its own or of its impl: what makes it one made again for
-// each type it is used with.
-func CastsToParams(method *FnDecl, implParams []string) bool {
-	params := map[string]bool{}
-	for _, p := range implParams {
-		params[p] = true
+// Reads calls visit for every type, under a node, that the program reads
+// when it runs: what a value is cast to or tested for (`value as T`,
+// `value is T`, the types among the patterns of a match), what a generic
+// function or method is called with (`first<T>(items)`, also when the
+// checker worked the types out), and what a value made there is a value
+// of (`Box<T> { ... }`, `Option.Some(value)`: see StructInitExpr.Made).
+// The types of variables and parameters are not read: they say what the
+// checker verified.
+//
+// A function that reads a type naming one of its type parameters does
+// something else for each type it is used with: it is made again for
+// each (see the monomorph package).
+func Reads(node Node, visit func(*Type)) {
+	var pattern func(p Node)
+	pattern = func(p Node) {
+		switch p := p.(type) {
+		case *Type:
+			visit(p)
+		case *VariantPattern:
+			for _, arg := range p.Args {
+				pattern(arg)
+			}
+		case *StructPattern:
+			visit(p.Type)
+			for _, field := range p.Fields {
+				pattern(field.Pattern)
+			}
+		}
 	}
-	for _, p := range method.TypeParams {
-		params[p] = true
-	}
-	if len(params) == 0 || method.Body == nil {
+	Walk(node, func(e Expr) {
+		switch e := e.(type) {
+		case *CastExpr:
+			visit(e.Type)
+		case *TypeTestExpr:
+			visit(e.Type)
+		case *PatternTestExpr:
+			pattern(e.Pattern)
+		case *Ident:
+			for _, t := range e.TypeArgs {
+				visit(t)
+			}
+		case *MemberExpr:
+			for _, t := range e.TypeArgs {
+				visit(t)
+			}
+			if e.Made != nil {
+				visit(e.Made)
+			}
+		case *StructInitExpr:
+			for _, t := range e.TypeArgs {
+				visit(t)
+			}
+			if e.Made != nil {
+				visit(e.Made)
+			}
+		case *VariantExpr:
+			for _, t := range e.TypeArgs {
+				visit(t)
+			}
+		}
+	}, func(s Stmt) {
+		if match, ok := s.(*MatchStmt); ok {
+			for _, matchCase := range match.Cases {
+				for _, p := range matchCase.Patterns() {
+					pattern(p)
+				}
+			}
+		}
+	})
+}
+
+// ReadsAny says whether the program reads, under a node, a type that
+// names one of the names given (see Reads).
+func ReadsAny(node Node, names map[string]bool) bool {
+	if len(names) == 0 || node == nil {
 		return false
 	}
 	found := false
-	Walk(method.Body, func(e Expr) {
-		switch e := e.(type) {
-		case *CastExpr:
-			found = found || Mentions(e.Type, params)
-		case *TypeTestExpr:
-			found = found || Mentions(e.Type, params)
-		}
-	}, func(Stmt) {})
+	Reads(node, func(t *Type) {
+		found = found || Mentions(t, names)
+	})
 	return found
 }
 

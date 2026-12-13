@@ -61,6 +61,7 @@ func (bb *BasicBlock) String() string {
 // Function represents a compiled function in IR
 type Function struct {
 	Name       string
+	Written    string // How a person reads the name, when it is not Name (see ast.FnDecl.Written)
 	Params     []*Register
 	Blocks     []*BasicBlock
 	EntryBlock *BasicBlock
@@ -107,6 +108,14 @@ type Function struct {
 	// value of that type. The bytecode goes without it; the wasm backend
 	// uses it to work on numbers without asking what they are.
 	Types map[int]string
+}
+
+// WrittenName is the name of the function as a person reads it.
+func (f *Function) WrittenName() string {
+	if f.Written != "" {
+		return f.Written
+	}
+	return f.Name
 }
 
 // Program represents the complete compilation unit

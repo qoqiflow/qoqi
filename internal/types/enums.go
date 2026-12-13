@@ -303,6 +303,7 @@ func (c *Checker) checkVariant(member *ast.MemberExpr, call *ast.CallExpr, expec
 		}
 	}
 	result := enumType(decl, typeArgs)
+	member.Made = c.made(result, member.BaseNode)
 	fields := c.variantFields(decl, variant, typeArgs)
 
 	if !called {
@@ -1111,6 +1112,12 @@ func (c *Checker) checkConstantExpr(expr ast.Expr) {
 		for _, elem := range e.Elements {
 			c.checkConstantExpr(elem)
 		}
+		return
+	}
+	if c.annotating {
+		c.errorfWithSuggestion(expr.Token(), ErrNotConstant,
+			"Use literals, operators, constants, and structs, arrays and values of enums made of those",
+			"an annotation is made of constants: its value has to be known when the program is compiled")
 		return
 	}
 	c.errorfWithSuggestion(expr.Token(), ErrNotConstant,

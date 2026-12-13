@@ -151,7 +151,7 @@ func TestAFlowOutlivesItsDaemon(t *testing.T) {
 	second := &lockedWriter{}
 	again := startDaemon(t, dir, second)
 	defer func() {
-		again.Process.Signal(syscall.SIGTERM)
+		terminate(again)
 		again.Wait()
 	}()
 	out, code := flowCommand(t, dir, "result", "order:A1", "--wait", "20s")
@@ -215,7 +215,7 @@ func TestCancellingFromTheCommandLine(t *testing.T) {
 	out := &lockedWriter{}
 	daemon := startDaemon(t, dir, out)
 	defer func() {
-		daemon.Process.Signal(syscall.SIGTERM)
+		terminate(daemon)
 		daemon.Wait()
 	}()
 	if got, code := flowCommand(t, dir, "start", "Trip", "trip:rome", `{"city": "rome"}`); code != 0 {
@@ -314,7 +314,7 @@ func TestAFamilyOutlivesItsDaemon(t *testing.T) {
 	second := &lockedWriter{}
 	again := startDaemon(t, dir, second)
 	defer func() {
-		again.Process.Signal(syscall.SIGTERM)
+		terminate(again)
 		again.Wait()
 	}()
 	got, code := flowCommand(t, dir, "result", "order:B2", "--wait", "20s")
@@ -360,8 +360,8 @@ fn main() {}
 }
 
 // A new version deployed while an instance sleeps: the daemon started on
-// it takes the instance up in its own version, and the instance moves to
-// the new one at its next stage. flow.lock says the shapes of the stages.
+// it moves the instance to the new one as it takes it up, played again
+// from its stage. flow.lock says the shapes of the stages.
 func TestAnInstanceMovesToANewVersion(t *testing.T) {
 	dir := t.TempDir()
 	write := func(version string) {
@@ -379,7 +379,7 @@ func TestAnInstanceMovesToANewVersion(t *testing.T) {
 	for !strings.Contains(first.String(), "WORLD v1 bill 0") && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	daemon.Process.Signal(syscall.SIGTERM)
+	terminate(daemon)
 	daemon.Wait()
 	lock, err := os.ReadFile(filepath.Join(dir, "shop.flow.lock"))
 	if err != nil || !strings.Contains(string(lock), `"paid": "Int"`) {
@@ -390,7 +390,7 @@ func TestAnInstanceMovesToANewVersion(t *testing.T) {
 	second := &lockedWriter{}
 	again := startDaemon(t, dir, second)
 	defer func() {
-		again.Process.Signal(syscall.SIGTERM)
+		terminate(again)
 		again.Wait()
 	}()
 	got, code := flowCommand(t, dir, "result", "sub:1", "--wait", "20s")
@@ -421,7 +421,7 @@ func TestANewVersionThatChangesAStage(t *testing.T) {
 	for !strings.Contains(first.String(), "WORLD v1 bill 0") && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	daemon.Process.Signal(syscall.SIGTERM)
+	terminate(daemon)
 	daemon.Wait()
 
 	// The stage keeps a count it had not
@@ -431,7 +431,7 @@ func TestANewVersionThatChangesAStage(t *testing.T) {
 	second := &lockedWriter{}
 	again := serveIn(t, dir, second)
 	defer func() {
-		again.Process.Signal(syscall.SIGTERM)
+		terminate(again)
 		again.Wait()
 	}()
 	if output, code := flowCommand(t, dir, "deploy", "shop.qi"); code == 0 || !strings.Contains(output, "count: Int is new, and no migrate fn month says how an instance there goes on (1 instances of Sub alive)") {
@@ -447,9 +447,11 @@ impl Sub {
     }
 }
 `)
+	// The instance, asleep in its first month, moves as it is deployed,
+	// through the migration: that month too counts 1
 	deployIn(t, dir, "shop.qi", second)
 	got, code := flowCommand(t, dir, "result", "sub:1", "--wait", "20s")
-	if code != 0 || strings.TrimSpace(got) != "302" {
+	if code != 0 || strings.TrimSpace(got) != "303" {
 		t.Fatalf("result: %d %s\nfirst:\n%s\nsecond:\n%s", code, got, first.String(), second.String())
 	}
 }
@@ -498,14 +500,14 @@ fn main() {}
 	if got, code := flowCommand(t, dir, "result", "o", "--wait", "10s"); code == 0 || !strings.Contains(got, "index out of bounds") {
 		t.Fatalf("expected it stopped: %d %s", code, got)
 	}
-	daemon.Process.Signal(syscall.SIGTERM)
+	terminate(daemon)
 	daemon.Wait()
 
 	write(program(""))
 	second := &lockedWriter{}
 	again := startDaemon(t, dir, second)
 	defer func() {
-		again.Process.Signal(syscall.SIGTERM)
+		terminate(again)
 		again.Wait()
 	}()
 	got, code := flowCommand(t, dir, "resume", "o")
@@ -544,7 +546,7 @@ func TestServingAFolder(t *testing.T) {
 	out := &lockedWriter{}
 	cmd := serveIn(t, dir, out)
 	defer func() {
-		cmd.Process.Signal(syscall.SIGTERM)
+		terminate(cmd)
 		cmd.Wait()
 	}()
 	waitOut(t, out, "no program yet: qoqi deploy <program> gives it one")
@@ -620,7 +622,7 @@ step fn greet(who: String) -> String {
 	out := &lockedWriter{}
 	cmd := serveIn(t, dir, out)
 	defer func() {
-		cmd.Process.Signal(syscall.SIGTERM)
+		terminate(cmd)
 		cmd.Wait()
 	}()
 	if deployed := deployIn(t, dir, "app", out); !strings.Contains(deployed, "main deployed, version") || strings.Count(deployed, "deployed") != 1 {
@@ -666,7 +668,7 @@ fn main() {}
 	out := &lockedWriter{}
 	daemon := startDaemon(t, dir, out)
 	defer func() {
-		daemon.Process.Signal(syscall.SIGTERM)
+		terminate(daemon)
 		daemon.Wait()
 	}()
 	if got, code := flowCommand(t, dir, "start", "Mailbox", "m", `{"owner": "ada"}`); code != 0 {
@@ -999,7 +1001,7 @@ func TestTheConsoleOfADaemon(t *testing.T) {
 	daemon.Wait()
 	again := startDaemon(t, dir, &lockedWriter{})
 	defer func() {
-		again.Process.Signal(syscall.SIGTERM)
+		terminate(again)
 		again.Wait()
 	}()
 	url, second := address()

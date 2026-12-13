@@ -293,7 +293,7 @@ func TestFailureAtTheCall(t *testing.T) {
 	}
 
 	bounds := &RuntimeError{Kind: KindBounds, Message: "index out of bounds: 3 (length 1)", Stack: inside()}
-	bounds.Stack[0].Function = "std.arrays.swap_Int"
+	bounds.Stack[0].Function = "std.arrays.swap$Int"
 	bounds.atTheCall()
 	if bounds.Message != "std.arrays.swap: index out of bounds: 3 (length 1)" {
 		t.Errorf("message: %q", bounds.Message)
@@ -333,7 +333,13 @@ func TestFailureAtTheCall(t *testing.T) {
 		t.Errorf("own: %q %+v", own.Message, own.Stack)
 	}
 
-	if got := unspecialized("std.list.List_Int.push"); got != "std.list.List.push" {
-		t.Errorf("unspecialized: %q", got)
+	for copy, want := range map[string]string{
+		"std.list.List.push$Int":                "std.list.List.push",
+		"std.json.decode$std.result.Result_Int": "std.json.decode",
+		"std.arrays.len":                        "std.arrays.len",
+	} {
+		if got := unspecialized(copy); got != want {
+			t.Errorf("unspecialized(%q): %q", copy, got)
+		}
 	}
 }

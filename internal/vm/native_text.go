@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/csv"
 	"encoding/hex"
@@ -201,6 +202,11 @@ func jsonTokens(text string) (tokens []string, offset int, err error) {
 			return nil, 0, err
 		}
 		at := max(int(syntax.Offset)-1, 0)
+		// To the start of the character: versions of Go point at one byte
+		// or another of a character written in several
+		for at > 0 && at < len(text) && !utf8.RuneStart(text[at]) {
+			at--
+		}
 		if at >= len(text) || strings.Contains(syntax.Error(), "unexpected end") {
 			return nil, len(text), errors.New("the text ends before the value does")
 		}
@@ -395,6 +401,21 @@ func init() {
 	)
 
 	registerNatives("std.json",
+		// typed(code, value): a value decode just made, carrying the type
+		// of the code when what it holds is of that type (see VM.typed)
+		native{"typed", 2, func(vm *VM, args []Value) (Value, error) {
+			code, err := argString(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			return vm.typed(args[1], code)
+		}},
+		// untyped(value): a value of a generic type as one that carries
+		// no type arguments, to be read by what it holds (see
+		// VM.untyped)
+		native{"untyped", 1, func(vm *VM, args []Value) (Value, error) {
+			return vm.untyped(args[0])
+		}},
 		native{"tokens", 1, func(vm *VM, args []Value) (Value, error) {
 			s, err := argString(args, 0)
 			if err != nil {
@@ -573,6 +594,33 @@ func init() {
 			mac := hmac.New(sha256.New, []byte(key))
 			mac.Write([]byte(s))
 			return vm.newString(hex.EncodeToString(mac.Sum(nil)))
+		}},
+		// The 32 bytes themselves, as a text that holds them, for a key
+		// made of another signature (AWS) or for base64 (webhooks, PKCE)
+		text("sha256Raw", func(s string) string { sum := sha256.Sum256([]byte(s)); return string(sum[:]) }),
+		native{"hmacSha256Raw", 2, func(vm *VM, args []Value) (Value, error) {
+			key, err := argString(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			s, err := argString(args, 1)
+			if err != nil {
+				return NewNull(), err
+			}
+			mac := hmac.New(sha256.New, []byte(key))
+			mac.Write([]byte(s))
+			return vm.newString(string(mac.Sum(nil)))
+		}},
+		native{"equal", 2, func(vm *VM, args []Value) (Value, error) {
+			a, err := argString(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			b, err := argString(args, 1)
+			if err != nil {
+				return NewNull(), err
+			}
+			return NewBool(subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1), nil
 		}},
 	)
 

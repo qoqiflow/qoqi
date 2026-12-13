@@ -32,17 +32,21 @@ export function StatusDot({ status, pulse, className }: { status: Status; pulse?
   );
 }
 
-export function StatusBadge({ status, className }: { status: Status; className?: string }) {
+// An instance set aside, its version of a bytecode this qoqi does not
+// read, waits for a person to deploy its program again: red, as one
+// stopped is, though it is neither stopped nor failed.
+const asideStyle = { dot: 'bg-destructive', soft: 'bg-destructive/10 text-destructive border-destructive/25', label: 'aside' };
+
+export function StatusBadge({ status, aside, className }: { status: Status; aside?: boolean; className?: string }) {
+  const style = aside ? asideStyle : statusStyle[status];
   return (
-    <span
-      className={cn(
-        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap',
-        statusStyle[status].soft,
-        className,
+    <span className={cn('inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap', style.soft, className)}>
+      {aside ? (
+        <span className={cn('relative inline-flex size-2 shrink-0 rounded-full', style.dot)} aria-hidden="true" />
+      ) : (
+        <StatusDot status={status} pulse={status === 'running'} />
       )}
-    >
-      <StatusDot status={status} pulse={status === 'running'} />
-      {statusStyle[status].label}
+      {style.label}
     </span>
   );
 }

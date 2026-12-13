@@ -493,6 +493,10 @@ func (fc *FunctionCompiler) compileCastExpr(expr *ast.CastExpr) *ir.Register {
 	fc.setPos(expr)
 	fn := fc.builder.CreateMov(ir.Constant{Val: CastIntrinsic, Type: "FuncRef"})
 	desc := fc.builder.CreateMov(ir.Constant{Val: descriptor, Type: "String"})
+	if expr.Self != nil {
+		// The type is read from the type arguments self carries
+		return fc.builder.CreateCall(fn, value, desc, fc.compileIdent(expr.Self))
+	}
 	return fc.builder.CreateCall(fn, value, desc)
 }
 
@@ -510,6 +514,9 @@ func (fc *FunctionCompiler) compileTypeTest(expr *ast.TypeTestExpr) *ir.Register
 
 	fn := fc.builder.CreateMov(ir.Constant{Val: TypeTestIntrinsic, Type: "FuncRef"})
 	desc := fc.builder.CreateMov(ir.Constant{Val: descriptor, Type: "String"})
+	if expr.Self != nil {
+		return fc.builder.CreateCall(fn, value, desc, fc.compileIdent(expr.Self))
+	}
 	return fc.builder.CreateCall(fn, value, desc)
 }
 
@@ -552,7 +559,7 @@ func (fc *FunctionCompiler) compileCallExpr(expr *ast.CallExpr) *ir.Register {
 // and so has one name per type it is used with.
 func isLengthFunction(name string) bool {
 	return name == resolve.LengthFunction ||
-		name == "std.strings.len" || name == "std.arrays.len" || strings.HasPrefix(name, "std.arrays.len_")
+		name == "std.strings.len" || ast.IsCopyOf(name, "std.arrays.len")
 }
 
 // compileMethodCall compiles `receiver.method(args)`. The receiver is passed
@@ -641,9 +648,16 @@ func (fc *FunctionCompiler) lookUpMethod(receiver *ir.Register, name string) *ir
 func (fc *FunctionCompiler) compileArgs(expr *ast.CallExpr) []ir.Value {
 	decl := fc.calleeDecl(expr.Func)
 	if decl == nil || !isVariadic(decl) {
-		args := make([]ir.Value, len(expr.Args))
-		for i, arg := range expr.Args {
-			args[i] = fc.compileExpr(arg)
+		// An extern function with type parameters is given the codes of
+		// the types the call is for before its arguments (see
+		// types/reflect.go)
+		codes := fc.gen.typeInfo.TypeCodes[expr]
+		args := make([]ir.Value, 0, len(codes)+len(expr.Args))
+		for _, code := range codes {
+			args = append(args, fc.builder.CreateMov(ir.Constant{Val: code, Type: "String"}))
+		}
+		for _, arg := range expr.Args {
+			args = append(args, fc.compileExpr(arg))
 		}
 		return args
 	}
@@ -753,12 +767,32 @@ func (fc *FunctionCompiler) compileStructInit(expr *ast.StructInitExpr) *ir.Regi
 	}
 	fc.setPos(expr)
 
-	dest := fc.builder.CreateNewStruct(expr.Name)
+	dest := fc.builder.CreateNewStruct(fc.gen.madeName(expr.Name, expr.Made))
 	for i, name := range names {
 		fc.builder.Emit(ir.OpSetField, nil, dest, ir.Constant{Val: name, Type: "String"}, values[i])
 	}
+	if expr.Self != nil {
+		// Its type is read from the type arguments self carries
+		fn := fc.builder.CreateMov(ir.Constant{Val: CarryIntrinsic, Type: "FuncRef"})
+		desc := fc.builder.CreateMov(ir.Constant{Val: expr.SelfMade, Type: "String"})
+		return fc.builder.CreateCall(fn, dest, desc, fc.compileIdent(expr.Self))
+	}
 
 	return dest
+}
+
+// madeName is the name an instruction that makes a value of a struct or
+// an enum carries: the name of the type, or, when the value is of a
+// generic type whose type arguments are all known here, the code of that
+// type, which the value carries (see vm.MadeType): Box<Int>.
+func (g *IRGenerator) madeName(name string, made *ast.Type) string {
+	if made == nil || g.typeInfo.CodeOf == nil || made.Name != name {
+		return name
+	}
+	if code := g.typeInfo.CodeOf(made); code != "" {
+		return code
+	}
+	return name
 }
 
 // variantField is the name of the field holding the i-th value of an enum
@@ -776,8 +810,12 @@ func (fc *FunctionCompiler) compileVariant(expr *ast.VariantExpr) *ir.Register {
 	}
 	fc.setPos(expr)
 
+	var made *ast.Type
+	if len(expr.TypeArgs) > 0 {
+		made = &ast.Type{BaseNode: expr.BaseNode, Kind: ast.TypeBasic, Name: expr.Enum, Generics: expr.TypeArgs}
+	}
 	dest := fc.builder.NewRegister()
-	fc.builder.Emit(ir.OpNewVariant, dest, ir.Constant{Val: expr.Enum + "." + expr.Variant, Type: "String"})
+	fc.builder.Emit(ir.OpNewVariant, dest, ir.Constant{Val: fc.gen.madeName(expr.Enum, made) + "." + expr.Variant, Type: "String"})
 	for i, value := range values {
 		fc.builder.Emit(ir.OpSetField, nil, dest, ir.Constant{Val: variantField(i), Type: "String"}, value)
 	}

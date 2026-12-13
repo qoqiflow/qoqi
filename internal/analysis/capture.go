@@ -160,8 +160,14 @@ func (a *Analyzer) visitExpr(expr ast.Expr, scope *functionScope) {
 		a.visitExpr(e.Expr, scope)
 	case *ast.CastExpr:
 		a.visitExpr(e.Expr, scope)
+		if e.Self != nil {
+			a.checkCapture(e.Self, scope)
+		}
 	case *ast.TypeTestExpr:
 		a.visitExpr(e.Expr, scope)
+		if e.Self != nil {
+			a.checkCapture(e.Self, scope)
+		}
 	case *ast.VariantExpr:
 		// The values of an enum value are expressions like any others
 		for _, arg := range e.Args {
@@ -188,6 +194,9 @@ func (a *Analyzer) visitExpr(expr ast.Expr, scope *functionScope) {
 	case *ast.StructInitExpr:
 		for _, fieldValue := range e.Fields {
 			a.visitExpr(fieldValue, scope)
+		}
+		if e.Self != nil {
+			a.checkCapture(e.Self, scope)
 		}
 	case *ast.BlockExpr:
 		defer scope.enterBlock()()
@@ -225,8 +234,15 @@ func (a *Analyzer) checkCapture(ident *ast.Ident, scope *functionScope) {
 		return // Not a capture
 	}
 
-	// Look up in resolve table
+	// Look up in resolve table. An identifier the checker wrote, the
+	// self of a test that reads the type arguments of self, has no
+	// definition there: it is the local of its name
 	sym := a.resolveTable.Defs[ident]
+	if sym == nil {
+		for i := len(a.scopeStack) - 2; i >= 0 && sym == nil; i-- {
+			sym = a.scopeStack[i].locals[ident.Name]
+		}
+	}
 	if sym == nil {
 		return // Not resolved (error should be reported by resolver)
 	}

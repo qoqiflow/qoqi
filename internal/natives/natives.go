@@ -242,6 +242,10 @@ type FlowHost interface {
 	// Cancelled gives why the instance is cancelled, taking it or not:
 	// it is not, or was taken already, while ok is false.
 	Cancelled(take bool) (reason string, ok bool)
+	// Hook gives the address the world calls an inbox of the instance
+	// at, made the first time with how many calls it takes and how long
+	// it lasts, in milliseconds (0 for no end to either).
+	Hook(inbox string, calls int, lasts int64) (url string, err error)
 }
 
 // Step is the step of a flow the natives run for, if they run for one:

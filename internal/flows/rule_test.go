@@ -601,3 +601,44 @@ impl Flow<Int> for Reminder {
     }
 }`)
 }
+
+// A default value json.decode gives a field is called by std.reflect,
+// which the program does not see calling it: it is reached all the same.
+func TestReflectedDefaults(t *testing.T) {
+	got := found(t, reminder+`
+struct Settings {
+    name: String;
+    count: Int = os.args().len();
+}
+
+impl Flow<Void> for Reminder {
+    fn run() {
+        let settings = json.decode<Settings>("{\"name\": \"a\"}");
+    }
+}`)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "F0001 6: a flow reaches the process and other programs outside a step | 'the default value of Settings.count' is called by Field.defaultValue") {
+		t.Errorf("expected the default value reaching the world, got:\n  %s", strings.Join(got, "\n  "))
+	}
+}
+
+// TestReflectedByKind checks that a native of reflection calls only the
+// functions of its kind: the defaults decoding reads do not reach what
+// calls a method, which reaches the network.
+func TestReflectedByKind(t *testing.T) {
+	got := found(t, reminder+`
+struct Tool { n: Int = 0; }
+impl Tool {
+    pub fn fetch() -> Int { http.get("https://example.com"); return 1; }
+}
+struct Plain { a: Int = 1; }
+fn elsewhere() -> Int { return reflect.typeOf<Tool>().methods().len(); }
+
+impl Flow<Void> for Reminder {
+    fn run() {
+        let plain = json.decode<Plain>("{}");
+    }
+}`)
+	if len(got) != 0 {
+		t.Errorf("expected nothing found, got:\n  %s", strings.Join(got, "\n  "))
+	}
+}

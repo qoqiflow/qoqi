@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -247,6 +248,29 @@ pub fn square(side: Float) -> Shape {
 // TestLanguageServer drives `qoqi lsp` through what an editor does with
 // it: open a program of two files, ask about names, type a mistake, fix
 // it, and leave.
+// fileURI is the address an editor gives a file by (RFC 8089): its parts
+// with /, and on Windows the drive after a slash, file:///C:/Users/ada.
+func fileURI(path string) string {
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	return (&url.URL{Scheme: "file", Path: slashed}).String()
+}
+
+// pathOfURI is the file an address of fileURI names.
+func pathOfURI(uri string) string {
+	address, err := url.Parse(uri)
+	if err != nil {
+		return uri
+	}
+	path := address.Path
+	if len(path) >= 3 && path[0] == '/' && path[2] == ':' {
+		path = path[1:]
+	}
+	return filepath.FromSlash(path)
+}
+
 func TestLanguageServer(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -255,7 +279,7 @@ func TestLanguageServer(t *testing.T) {
 	mainPath, modulePath := filepath.Join(dir, "main.qi"), filepath.Join(dir, "shapes.qi")
 	os.WriteFile(mainPath, []byte(lspProgram), 0o644)
 	os.WriteFile(modulePath, []byte(lspModule), 0o644)
-	mainURI, moduleURI := "file://"+mainPath, "file://"+modulePath
+	mainURI, moduleURI := fileURI(mainPath), fileURI(modulePath)
 
 	e := startEditor(t, dir)
 
@@ -327,7 +351,7 @@ func TestLanguageServer(t *testing.T) {
 		}
 		start := at(result["range"], "start")
 		// What is jumped to has to be there to open
-		file := strings.TrimPrefix(result["uri"].(string), "file://")
+		file := pathOfURI(result["uri"].(string))
 		if _, err := os.Stat(file); err != nil {
 			t.Errorf("definition at %d:%d names a file that is not there: %v", line, character, err)
 		}
@@ -503,7 +527,7 @@ func TestLanguageServerFormats(t *testing.T) {
 	path := filepath.Join(dir, "main.qi")
 	// On disk: something else than what the editor holds
 	os.WriteFile(path, []byte("fn main() {}\n"), 0o644)
-	uri := "file://" + path
+	uri := fileURI(path)
 
 	e := startEditor(t, dir)
 	hello := e.ask("initialize", map[string]any{"capabilities": map[string]any{}})
@@ -570,7 +594,7 @@ func TestLanguageServerFormats(t *testing.T) {
 	}
 
 	// A file the editor never opened is nothing to format
-	answer := e.ask("textDocument/formatting", map[string]any{"textDocument": map[string]any{"uri": "file://" + filepath.Join(dir, "other.qi")}})
+	answer := e.ask("textDocument/formatting", map[string]any{"textDocument": map[string]any{"uri": fileURI(filepath.Join(dir, "other.qi"))}})
 	if answer["result"] != nil || answer["error"] != nil {
 		t.Errorf("expected no answer for a file that is not open, got %v", answer)
 	}

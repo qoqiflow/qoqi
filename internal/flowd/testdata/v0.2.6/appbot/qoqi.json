@@ -1,0 +1,8 @@
+{
+    "name": "appbot",
+    "entry": "appbot.qi",
+    "packages": { "wabot": "vendor/wabot" },
+    "queues": {
+        "bot": { "url": "env:BOT_URL", "secret": "env:BOT_SECRET" }
+    }
+}
