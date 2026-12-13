@@ -327,6 +327,8 @@ static void trace(Hdr *h) {
 	case T_SHAPE: {
 		Shape *s = (Shape *)h;
 		mark_ptr((u32)s->type);
+		mark_ptr((u32)s->of);
+		mark_ptr((u32)s->shown);
 		if (s->keys) {
 			mark_ptr((u32)s->keys - 8);
 			for (u32 i = 0; i < s->nkeys; i++) {

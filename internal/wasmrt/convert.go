@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/qoqiflow/qoqi/internal/codes"
 	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
@@ -25,6 +26,9 @@ const (
 )
 
 const maxDepth = 64
+
+// Where a shape (rt.h) keeps the code of the type its values carry
+const shapeOf = 40
 
 // toVMOn copies a value of the program to the heap of a VM.
 func (m *Machine) toVMOn(target *vm.VM, v uint64, depth int) (vm.Value, error) {
@@ -104,7 +108,7 @@ func (m *Machine) fromVM(v vm.Value, depth int) uint64 {
 			}
 			name = m.newString(typeName)
 		}
-		obj := m.rtCall("rt_new_object", kind, name, uint64(len(keys)))
+		obj := m.rtCall("rt_new_object", kind, name, nullBits, nullBits, uint64(len(keys)))
 		for i, key := range keys {
 			m.rtCall("rt_init_field", obj, m.newString(key), m.fromVM(values[i], depth+1))
 		}
@@ -157,6 +161,9 @@ func (m *Machine) toGo(v uint64, depth int) (natives.Value, error) {
 		o := &natives.Object{Variant: m.u32(shape+12) != 0, Keys: make([]string, n), Values: make([]natives.Value, n)}
 		if t := m.u32(shape + 8); t != 0 {
 			o.Type = m.stringAt(kindHeap | uint64(t))
+		}
+		if of := m.u32(shape + shapeOf); of != 0 {
+			o.Of = m.stringAt(kindHeap | uint64(of))
 		}
 		keysAt := m.u32(shape + 24)
 		for i := uint32(0); i < n; i++ {
@@ -231,7 +238,11 @@ func (m *Machine) fromGo(v natives.Value) uint64 {
 			}
 			name = m.newString(v.Type)
 		}
-		obj := m.rtCall("rt_new_object", kind, name, uint64(len(v.Keys)))
+		of, shown := uint64(nullBits), uint64(nullBits)
+		if v.Of != "" && kind != 0 {
+			of, shown = m.newString(v.Of), m.newString(codes.Written(v.Of))
+		}
+		obj := m.rtCall("rt_new_object", kind, name, of, shown, uint64(len(v.Keys)))
 		for i, key := range v.Keys {
 			m.rtCall("rt_init_field", obj, m.newString(key), m.fromGo(v.Values[i]))
 		}

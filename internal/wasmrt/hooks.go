@@ -205,7 +205,8 @@ func (m *Machine) stopHooks() {
 // world: they run on a goroutine of their own, their task waiting, so
 // that the others go on (vm.blocking).
 var waitingNatives = map[string]bool{
-	"std.http.exchange": true, "std.http.accept": true, "std.http.shut": true,
+	"std.http.transfer": true, "std.http.openStream": true, "std.http.streamLine": true, "std.http.streamRest": true,
+	"std.http.accept": true, "std.http.shut": true,
 	"std.sql.exec": true, "std.sql.query": true, "std.sql.openAt": true, "std.sql.begin": true,
 	"std.sql.end": true, "std.sql.close": true, "std.sql.storeTx": true,
 	"std.io.readLine": true, "std.io.readBytes": true,

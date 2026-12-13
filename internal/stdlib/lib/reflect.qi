@@ -335,7 +335,7 @@ impl Type {
             return [];
         }
 
-        return annotationsOf(self.code, -1);
+        return madeBy(annotationMakers(self.code, -1));
     }
 
     // The annotation of struct A written before the struct or the enum,
@@ -358,7 +358,7 @@ impl Type {
     // struct, it carries its type arguments when what it holds is of the
     // types they give its fields, and none otherwise.
     pub fn make(values: [Any]) -> Any {
-        return make(self.code, values);
+        return make(self.code, values, madeBy(defaultMakers(self.code)));
     }
 
     // A value of the enum: its variant of that name, holding the values.
@@ -408,12 +408,12 @@ impl Field {
             return null;
         }
 
-        return defaultOf(self.owner, self.index);
+        return defaultMaker(self.owner, self.index)();
     }
 
     // The annotations written before the field.
     pub fn annotations() -> [Any] {
-        return annotationsOf(self.owner, self.index);
+        return madeBy(annotationMakers(self.owner, self.index));
     }
 
     // The annotation of struct A written before the field, or null.
@@ -487,7 +487,14 @@ impl Method {
     //     let deposit = reflect.typeOf<Account>().method("deposit")!;
     //     deposit.call(account, [100]);  // Ok(100)
     pub fn call(value: Any, args: [Any]) -> Result<Any, String> {
-        let made = invoke(self.owner, self.index, value, args);
+        let caller = callerOf(self.owner, self.index, value, args);
+
+        if caller[0] != null {
+            return Err(caller[0] as String);
+        }
+
+        let answer = (caller[1] as fn(Any, [Any]) -> [Any])(value, args);
+        let made = invoked(self.owner, self.index, value, args, answer);
 
         if made[0] != null {
             return Err(made[0] as String);
@@ -585,14 +592,36 @@ extern fn partsOf(code: String) -> [String];
 extern fn fieldsOf(code: String) -> [Any];
 extern fn variantsOf(code: String) -> [Any];
 
-@Needs { what: Need.Defaults }
-extern fn defaultOf(code: String, field: Int) -> Any;
+// What the program wrote to make a value, called: the runtime hands the
+// functions over, and the program calls them, as it calls any.
+fn madeBy(makers: [fn() -> Any]) -> [Any] {
+    let made: [Any] = [];
+    for maker in makers {
+        made.push(maker());
+    }
 
+    return made;
+}
+
+// The function that makes the default value of the i-th field.
+@Needs { what: Need.Defaults }
+extern fn defaultMaker(code: String, field: Int) -> fn() -> Any;
+
+// The functions that make the default values of the priv fields of a
+// struct, in the order of its fields, each by itself: [] for a type the
+// program does not look at, which make then says.
+@Needs { what: Need.Defaults }
+extern fn defaultMakers(code: String) -> [fn() -> Any];
+
+// The functions that make the annotations of the i-th field, or of the
+// type itself for -1.
 @Needs { what: Need.Annotations }
-extern fn annotationsOf(code: String, field: Int) -> [Any];
+extern fn annotationMakers(code: String, field: Int) -> [fn() -> Any];
 
+// A value of a struct, from its fields in the order they are declared;
+// its priv fields have the defaults given, made by defaultMakers.
 @Needs { what: Need.Defaults }
-extern fn make(code: String, values: [Any]) -> Any;
+extern fn make(code: String, values: [Any], defaults: [Any]) -> Any;
 
 extern fn variant(code: String, name: String, values: [Any]) -> Any;
 extern fn get(value: Any, field: String) -> Any;
@@ -604,8 +633,13 @@ extern fn methodsOf(code: String) -> [Any];
 @Needs { what: Need.Methods }
 extern fn traitsOf(code: String) -> [String];
 
+// What calls a method: [null, the function the compiler wrote to call it,
+// which tests what it is given before it calls it], or [why it may not
+// be called, null]. Then what it answered, as Method.call gives it:
+// [null, what the method returned], or [why it was not called, null].
 @Needs { what: Need.Callers }
-extern fn invoke(code: String, method: Int, value: Any, args: [Any]) -> [Any];
+extern fn callerOf(code: String, method: Int, value: Any, args: [Any]) -> [Any];
+extern fn invoked(code: String, method: Int, value: Any, args: [Any], answer: [Any]) -> [Any];
 
 @Needs { what: Need.EveryType }
 extern fn valueCode(value: Any) -> String;

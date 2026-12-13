@@ -184,12 +184,12 @@ func (g *IRGenerator) collectDecls() {
 				if len(m.For) > 0 {
 					// Not a method of a name of its own: the one its
 					// template is for the values of its types
-					g.checkMadeFor(d, m)
+					code := g.checkMadeFor(d, m)
 					if g.perType[d.StructName] == nil {
 						g.perType[d.StructName] = make(map[string]bool)
 					}
 					g.perType[d.StructName][m.Template] = true
-					g.irProg.Methods = append(g.irProg.Methods, ir.Method{Type: d.StructName, Name: m.Template, Func: methodIRName(d.StructName, m.Name)})
+					g.irProg.Methods = append(g.irProg.Methods, ir.Method{Type: d.StructName, Name: m.Template, Func: methodIRName(d.StructName, m.Name), For: code})
 					continue
 				}
 				g.methodOwners[m.Name] = append(g.methodOwners[m.Name], d.StructName)
@@ -302,7 +302,7 @@ const (
 // checkMadeFor verifies that a method made for the values of some type
 // arguments has the name the machine looks for on such a value: that of
 // its template, and the code the values carry (vm.CopyMark).
-func (g *IRGenerator) checkMadeFor(d *ast.ImplDecl, m *ast.FnDecl) {
+func (g *IRGenerator) checkMadeFor(d *ast.ImplDecl, m *ast.FnDecl) string {
 	code := ""
 	if g.typeInfo.CodeOf != nil {
 		code = g.typeInfo.CodeOf(&ast.Type{Kind: ast.TypeBasic, Name: d.StructName, Generics: m.For})
@@ -310,6 +310,7 @@ func (g *IRGenerator) checkMadeFor(d *ast.ImplDecl, m *ast.FnDecl) {
 	if code == "" || m.Name != ast.CopyName(m.Template, code) {
 		g.errorAt(m, ErrUnsupportedConstruct, fmt.Sprintf("the method %s.%s, made for %s, would not be found on its values", d.StructName, m.Name, code), "")
 	}
+	return code
 }
 
 // resolveMethod decides how `receiver.name(...)` is called, from the static

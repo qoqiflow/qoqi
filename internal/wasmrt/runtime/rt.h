@@ -123,6 +123,13 @@ struct Shape {
 	Shape *child;   // the shapes with one more field
 	Shape *sibling; // the next shape with the same parent
 	Value *methods; // the methods of the type, by selector (methods.c), or NULLPTR
+	// The type the values are of with its type arguments, by its code
+	// ("Box<Int>", "Option<Int>" for Option.Some(1)), and that type as a
+	// program writes it, for messages: NULLPTR for a value of a type that
+	// has none, or whose type arguments nothing says. Last, so that what
+	// the generated code and the host read is where it was
+	String *of;
+	String *shown;
 };
 
 typedef struct {
@@ -207,7 +214,7 @@ Func *func_of(Value v);
 u32 string_runes(String *s);
 int string_eq(String *a, String *b);
 int string_cmp(String *a, String *b);
-Shape *root_shape(String *type, int variant);
+Shape *root_shape(String *type, int variant, String *of, String *shown);
 Shape *shape_with(Shape *s, String *key);
 i32 shape_slot(Shape *s, String *key);
 Value object_get(Object *o, String *key, int *found);
@@ -239,7 +246,7 @@ IMPORT(host, quote) u32 host_quote(const u8 *src, u32 len, u8 *dst, u32 cap);
 
 // methods.c
 i32 method_of(Shape *root, String *name);
-Value *methods_of_type(String *type);
+Value *methods_of_type(String *type, u32 variant, String *of);
 Value method_value(i32 m);
 
 #endif

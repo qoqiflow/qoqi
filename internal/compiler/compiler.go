@@ -306,8 +306,10 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	told.tell(typeInfo, true, new(bool))
 	if len(told.decls) > 0 {
 		chunk.Types = told.decls
+		result.IR.Types = told.decls
 	}
 	chunk.Held, chunk.Traits = told.held, told.traits
+	result.IR.Held, result.IR.Traits = told.held, told.traits
 	result.Chunk = chunk
 	if Compiled != nil {
 		Compiled(result)

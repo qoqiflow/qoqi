@@ -1,0 +1,9 @@
+key String false false
+labels [String] true false
+secret Int true true
+MC-1 ["a"] null
+Enum Circle(1.5) Empty
+Box<Int> [Int] Box<String>
+Ok("3") Ok("a") Err("K.shown takes 1 arguments, given 0")
+4 2.5 ["1", "2"]
+Ok({items: [1, 2]})
