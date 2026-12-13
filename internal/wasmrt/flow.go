@@ -785,23 +785,23 @@ func (m *Machine) runElsewhere(t *task) (vm.Value, error) {
 
 // recent are the modules made last, by the fingerprint of their program:
 // a few, the oldest let go.
-var recent = &modules{keep: 16}
+var recent = &recentModules{keep: 16}
 
-type modules struct {
+type recentModules struct {
 	mu    sync.Mutex
 	keep  int
 	order []string
 	byKey map[string]*wasmgen.Result
 }
 
-func (c *modules) get(key string) (*wasmgen.Result, bool) {
+func (c *recentModules) get(key string) (*wasmgen.Result, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	mod, ok := c.byKey[key]
 	return mod, ok
 }
 
-func (c *modules) put(key string, mod *wasmgen.Result) {
+func (c *recentModules) put(key string, mod *wasmgen.Result) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.byKey == nil {

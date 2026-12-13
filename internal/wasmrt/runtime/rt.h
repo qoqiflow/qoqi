@@ -159,6 +159,14 @@ typedef struct {
 #define MODE (*(volatile u32 *)16)
 #define REASON (*(volatile u32 *)20)
 
+// The guards of the generated code (wasmgen/guard.go): how deep calls
+// nest and how deep they may, and what the program may still run. The
+// host sets the limits, and empties FUEL with STOP set to interrupt it.
+#define DEPTH (*(volatile u32 *)24)
+#define DEPTH_LIMIT (*(volatile u32 *)28)
+#define FUEL (*(volatile i64 *)32)
+#define STOP (*(volatile u32 *)40)
+
 enum { M_RUN = 0, M_UNWIND = 1, M_REWIND = 2 };
 
 // Why the program unwinds. Below R_SUSPEND, nothing is taken up again:
@@ -167,6 +175,7 @@ enum {
 	R_NONE = 0,
 	R_THROW = 1,
 	R_EXIT = 2,
+	R_STOP = 3, // out of fuel, or interrupted: nothing catches it
 	R_SUSPEND = 8,
 	R_GC = 8,
 	R_WAIT = 9,
@@ -186,6 +195,8 @@ enum {
 	K_OTHER = 8,
 	K_DEADLOCK = 9,
 	K_INTERNAL = 10,
+	K_INTERRUPTED = 11,
+	K_BUDGET = 12,
 };
 
 // ---- Between the files ----
@@ -226,6 +237,7 @@ const char *type_name(Value v, u32 *len);
 Value fail(u32 kind, const char *msg);
 Value failf(u32 kind, const char *fmt, ...);
 Value signal_gc(void);
+void fail_where_collected(u32 kind, const char *msg, u32 used, u32 wanted, u32 limit);
 
 // text.c
 typedef struct {

@@ -453,7 +453,7 @@ EXPORT(rt_after_collect) u32 rt_after_collect(u32 more) {
 		wanted = more;
 	}
 	if (limit && used + wanted > limit) {
-		fail(K_MEMORY, "out of memory: the heap is past its limit");
+		fail_where_collected(K_MEMORY, "out of memory: %u bytes in use, %u more requested, limit %u", used, wanted, limit);
 		return 0;
 	}
 	if (used + wanted > next_gc) {

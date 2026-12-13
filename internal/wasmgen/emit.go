@@ -137,6 +137,8 @@ type emitter struct {
 	labels    []label
 	region    int // the region being written
 	curCase   int // the case being written
+
+	guarded bool // guard.go
 }
 
 func (g *gen) emit(f *lfn) (buf, []byte, error) {
@@ -182,6 +184,10 @@ func (g *gen) emit(f *lfn) (buf, []byte, error) {
 	e.cutCases()
 	if err := e.makeRegions(); err != nil {
 		return nil, nil, err
+	}
+	e.guarded = g.guarded[f.name]
+	if e.guarded {
+		e.enter()
 	}
 	if e.cls == cSuspend {
 		e.prologue(&e.cur)
@@ -288,6 +294,7 @@ func (e *emitter) instr(in *inst) {
 		} else {
 			e.cur.i64c(valueNull)
 		}
+		e.leave()
 		e.cur.byte(opReturn)
 
 	case kCall, kRT, kHost, kDyn, kCellNew:
@@ -464,6 +471,7 @@ func (e *emitter) check(in *inst, c class, nest uint32) {
 		e.saveFrame(e.stateOf())
 		e.cur.i32c(pos) // where it is, when the calls in progress are asked for
 		e.cur.call(e.g.index["rt_trace"])
+		e.leave()
 		e.cur.i64c(0)
 		e.cur.byte(opReturn)
 		e.cur.end()
@@ -480,6 +488,7 @@ func (e *emitter) check(in *inst, c class, nest uint32) {
 	}
 	e.cur.i32c(pos)
 	e.cur.call(e.g.index["rt_trace"])
+	e.leave()
 	e.cur.i64c(0)
 	e.cur.byte(opReturn)
 	e.cur.end()

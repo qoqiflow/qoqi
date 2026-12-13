@@ -145,7 +145,12 @@ func (m *Machine) waitWorld(wait func(), behind bool) error {
 // one if block.
 func (m *Machine) drainWakes(s *scheduler, block bool) {
 	if block {
-		m.woken(s, <-m.wakes)
+		select {
+		case t := <-m.wakes:
+			m.woken(s, t)
+		case <-m.stop:
+			return
+		}
 	}
 	for {
 		select {
