@@ -1,9 +1,0 @@
-pub struct Message {
-    text: String;
-}
-
-impl Message {
-    pub fn said() -> String {
-        return self.text.trim();
-    }
-}

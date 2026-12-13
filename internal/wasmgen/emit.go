@@ -189,11 +189,27 @@ func (g *gen) emit(f *lfn) (buf, []byte, error) {
 	if e.guarded {
 		e.enter()
 	}
-	if e.cls == cSuspend {
+	if e.cls != cSuspend {
+		e.writeRegions()
+		e.cur.i64c(valueNull)
+	} else {
+		// Every call that can suspend goes to the end of one block to keep
+		// the frame: written once, not at each call, since a frame is all
+		// the locals, and a function with many calls has many locals too
 		e.prologue(&e.cur)
+		e.cur.byte(opBlock)
+		e.cur.byte(blockVoid)
+		e.push(lSuspend, -1)
+		e.writeRegions()
+		e.cur.end()
+		e.pop()
+		e.saveFrame()
+		e.cur.get(e.s1) // where it is, when the calls in progress are asked for
+		e.cur.byte(opI32WrapI64)
+		e.cur.call(e.g.index["rt_trace"])
+		e.leave()
+		e.cur.i64c(0)
 	}
-	e.writeRegions()
-	e.cur.i64c(valueNull)
 	if e.err != nil {
 		return nil, nil, e.err
 	}
@@ -468,12 +484,11 @@ func (e *emitter) check(in *inst, c class, nest uint32) {
 		e.cur.i32c(reasonSuspend)
 		e.cur.byte(opI32GeU)
 		e.cur.ifVoid()
-		e.saveFrame(e.stateOf())
-		e.cur.i32c(pos) // where it is, when the calls in progress are asked for
-		e.cur.call(e.g.index["rt_trace"])
-		e.leave()
-		e.cur.i64c(0)
-		e.cur.byte(opReturn)
+		e.cur.i32c(int32(e.stateOf()))
+		e.cur.set(e.state)
+		e.cur.i64c(uint64(uint32(pos)))
+		e.cur.set(e.s1)
+		e.cur.br(e.depthOf(func(l label) bool { return l.kind == lSuspend }, nest+2))
 		e.cur.end()
 	}
 	if in.handler >= 0 {
@@ -496,7 +511,9 @@ func (e *emitter) check(in *inst, c class, nest uint32) {
 
 func (e *emitter) frameSize() int32 { return int32(8 * (e.nI64 + 1)) }
 
-func (e *emitter) saveFrame(state int) {
+// saveFrame keeps the frame of a suspension: every i64 local, then the
+// state it is taken up at, in the local state.
+func (e *emitter) saveFrame() {
 	e.cur.i32c(e.frameSize())
 	e.cur.call(e.g.index["rt_frame_push"])
 	e.cur.set(e.tmp)
@@ -506,7 +523,8 @@ func (e *emitter) saveFrame(state int) {
 		e.cur.storeI64(8 * j)
 	}
 	e.cur.get(e.tmp)
-	e.cur.i64c(uint64(state))
+	e.cur.get(e.state)
+	e.cur.byte(opI64ExtendU)
 	e.cur.storeI64(8 * e.nI64)
 }
 

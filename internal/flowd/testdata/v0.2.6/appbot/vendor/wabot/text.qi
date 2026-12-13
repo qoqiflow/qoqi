@@ -1,3 +1,0 @@
-pub fn shout(text: String) -> String {
-    return text.upper();
-}

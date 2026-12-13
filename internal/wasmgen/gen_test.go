@@ -3,6 +3,7 @@ package wasmgen_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -206,5 +207,32 @@ func TestPlacesAreWhereTheCallsAre(t *testing.T) {
 	}
 	if !has(2) || !has(5) {
 		t.Errorf("expected places at lines 2 and 5 of test.qi, got %v", lines)
+	}
+}
+
+// manyCalls is a program whose main makes n calls that can suspend, each
+// leaving a value of its own.
+func manyCalls(n int) string {
+	var sb strings.Builder
+	sb.WriteString("fn one(f: fn(Int) -> Int, i: Int) -> Int { return f(i); }\n\nfn main() -> Int {\n    let f = fn(i: Int) -> Int { return i + 1; };\n    let total = 0;\n")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&sb, "    let v%d = f(%d);\n", i, i)
+	}
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&sb, "    total += v%d;\n", i)
+	}
+	sb.WriteString("    return total;\n}\n")
+	return sb.String()
+}
+
+// A function grows with its calls, not with its calls times its locals:
+// the frame of a suspension is kept in one place. Each call kept all of
+// them once, and a main of 400 calls made a module of 7 MB, which took
+// wazero 3 GB to compile.
+func TestAFunctionGrowsWithItsCalls(t *testing.T) {
+	small := len(generate(t, manyCalls(100)).Wasm)
+	large := len(generate(t, manyCalls(400)).Wasm)
+	if large > 6*small {
+		t.Errorf("expected four times the calls to make about four times the module, got %d bytes for 100 and %d for 400", small, large)
 	}
 }

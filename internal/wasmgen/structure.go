@@ -53,6 +53,7 @@ const (
 	lLoop
 	lBlock
 	lIf
+	lSuspend // the block whose end keeps the frame of a suspension
 )
 
 type label struct {
