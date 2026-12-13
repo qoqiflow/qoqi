@@ -57,11 +57,11 @@ Full description: [enums.md](enums.md).
 
 ### Constants
 - `const LIMIT = 100;` at the top level of a file, optionally with a type (`const RATIO: Float = 1.5;`) and `pub`.
-- The value is made of literals, operators and other constants; nothing else (`E2032`). It is worked out when the program is compiled.
+- The value is made of literals, operators, other constants and calls of `const fn`s whose receiver and arguments are constant; nothing else (`E2032`). It is worked out when the program is compiled.
 - Constants may be declared in any order and refer to each other, but not, through each other, to themselves (`E2031`).
 - A constant of type `String`, `Int`, `Float` or `Bool` may be the pattern of a `case`: `case HAND_OVER:` (see Patterns on constants below).
 - A constant cannot be assigned (`E2022`). A local variable or a parameter of the same name hides it.
-- A constant can also be a struct, an array or a value of an enum made of constants: it is made once, the first time it is used, and is read-only with all it holds. A variable outside functions is a `let` (see Variables outside functions).
+- A constant can also be a struct, an array, a value of an enum or a call of a `const fn` made of constants: it is made once, the first time it is used, and is read-only with all it holds. A variable outside functions is a `let` (see Variables outside functions).
 
 ### Annotations
 - An annotation is written before a struct, a field, a function (a method too) or an enum: `@` and a struct literal, `@json.Key { name: "issue_key" }`. `@Skip` alone is `Skip {}`. A declaration may have several, each usually on a line of its own.
@@ -140,6 +140,11 @@ Full description: [enums.md](enums.md).
 - Variadic arguments: `fn printf(fmt: String, args: ...Any) -> Void { ... }`. The last parameter can be prefixed with `...` to accept zero or more arguments of that type. Inside the function the parameter is an array (`args.len()`, `for a in args`). Arguments are packed when the function is called by its name; a variadic function called through a variable receives its arguments as written.
 - Generic Variadic: `fn collect<T>(items: ...T) -> [T] { ... }`.
 - Values of their own: `fn page(items: [String], number: Int = 1, size: Int = PAGE)`. Parameters with a value come after those without (`E0001`). A call to the function or method by its name may leave out any number of the last ones, which then take their values (`E2009` gives the range of counts accepted); the value is checked against the parameter's type, and is evaluated at the call, each time, in the scope of the function's module: it may name constants and functions, not parameters.
+
+### Const fns
+- `const fn` before a function or a method says it may make a constant: `const opus = Model.Anthropic("claude-opus-5-5"); const writer = opus.short(800);`.
+- Its body calls nothing but other `const fn`s, the variants of enums, `panic` and `toString` (`E2051`), so that it reaches nothing outside the program.
+- Called in a constant, with constant arguments, its value is the constant's: made once, the first time the constant is used. Called anywhere else, it is an ordinary call.
 
 ### Methods
 - Fields are as visible as their struct. `priv name: Type;` makes a field its module's: another module reading, assigning, giving in a literal or matching it is `E2042`, and a literal there that leaves out a `priv` field without a value of its own is `E2042` too. The fields of an `extern struct` are never private. `priv` is a word only before a field's name. `std.reflect` neither shows nor changes a `priv` field.
@@ -256,7 +261,11 @@ Annotation   = "@" TypeName [TypeArgs] [ "{" [ Ident ":" Expr { "," Ident ":" Ex
 Import       = [ "pub" ] "import" ModulePath [ "." "{" Ident { "," Ident } "}" | "as" Ident ] ";" ;
 ModulePath   = Ident { "." Ident } ;
 Decl         = FnDecl | ExternDecl | ConstDecl | StructDecl | EnumDecl | TraitDecl | ImplDecl ;   (* "pub" not allowed before ImplDecl *)
-ConstDecl    = "const" Ident [ ":" Type ] "=" Expr ";" ;      (* Expr of literals, operators and constants *)
+ConstDecl    = "const" Ident [ ":" Type ] "=" Expr ";" ;      (* Expr of literals, operators, constants and const fn calls *)
+ConstFn      = "const" FnDecl ;                               (* also in an impl *)
+StepDecl     = "step" FnSignature [ "within" Expr ] ( Block | [ "by" Ident [ "undo" Ident ] ] ";" ) ;
+                                 (* neither a Block nor a queue: an open step *)
+CarriedCall  = CallExpr "by" PostfixExpr [ "undo" Ident ] ;   (* the carrier of an open step, its last argument *)
 EnumDecl     = "enum" Ident [BoundedParams] "{" [ Variant { "," Variant } [ "," ] ] "}" ;
 StructDecl   = "struct" Ident [BoundedParams] "{" { { Annotation } [ "priv" ] Ident ":" Type [ "=" Expr ] ( ";" | "," ) } "}" ;
 TraitDecl    = "trait" Ident [TypeParams] "{" { FnSignature ( ";" | Block ) } "}" ;

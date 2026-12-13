@@ -184,6 +184,10 @@ A flow of a draft tried: an instance run in memory with a clock that moves only 
 
 What happened, day by day, cut at midnight `tz` minutes from UTC: instances started, done, failed and stopped and steps run each day; each flow, with how long its instances took (median, 95th); the steps that run the most; the starts by day of the week and hour. Kept from the time the daemon has the console's tables.
 
+### `GET /api/measures?days=7&tz=60`
+
+What the steps noted with `flow.measure`, over the last `days`: each measure with its unit, its total and how many times it was noted, its amount each day (cut at midnight `tz` minutes from UTC), and its totals by attributes, the largest first. `exported` is where the measures are sent, an OpenTelemetry collector, when they are.
+
 ## Steps carried out by applications
 
 ### `POST /api/attempts`
