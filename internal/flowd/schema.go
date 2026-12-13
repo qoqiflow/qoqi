@@ -276,7 +276,7 @@ func (s *schema) typeOf(t *ast.Type, bound map[string]*Type) *Type {
 	if t.Name == "std.flow.Inbox" && len(args) == 1 {
 		return &Type{Kind: "inbox", Elem: args[0], Text: text}
 	}
-	if st := s.structs[t.Name]; st != nil && (!strings.HasPrefix(t.Name, "std.") || t.Name == "std.money.Money") {
+	if st := s.structs[t.Name]; st != nil && (!strings.HasPrefix(t.Name, "std.") || strings.HasPrefix(t.Name, "std.money.")) {
 		s.declare(name, func() *Decl {
 			d := &Decl{Kind: "struct", Name: t.Name, Text: text, Doc: s.doc(st.Pos.File, st.Pos.Line), At: position(st.BaseNode)}
 			d.Fields = s.fields(st.Fields, params(st.TypeParams, args))

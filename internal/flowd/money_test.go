@@ -14,24 +14,24 @@ import (
 const tuition = `
 import std.flow.{Flow};
 import std.money;
-import std.money.{Money};
+import std.money.{Xaf};
 
-struct Tuition { student: String; fee: Money; }
+struct Tuition { student: String; fee: Xaf; }
 
-impl Flow<Money> for Tuition {
-    fn run() -> Money {
+impl Flow<Xaf> for Tuition {
+    fn run() -> Xaf {
         return charge(self.student, self.fee);
     }
 }
 
-step fn charge(student: String, amount: Money) -> Money by billing;
+step fn charge(student: String, amount: Xaf) -> Xaf by billing;
 
 fn main() {}
 `
 
 // An amount of std.money is data a person writes, and an application
-// reads, as {"amount": 1999, "currency": "USD"}: in the fields of a flow,
-// the arguments of a step, and the types qoqi gen writes.
+// reads, as {"amount": 50000}, its currency being its type: in the fields
+// of a flow, the arguments of a step, and the types qoqi gen writes.
 func TestMoneyIsDataAtTheBoundary(t *testing.T) {
 	errs := lerrors.NewHandler()
 	result := compiler.CompileOptions(tuition, "tuition.qi", compiler.Options{Queues: []string{"billing"}}, errs)
@@ -42,37 +42,31 @@ func TestMoneyIsDataAtTheBoundary(t *testing.T) {
 	}
 	schema := flowd.SchemaOf("tuition.qi", result.AST, nil)
 
-	money := schema.Types["std.money.Money"]
-	if money == nil || money.Kind != "struct" || len(money.Fields) != 2 {
-		t.Fatalf("expected Money described as a struct of two fields, got %+v", money)
+	xaf := schema.Types["std.money.Xaf"]
+	if xaf == nil || xaf.Kind != "struct" || len(xaf.Fields) != 1 || xaf.Fields[0].Name != "amount" || xaf.Fields[0].Type.Kind != "int" {
+		t.Fatalf("expected Xaf described as a struct of its amount, got %+v", xaf)
 	}
-	if f := money.Fields[0]; f.Name != "amount" || f.Type.Kind != "int" {
-		t.Errorf("amount: %+v", f)
-	}
-	if f := money.Fields[1]; f.Name != "currency" || f.Type.Kind != "string" {
-		t.Errorf("currency: %+v", f)
-	}
-	if !strings.Contains(money.Doc, "smallest unit") {
-		t.Errorf("its doc, read from the library: %q", money.Doc)
+	if !strings.Contains(xaf.Doc, "CFA franc of Central Africa") {
+		t.Errorf("its doc, read from the library: %q", xaf.Doc)
 	}
 
-	got, err := schema.Conform("Tuition", json.RawMessage(`{"student": "ada", "fee": {"amount": 50000, "currency": "XAF"}}`))
+	got, err := schema.Conform("Tuition", json.RawMessage(`{"student": "ada", "fee": {"amount": 50000}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"$type":"Tuition","student":"ada","fee":{"$type":"std.money.Money","amount":50000,"currency":"XAF"}}`; string(got) != want {
+	if want := `{"$type":"Tuition","student":"ada","fee":{"$type":"std.money.Xaf","amount":50000}}`; string(got) != want {
 		t.Errorf("conformed:\nwant %s\ngot  %s", want, got)
 	}
-	if _, err := schema.Conform("Tuition", json.RawMessage(`{"student": "ada", "fee": {"amount": 500.5, "currency": "XAF"}}`)); err == nil || !strings.Contains(err.Error(), "fee.amount") {
+	if _, err := schema.Conform("Tuition", json.RawMessage(`{"student": "ada", "fee": {"amount": 500.5}}`)); err == nil || !strings.Contains(err.Error(), "fee.amount") {
 		t.Errorf("an amount that is not whole is refused, and the message says where: %v", err)
 	}
 
 	b := flowd.Boundary{Schema: schema}
-	args, err := b.Args("charge", json.RawMessage(`{"student": "ada", "amount": {"$type": "std.money.Money", "amount": 50000, "currency": "XAF"}}`))
+	args, err := b.Args("charge", json.RawMessage(`{"student": "ada", "amount": {"$type": "std.money.Xaf", "amount": 50000}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"student":"ada","amount":{"amount":50000,"currency":"XAF"}}`; string(args) != want {
+	if want := `{"student":"ada","amount":{"amount":50000}}`; string(args) != want {
 		t.Errorf("the arguments of a step:\nwant %s\ngot  %s", want, args)
 	}
 
@@ -80,14 +74,14 @@ func TestMoneyIsDataAtTheBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(ts), "export interface Money {") || !strings.Contains(string(ts), "amount: number") {
-		t.Errorf("TypeScript has no Money:\n%s", ts)
+	if !strings.Contains(string(ts), "export interface Xaf {") || !strings.Contains(string(ts), "amount: number") {
+		t.Errorf("TypeScript has no Xaf:\n%s", ts)
 	}
 	golang, err := flowgen.Go(schema, "billing", flowgen.Options{Source: "tuition.qi"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(golang), "type Money struct {") || !strings.Contains(string(golang), "Amount ") {
-		t.Errorf("Go has no Money:\n%s", golang)
+	if !strings.Contains(string(golang), "type Xaf struct {") || !strings.Contains(string(golang), "Amount ") {
+		t.Errorf("Go has no Xaf:\n%s", golang)
 	}
 }

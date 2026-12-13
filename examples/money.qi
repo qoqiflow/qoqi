@@ -4,12 +4,12 @@
 //     qoqi run examples/money.qi
 //
 // An amount is a whole number of a currency's smallest unit, so 0.1 +
-// 0.2 is 0.30. Where a result falls between two amounts, as a tax or an
+// 0.2 is 0.30, and its currency is its type: Xaf, Eur. Where a result falls between two amounts, as a tax or an
 // exchange does, the program says how to round it; where an amount is
 // shared, allocate gives every franc to someone.
 
 import std.money;
-import std.money.{Money, Rounding};
+import std.money.{Money, Rounding, Xaf};
 import std.json;
 
 // Constants: const fns of std.money, made once
@@ -19,8 +19,13 @@ const euro = 655.957;  // francs to a euro, a fixed parity
 
 struct Line {
     item: String;
-    price: Money;
+    price: Xaf;
     quantity: Int;
+}
+
+// Any amount, whatever its currency
+fn due(amount: Money) -> String {
+    return amount.format(" ");
 }
 
 fn main() -> Int {
@@ -29,7 +34,7 @@ fn main() -> Int {
         Line { item: "palm oil, 5 l", price: 7250.xaf(), quantity: 3 },
         Line {
             item: "plantains",
-            price: money.parse("1 750", money.XAF) ?? money.zero(money.XAF),
+            price: money.parse("1 750", money.XAF) ?? money.XAF,
             quantity: 4,
         },
     ];
@@ -54,11 +59,13 @@ fn main() -> Int {
     let inEuros = total.exchanged(money.EUR, 1.0 / euro, Rounding.HalfEven);
     println("in euros", inEuros.format(), "or", inEuros.format(".", ","));
 
-    // An amount is data: two fields in JSON
+    println("to pay in Douala", due(total), "or in Paris", due(inEuros));
+
+    // An amount is data: its amount in JSON, its currency in its type
     println(json.encode(total).stringify());
 
-    // Two currencies never mix: 1.eur() + 1.usd() would stop the program
-    println(0.1.eur() + 0.2.eur(), 0.usd() == 0.eur());
+    // Two currencies never mix: 1.eur() + 1.usd() does not compile
+    println(0.1.eur() + 0.2.eur());
 
     return 0;
 }

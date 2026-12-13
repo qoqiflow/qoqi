@@ -35,7 +35,7 @@ Whole programs built on it: a [report on a web server's log](../../../examples/l
 | [`std.os`](#stdos) | Program arguments, exit, running other programs |
 | [`std.log`](#stdlog) | Messages about what a program does, with levels and values, as text or JSON |
 | [`std.format`](#stdformat) | Numbers, sizes, durations and tables written for people |
-| [`std.money`](#stdmoney) | Amounts of money in whole cents: currencies, sums that never mix two, rounding said out loud, shares that lose no cent |
+| [`std.money`](#stdmoney) | Amounts of money in whole cents: the trait `Money` and a struct per currency (`Usd`, `Eur`, `Xaf`, ...), explicit rounding, shares that lose no cent |
 | [`std.json`](#stdjson) | Reading, searching and writing JSON; JSON read into structs and written from them |
 | [`std.reflect`](#stdreflect) | Types as values: their fields, methods, default values and annotations |
 | [`std.regex`](#stdregex) | Regular expressions |
@@ -935,52 +935,70 @@ grace   45
 
 ## `std.money`
 
-Amounts of money, as Martin Fowler's Money pattern has them: a whole number of the currency's smallest unit and the currency's ISO 4217 code. There is no `Float` in an amount, so no cent is ever lost or made up: `0.1.eur() + 0.2.eur()` is `0.30 EUR`.
+Amounts of money, as Martin Fowler's Money pattern has them: a whole number of the currency's smallest unit, and a currency. There is no `Float` in an amount, so no cent is ever lost or made up: `0.1.eur() + 0.2.eur()` is `0.30 EUR`.
+
+`Money` is a trait. Each currency is a struct that implements it: `Usd`, `Eur`, `Gbp`, `Jpy`, `Chf`, `Cad`, `Xaf`, `Xof`. The currency is in the type, so the compiler keeps currencies apart. A function that takes a `Usd` takes dollars and nothing else, `1.usd() + 1.eur()` does not compile, and a function that takes any amount says so with the trait.
 
 ```rust
 import std.money;
-import std.money.{Money, Rounding};
+import std.money.{Money, Rounding, Usd, Xaf};
 
-const fee = 500.xaf();                      // 500 FCFA: a const fn, made once
-const price = 19.usd();                     // 19.00 USD
-const shipping = money.minor(499, money.USD);   // 4.99 USD, from cents
+const fee = 500.xaf();                      // Xaf: 500 FCFA, a constant
+const price = 19.usd();                     // Usd: 19.00 USD
+const shipping = Usd { amount: 499 };       // 4.99 USD, from cents
+
+fn pay(amount: Usd) { ... }                 // dollars only: pay(fee) does not compile
+fn describe(amount: Money) -> String { return amount.format(); }       // any currency
+fn doubled<M: Money>(amount: M) -> M { return amount.times(2); }       // any, and the same back
 
 let total = price.times(3) + shipping;      // 61.99 USD
 let tax = total.multiply(0.1925, Rounding.HalfUp);     // 11.93 USD
 println(total.format(), total.allocate([70, 30]));     // $61.99 [43.40 USD, 18.59 USD]
 ```
 
-A `Money` is a struct of two fields, `amount: Int` (of the smallest unit: 1999 for 19.99 USD) and `currency: String` (`"USD"`).
+Each currency struct has one field, `amount: Int`, counted in the smallest unit: `Usd { amount: 1999 }` is 19.99 USD and `Xaf { amount: 500 }` is 500 FCFA. Each one is `Add`, `Subtract`, `Equal`, `Ordered` and `Show`, all of them const fns but `show`. So `const total = price + shipping;` is a constant, `ops.sorted` and `ops.largest` work, and an amount prints as accounts write it: `1999.50 USD`, `500 XAF`.
 
 | Function | Result |
 |----------|--------|
-| `n.usd()`, `eur()`, `gbp()`, `jpy()`, `chf()`, `cad()`, `xaf()`, `xof()` | `n` whole units of a common currency: `20.eur()` is 20.00 EUR, `500.xaf()` is 500 FCFA. On an `Int` they are const fns. On a `Float`, `usd()` to `cad()` round to the nearest cent: `19.99.usd()` |
-| `money.of(units, currency)` | Whole units of any currency: `money.of(5, "KWD")` is 5.000 KWD. A const fn |
-| `money.minor(amount, currency)` | So many of the smallest unit: `money.minor(1999, money.USD)` is 19.99 USD. A const fn |
-| `money.zero(currency)` | Nothing, in a currency. A const fn |
-| `money.parse(text, currency) -> Money?` | An amount as a person writes it: `"19.99"`, `"-5"`, `"1,250.50"`, `"1 250"`. More digits after the point than the currency has, or what is not a number, is `null` |
-| `money.total(items, currency)` | The sum of amounts of one currency; zero for none |
-| `money.digits(currency)`, `money.scale(currency)` | Digits after the point, as ISO 4217 says: 2 for USD, 0 for JPY, XAF and XOF, 3 for KWD and BHD, 2 for a code it does not list; and the smallest units in one, 100 or 1. Const fns |
-| `money.symbol(currency)` | `$`, `€`, `£`, `¥`, `CA$`, `FCFA`, `CFA`, or the code itself |
-| `money.USD`, `EUR`, `GBP`, `JPY`, `CHF`, `CAD`, `XAF`, `XOF` | The codes, as constants |
+| `n.usd()`, `eur()`, `gbp()`, `jpy()`, `chf()`, `cad()`, `xaf()`, `xof()` | `n` whole units of the currency: `20.eur()` is 20.00 EUR, `500.xaf()` is 500 FCFA. They are const fns on an `Int`. On a `Float`, `usd()`, `eur()`, `gbp()`, `chf()` and `cad()` round to the nearest cent: `19.99.usd()` |
+| `money.USD`, `EUR`, `GBP`, `JPY`, `CHF`, `CAD`, `XAF`, `XOF` | Zero in each currency. Use them where a function needs to be told the currency: `money.total(lines, money.XAF)` |
+| `money.total(items, currency)` | The sum of amounts of one currency, and zero for none |
+| `money.parse(text, currency)` | An amount as a person writes it: `money.parse("1,250.50", money.USD)` gives a `Usd?`. It reads `"-5"` and `"1 250"`. It gives `null` for more digits after the point than the currency has, and for text that is not a number |
+| `money.digits(code)`, `money.scale(digits)` | `digits` is the number of digits after the point under ISO 4217: 2 for USD, 0 for JPY, XAF and XOF, 3 for KWD and BHD, 4 for CLF, and 2 for a code it does not list. `scale` is the number of smallest units in one: 100, or 1. Both are const fns |
+| `money.symbol(code)` | `$`, `€`, `£`, `¥`, `CA$`, `FCFA`, `CFA`, or the code itself |
+
+What a `Money` has, whatever the currency:
 
 | Method | Result |
 |--------|--------|
-| `+`, `-`, `plus(other)`, `minus(other)` | Of one currency. Of two, the program stops: `cannot add EUR to USD: exchange one for the other first`. Const fns, so `const total = price + fee;` is a constant |
+| `amount()`, `currency()`, `withAmount(amount)` | The amount in the smallest unit, the ISO 4217 code (`"USD"`), and another amount of the same currency. These three are what a currency implements |
+| `digits()` | `money.digits` of its code. A currency may give its own |
 | `times(count)`, `negated()`, `abs()` | `5.usd().times(3)` is 15.00 USD |
-| `multiply(factor, rounding)` | It times a factor, the result rounded as asked: `price.multiply(0.1925, Rounding.HalfUp)`. The factor is read to nine decimals and the product worked out exactly from them, never through a `Float` |
-| `ratio(numerator, denominator, rounding)` | It times a fraction, exactly: `price.ratio(1, 3, Rounding.Down)` |
-| `allocate(ratios) -> [Money]` | Shared by ratios of whole numbers, with not a cent lost: `100.usd().allocate([1, 1, 1])` is 33.34, 33.33 and 33.33. The cents the shares cannot hold whole go one each to the first shares with a ratio |
-| `split(parts) -> [Money]` | Shared in equal parts: `10.usd().split(3)` is 3.34, 3.33, 3.33 |
-| `exchanged(currency, rate, rounding)` | The value in another currency, `rate` being what one unit of this one is worth there: `100.eur().exchanged(money.XAF, 655.957, Rounding.HalfUp)` is 65596 XAF |
-| `isZero()`, `isPositive()`, `isNegative()` | Const fns |
-| `format(thousands = ",", point = ".")` | As people read it: `$1,999.50`, `-£0.05`, `¥3`, `500 FCFA`, `4.00 CHF`. `format(".", ",")` is `€1.999,50`; `format(" ")` is `1 250 000 FCFA` |
+| `multiply(factor, rounding)` | The amount times a factor, rounded as asked: `price.multiply(0.1925, Rounding.HalfUp)`. The factor is read to nine decimals and the product is worked out exactly from them, never through a `Float` |
+| `ratio(numerator, denominator, rounding)` | The amount times a fraction, exactly: `price.ratio(1, 3, Rounding.Down)` |
+| `allocate(ratios)` | Shares by ratios of whole numbers, with not a cent lost: `100.usd().allocate([1, 1, 1])` is 33.34, 33.33 and 33.33. The cents that the shares cannot hold whole go one each to the first shares with a ratio |
+| `split(parts)` | Equal shares: `10.usd().split(3)` is 3.34, 3.33, 3.33 |
+| `exchanged(into, rate, rounding)` | The value in the currency of `into`, whose own amount does not count. `rate` is what one unit of this currency is worth in that one: `100.eur().exchanged(money.XAF, 655.957, Rounding.HalfUp)` is a `Xaf` of 65596 |
+| `isZero()`, `isPositive()`, `isNegative()` | |
+| `format(thousands = ",", point = ".")` | As people read it: `$1,999.50`, `-£0.05`, `¥3`, `500 FCFA`, `4.00 CHF`. `format(".", ",")` is `€1.999,50` and `format(" ")` is `1 250 000 FCFA` |
 | `decimal()` | As a machine reads it, without separators: `1999.50`, `-0.05`, `500` |
-| `==`, `<`, `toString` | `Money` is `Equal`, `Ordered` and `Show`. Two amounts are equal when of one currency and the same amount: `0.usd() == 0.eur()` is `false`. Amounts of two currencies do not compare, and stop the program. One prints as accounts write it, `1999.50 USD`, `500 XAF`, so `ops.sorted` and `ops.largest` work on them |
 
-`Rounding` says how an amount that falls between two the currency can hold is made one of them, as Java's `BigDecimal` does: `HalfEven` (banker's rounding, a half to the even neighbour), `HalfUp` (a half away from zero), `HalfDown`, `Up` (away from zero), `Down` (towards zero), `Ceiling` and `Floor`. There is no default: whoever multiplies says how.
+`Rounding` says how an amount that falls between two amounts the currency can hold becomes one of them, as Java's `BigDecimal` does: `HalfEven` (banker's rounding, where a half goes to the even neighbour), `HalfUp` (a half away from zero), `HalfDown`, `Up` (away from zero), `Down` (towards zero), `Ceiling` and `Floor`. There is no default: whoever multiplies says how to round.
 
-An amount is data: `json.encode` writes `{"amount": 1999, "currency": "USD"}` and `json.decode` reads it back. A flow's fields and a step's arguments and results are written the same way, so the pages, `qoqi start`, and the applications that carry out steps read and write amounts as that object; `qoqi gen` writes a `Money` type for Go, PHP and TypeScript. A program of its own: [money.qi](../../../examples/money.qi).
+Another currency is a struct of the program that implements the three methods. It then has everything else:
+
+```rust
+struct Ngn { amount: Int; }                 // the Nigerian naira, in kobo
+impl Money for Ngn {
+    fn amount() -> Int { return self.amount; }
+    fn currency() -> String { return "NGN"; }
+    fn withAmount(amount: Int) -> Ngn { return Ngn { amount: amount }; }
+}
+```
+
+Its operators are the program's to implement too: `impl Add for Ngn { const fn plus(...) }`, and the same for `Subtract`, `Equal`, `Ordered` and `Show`.
+
+An amount is data. `json.encode` writes `{"amount": 1999}`, and `json.decode<Usd>` reads it back: the currency is the type. A flow's fields and a step's arguments and results are written the same way, so the pages, `qoqi start` and the applications that carry out steps read and write an amount as that object. `qoqi gen` writes a type for each currency a step uses (`Usd`, `Xaf`, ...) for Go, PHP and TypeScript. For a whole program, see [money.qi](../../../examples/money.qi).
 
 ---
 

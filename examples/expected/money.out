@@ -6,5 +6,6 @@ total 80 907 FCFA
 each [26969 XAF, 26969 XAF, 26969 XAF]
 by weight [40454 XAF, 24272 XAF, 16181 XAF] back to 80907 XAF
 in euros €123.34 or €123,34
-{"amount":80907,"currency":"XAF"}
-0.30 EUR false
+to pay in Douala 80 907 FCFA or in Paris €123.34
+{"amount":80907}
+0.30 EUR
