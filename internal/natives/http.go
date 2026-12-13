@@ -1,18 +1,24 @@
 package natives
 
 import (
+	"bufio"
 	"context"
+	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"net/textproto"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -125,7 +131,7 @@ func kindOfNetworkError(err error) string {
 		return "unknown host"
 	case errors.As(err, &network) && network.Timeout():
 		return "timeout"
-	case strings.Contains(err.Error(), "connection refused"):
+	case refusedConnection(err):
 		return "refused"
 	case errors.As(err, &address) && address.Op == "parse":
 		return "bad url"
@@ -150,69 +156,176 @@ func init() {
 		// Sends a request and waits for the answer: the status, the body,
 		// then the headers as name, value, name, value. Null if there was
 		// no answer, the reason being kept.
-		Native{"exchange", 5, func(c *Context, args []Value) (Value, error) {
-			method, err := argString(args, 0)
+		//
+		// What is sent is the body, or the file at `file` read as it goes,
+		// or the form `parts` (kind, name, value or path, content type, for
+		// each part). With `saveTo`, the body of an answer that went well is
+		// written to that file rather than given, however large; the body
+		// of any other answer is given, to say what went wrong.
+		Native{"transfer", 8, func(c *Context, args []Value) (Value, error) {
+			saveTo, err := argString(args, 6)
 			if err != nil {
 				return nil, err
 			}
-			address, err := argString(args, 1)
+			timeout, err := argInt(args, 7)
 			if err != nil {
 				return nil, err
 			}
-			headers, err := argStrings(args, 2)
+			request, done, kind, reason, err := newRequest(args)
 			if err != nil {
 				return nil, err
 			}
-			body, err := argString(args, 3)
-			if err != nil {
-				return nil, err
+			if request == nil {
+				return c.refused(kind, reason)
 			}
-			timeout, err := argInt(args, 4)
-			if err != nil {
-				return nil, err
-			}
-
-			parsed, err := url.Parse(address)
-			if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-				return c.refused("bad url", "an address starts with http:// or https:// and names a host")
-			}
-			request, err := http.NewRequest(method, address, strings.NewReader(body))
-			if err != nil {
-				return c.refused("bad url", err.Error())
-			}
-			for i := 0; i+1 < len(headers); i += 2 {
-				request.Header.Set(headers[i], headers[i+1])
-			}
+			defer done()
 
 			// Other tasks go on while the answer is on its way
 			client := &http.Client{Timeout: time.Duration(timeout) * time.Millisecond}
-			var parts []string
-			var kind, reason string
+			var answer []string
 			gone := c.blocking(func() {
 				response, err := client.Do(request)
 				if err != nil {
-					var wrapped *url.Error
-					kind, reason = kindOfNetworkError(err), err.Error()
-					if errors.As(err, &wrapped) {
-						reason = wrapped.Err.Error()
-					}
+					kind, reason = noAnswerOf(err)
 					return
 				}
 				defer response.Body.Close()
-				content, err := io.ReadAll(io.LimitReader(response.Body, maxBody))
-				if err != nil {
-					kind, reason = kindOfNetworkError(err), err.Error()
-					return
+				text := ""
+				if saveTo != "" && response.StatusCode >= 200 && response.StatusCode < 300 {
+					if err := saveBody(response.Body, saveTo); err != nil {
+						kind, reason = kindOfNetworkError(err), err.Error()
+						return
+					}
+				} else {
+					read, err := io.ReadAll(io.LimitReader(response.Body, maxBody))
+					if err != nil {
+						kind, reason = kindOfNetworkError(err), err.Error()
+						return
+					}
+					text = string(read)
 				}
-				parts = append([]string{strconv.Itoa(response.StatusCode), string(content)}, headerPairs(response.Header)...)
+				answer = append([]string{strconv.Itoa(response.StatusCode), text}, headerPairs(response.Header)...)
 			})
 			if gone != nil {
 				return nil, gone
 			}
-			if parts == nil {
+			if answer == nil {
 				return c.refused(kind, reason)
 			}
-			return strs(parts)
+			return strs(answer)
+		}},
+
+		// Sends a request as transfer does and gives the answer as soon as
+		// its headers have come, its body left to be read as it comes: the
+		// stream's number, the status, then the headers as name, value. Null
+		// if there was no answer, the reason being kept. The timeout is how
+		// long to wait for the headers, then for each line.
+		Native{"openStream", 7, func(c *Context, args []Value) (Value, error) {
+			timeout, err := argInt(args, 6)
+			if err != nil {
+				return nil, err
+			}
+			request, done, kind, reason, err := newRequest(args)
+			if err != nil {
+				return nil, err
+			}
+			if request == nil {
+				return c.refused(kind, reason)
+			}
+			stream := newHTTPStream(time.Duration(timeout)*time.Millisecond, done)
+			request = request.WithContext(stream.ctx)
+
+			var response *http.Response
+			gone := c.blocking(func() {
+				stream.timer.Reset(stream.timeout)
+				response, err = http.DefaultClient.Do(request)
+				stream.timer.Stop()
+				if err != nil {
+					kind, reason = noAnswerOf(err)
+					if stream.timedOut.Load() {
+						kind, reason = "timeout", "no answer came in time"
+					}
+				}
+			})
+			if gone != nil || response == nil {
+				stream.close()
+				if gone != nil {
+					return nil, gone
+				}
+				return c.refused(kind, reason)
+			}
+			stream.body = response.Body
+			stream.reader = bufio.NewReader(response.Body)
+
+			c.mu.Lock()
+			if c.streams == nil {
+				c.streams = map[int64]*httpStream{}
+			}
+			c.lastStream++
+			id := c.lastStream
+			c.streams[id] = stream
+			c.mu.Unlock()
+			head := []string{strconv.FormatInt(id, 10), strconv.Itoa(response.StatusCode)}
+			return strs(append(head, headerPairs(response.Header)...))
+		}},
+		// The next line of a stream's body, without its end (\n, \r\n or
+		// \r), in an array of one; an empty array at the end of the body,
+		// which closes the stream. Null if the body could not be read, the
+		// reason being kept. Other tasks go on while it waits.
+		Native{"streamLine", 1, func(c *Context, args []Value) (Value, error) {
+			stream, id, err := c.httpStreamOf(args)
+			if err != nil {
+				return nil, err
+			}
+			var line string
+			var ended bool
+			gone := c.blocking(func() {
+				line, ended, err = stream.line()
+			})
+			if gone != nil {
+				return nil, gone
+			}
+			if err != nil {
+				c.closeStream(id)
+				return c.refused(stream.failure(err))
+			}
+			if ended {
+				c.closeStream(id)
+				return strs(nil)
+			}
+			return strs([]string{line})
+		}},
+		// What is left of a stream's body, 32 MB at most, then closes it.
+		// Null if it could not be read, the reason being kept.
+		Native{"streamRest", 1, func(c *Context, args []Value) (Value, error) {
+			stream, id, err := c.httpStreamOf(args)
+			if err != nil {
+				return nil, err
+			}
+			defer c.closeStream(id)
+			var read []byte
+			gone := c.blocking(func() {
+				stream.timer.Reset(stream.timeout)
+				read, err = io.ReadAll(io.LimitReader(stream.reader, maxBody))
+				stream.timer.Stop()
+			})
+			if gone != nil {
+				return nil, gone
+			}
+			if err != nil {
+				return c.refused(stream.failure(err))
+			}
+			return str(string(read))
+		}},
+		// Closes a stream: what is left of its body is not read. Closing
+		// one that is closed does nothing.
+		Native{"streamClose", 1, func(c *Context, args []Value) (Value, error) {
+			id, err := argInt(args, 0)
+			if err != nil {
+				return nil, err
+			}
+			c.closeStream(id)
+			return nil, nil
 		}},
 
 		// Starts listening on a port of an address of this machine, an IP
@@ -242,7 +355,7 @@ func init() {
 			}
 			listener, err := net.Listen(network, net.JoinHostPort(host, strconv.FormatInt(port, 10)))
 			if err != nil {
-				if strings.Contains(err.Error(), "address already in use") {
+				if addressInUse(err) {
 					return c.refused("in use", "the port is taken")
 				}
 				var notFound *net.DNSError
@@ -416,4 +529,338 @@ func badHost(host string) string {
 		}
 	}
 	return ""
+}
+
+// A part of a form sent as multipart/form-data: a value, or a file read
+// from the disk as it is sent.
+type formPart struct {
+	file        bool
+	name        string
+	value       string // the value, or the path of the file
+	contentType string
+}
+
+// formParts reads the parts std.http gives: kind, name, value, content
+// type, for each part.
+func formParts(flat []string) ([]formPart, error) {
+	if len(flat)%4 != 0 {
+		return nil, fmt.Errorf("the parts of a form come in fours, got %d texts", len(flat))
+	}
+	parts := make([]formPart, 0, len(flat)/4)
+	for i := 0; i < len(flat); i += 4 {
+		parts = append(parts, formPart{file: flat[i] == "file", name: flat[i+1], value: flat[i+2], contentType: flat[i+3]})
+	}
+	return parts, nil
+}
+
+// writeForm writes a form with its boundary. With sizes only, a file is
+// counted rather than read: what it gives is then the length of the body
+// the same call writes with the files, which servers that refuse a body
+// of unknown length need to be told first.
+func writeForm(w io.Writer, boundary string, parts []formPart, sizesOnly bool) error {
+	form := multipart.NewWriter(w)
+	if err := form.SetBoundary(boundary); err != nil {
+		return err
+	}
+	for _, part := range parts {
+		if !part.file {
+			if err := form.WriteField(part.name, part.value); err != nil {
+				return err
+			}
+			continue
+		}
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`,
+			quoteEscaper.Replace(part.name), quoteEscaper.Replace(filepath.Base(part.value))))
+		contentType := part.contentType
+		if contentType == "" {
+			contentType = typeOfFile(part.value)
+		}
+		header.Set("Content-Type", contentType)
+		into, err := form.CreatePart(header)
+		if err != nil {
+			return err
+		}
+		if sizesOnly {
+			info, err := os.Stat(part.value)
+			if err != nil {
+				return err
+			}
+			if counter, ok := w.(*byteCounter); ok {
+				counter.n += info.Size()
+			}
+			continue
+		}
+		file, err := os.Open(part.value)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(into, file)
+		file.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return form.Close()
+}
+
+var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
+
+// byteCounter counts what is written to it.
+type byteCounter struct{ n int64 }
+
+func (c *byteCounter) Write(p []byte) (int, error) {
+	c.n += int64(len(p))
+	return len(p), nil
+}
+
+// typeOfFile is what a file's name says it holds, or bytes.
+func typeOfFile(path string) string {
+	if t := mime.TypeByExtension(filepath.Ext(path)); t != "" {
+		return t
+	}
+	return "application/octet-stream"
+}
+
+// requestBody is what a request sends: a text, a file read as it goes, or
+// a form, and its length, -1 when unknown.
+func requestBody(body, file string, parts []formPart) (io.Reader, int64, string, func(), error) {
+	switch {
+	case len(parts) > 0:
+		boundary := randomBoundary()
+		counter := &byteCounter{}
+		if err := writeForm(counter, boundary, parts, true); err != nil {
+			return nil, 0, "", nil, err
+		}
+		reader, writer := io.Pipe()
+		go func() {
+			writer.CloseWithError(writeForm(writer, boundary, parts, false))
+		}()
+		return reader, counter.n, "multipart/form-data; boundary=" + boundary, func() { reader.Close() }, nil
+	case file != "":
+		opened, err := os.Open(file)
+		if err != nil {
+			return nil, 0, "", nil, err
+		}
+		info, err := opened.Stat()
+		if err != nil {
+			opened.Close()
+			return nil, 0, "", nil, err
+		}
+		if info.IsDir() {
+			opened.Close()
+			return nil, 0, "", nil, fmt.Errorf("%s is a folder", file)
+		}
+		return opened, info.Size(), typeOfFile(file), func() { opened.Close() }, nil
+	}
+	return strings.NewReader(body), int64(len(body)), "", func() {}, nil
+}
+
+func randomBoundary() string {
+	var b [24]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("qoqi%x", b[:])
+}
+
+// saveBody writes the body of an answer to a file, by way of a file next
+// to it renamed at the end: the file is never there half written.
+func saveBody(body io.Reader, path string) error {
+	partial, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".part*")
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(partial, body)
+	if closed := partial.Close(); err == nil {
+		err = closed
+	}
+	if err == nil {
+		err = os.Rename(partial.Name(), path)
+	}
+	if err != nil {
+		os.Remove(partial.Name())
+	}
+	return err
+}
+
+// newRequest builds the request of transfer and stream from their first
+// six arguments: the method, the address, the headers, then the body, the
+// file or the form sent. Without a request, kind and reason say why;
+// done closes what the body is read from, once the request is sent.
+func newRequest(args []Value) (request *http.Request, done func(), kind, reason string, err error) {
+	method, err := argString(args, 0)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	address, err := argString(args, 1)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	headers, err := argStrings(args, 2)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	body, err := argString(args, 3)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	file, err := argString(args, 4)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	flat, err := argStrings(args, 5)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	parts, err := formParts(flat)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, nil, "bad url", "an address starts with http:// or https:// and names a host", nil
+	}
+	content, length, contentType, done, err := requestBody(body, file, parts)
+	if err != nil {
+		// A file of this machine that cannot be read: the path says which
+		return nil, nil, "other", err.Error(), nil
+	}
+	request, err = http.NewRequest(method, address, content)
+	if err != nil {
+		done()
+		return nil, nil, "bad url", err.Error(), nil
+	}
+	request.ContentLength = length
+	if length == 0 {
+		request.Body = http.NoBody
+	}
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		// A form says its own type: its boundary is in it
+		if len(parts) > 0 && strings.EqualFold(headers[i], "Content-Type") {
+			continue
+		}
+		request.Header.Set(headers[i], headers[i+1])
+	}
+	return request, done, "", "", nil
+}
+
+// noAnswerOf names why a request got no answer, and says it without the
+// method and the address, which std.http says itself.
+func noAnswerOf(err error) (kind, reason string) {
+	kind, reason = kindOfNetworkError(err), err.Error()
+	var wrapped *url.Error
+	if errors.As(err, &wrapped) {
+		reason = wrapped.Err.Error()
+	}
+	return kind, reason
+}
+
+// httpStream is an answer whose body is read as it comes, a line at a
+// time. Its timer cancels the exchange when nothing has come for as long
+// as the timeout says.
+type httpStream struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	timer    *time.Timer
+	timeout  time.Duration
+	timedOut atomic.Bool
+	body     io.ReadCloser
+	reader   *bufio.Reader
+	afterCR  bool   // the last line ended with \r: a \n that follows is part of its end
+	done     func() // closes what the request's body was read from
+}
+
+func newHTTPStream(timeout time.Duration, done func()) *httpStream {
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := &httpStream{ctx: ctx, cancel: cancel, timeout: timeout, done: done}
+	stream.timer = time.AfterFunc(timeout, func() {
+		stream.timedOut.Store(true)
+		cancel()
+	})
+	stream.timer.Stop()
+	return stream
+}
+
+// line reads the next line, as SSE splits them: at \n, \r\n or \r. It
+// reports the end of the body when nothing is left; a last line without
+// an end is a line.
+func (s *httpStream) line() (string, bool, error) {
+	s.timer.Reset(s.timeout)
+	defer s.timer.Stop()
+	var line []byte
+	for {
+		c, err := s.reader.ReadByte()
+		if err == io.EOF {
+			if len(line) > 0 {
+				return string(line), false, nil
+			}
+			return "", true, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if s.afterCR {
+			s.afterCR = false
+			if c == '\n' {
+				continue
+			}
+		}
+		switch c {
+		case '\n':
+			return string(line), false, nil
+		case '\r':
+			s.afterCR = true
+			return string(line), false, nil
+		}
+		if len(line) >= maxBody {
+			return "", false, fmt.Errorf("a line of the answer weighs more than %d MB", maxBody>>20)
+		}
+		line = append(line, c)
+	}
+}
+
+// failure names why the body could not be read.
+func (s *httpStream) failure(err error) (kind, reason string) {
+	if s.timedOut.Load() {
+		return "timeout", fmt.Sprintf("nothing came for %d ms", s.timeout.Milliseconds())
+	}
+	return noAnswerOf(err)
+}
+
+func (s *httpStream) close() {
+	s.timer.Stop()
+	s.cancel()
+	if s.body != nil {
+		s.body.Close()
+	}
+	s.done()
+}
+
+func (c *Context) httpStreamOf(args []Value) (*httpStream, int64, error) {
+	id, err := argInt(args, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	c.mu.Lock()
+	stream, ok := c.streams[id]
+	c.mu.Unlock()
+	if !ok {
+		return nil, 0, fmt.Errorf("there is no stream %d: it was closed, or read to its end", id)
+	}
+	return stream, id, nil
+}
+
+func (c *Context) closeStream(id int64) {
+	c.mu.Lock()
+	stream, ok := c.streams[id]
+	delete(c.streams, id)
+	c.mu.Unlock()
+	if ok {
+		stream.close()
+	}
 }

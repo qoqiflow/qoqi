@@ -155,6 +155,27 @@ func init() {
 		Native{"inboxTake", 1, func(c *Context, args []Value) (Value, error) {
 			return c.message(args, true)
 		}},
+		// The address an inbox is called at from outside
+		Native{"hookURL", 3, func(c *Context, args []Value) (Value, error) {
+			host, err := c.host("the address of an inbox")
+			if err != nil {
+				return nil, err
+			}
+			inbox, err := argString(args, 0)
+			if err != nil {
+				return nil, err
+			}
+			calls, okCalls := args[1].(int64)
+			lasts, okLasts := args[2].(int64)
+			if !okCalls || !okLasts {
+				return nil, fmt.Errorf("the address of an inbox takes a number of calls and a length in milliseconds")
+			}
+			url, err := host.Hook(inbox, int(calls), lasts)
+			if err != nil {
+				return nil, err
+			}
+			return str(url)
+		}},
 		// The time a step in Qoqi may take, which it says first. The
 		// runtime of flows does not give a step up yet; it says nothing
 		// that is not more than nothing

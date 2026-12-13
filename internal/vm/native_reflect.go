@@ -163,24 +163,6 @@ func (vm *VM) declaredArg(args []Value, i int) (*TypeDecl, error) {
 	return decl, nil
 }
 
-// made calls the function the compiler wrote to make a value: a default,
-// an annotation.
-func (vm *VM) made(name string) (Value, error) {
-	proto := vm.prototypeOf(name)
-	if proto < 0 {
-		return NewNull(), fmt.Errorf("the program has no function %s", name)
-	}
-	fn, _, err := vm.heap.AllocFunction(vm.chunk, proto, 0)
-	if err != nil {
-		return NewNull(), err
-	}
-	value, err := vm.CallValue(vm.pin(valueOf(&fn.header)), nil)
-	if err != nil {
-		return NewNull(), err
-	}
-	return vm.pin(value), nil
-}
-
 // prototypeOf is the prototype of a function the compiler wrote for the
 // types, found once by its name: the names of the chunk are looked up
 // together the first time.
@@ -200,10 +182,24 @@ func (vm *VM) prototypeOf(name string) int {
 	return -1
 }
 
-func (vm *VM) madeAll(names []string) (Value, error) {
+// maker is a function the compiler wrote for the types, as a value: the
+// program calls it (std.reflect).
+func (vm *VM) maker(name string) (Value, error) {
+	proto := vm.prototypeOf(name)
+	if proto < 0 {
+		return NewNull(), fmt.Errorf("the program has no function %s", name)
+	}
+	fn, _, err := vm.heap.AllocFunction(vm.chunk, proto, 0)
+	if err != nil {
+		return NewNull(), err
+	}
+	return vm.pin(valueOf(&fn.header)), nil
+}
+
+func (vm *VM) makers(names []string) (Value, error) {
 	values := make([]Value, 0, len(names))
 	for _, name := range names {
-		v, err := vm.made(name)
+		v, err := vm.maker(name)
 		if err != nil {
 			return NewNull(), err
 		}
@@ -317,61 +313,83 @@ const (
 	CallerUntestable = -2
 )
 
-// invoke calls a method of a type through the function the compiler wrote
-// for it (see compiler/reflect.go), which tests what it is given against
-// the types of the method before it calls it: [null, what it returns], or
-// [why it was not called, null].
-func (vm *VM) invoke(decl *TypeDecl, i int, target Value, given *ArrayObj) (Value, error) {
-	refuse := func(format string, args ...any) (Value, error) {
-		why, err := vm.pinnedString(fmt.Sprintf(format, args...))
-		if err != nil {
-			return NewNull(), err
-		}
-		return vm.newArrayOf([]Value{why, NewNull()})
+// callerOf is what calls a method of a type: the function the compiler
+// wrote for it (see compiler/reflect.go), which tests what it is given
+// against the types of the method before it calls it, [null, caller]; or
+// why the method may not be called so, [why, null].
+func (vm *VM) callerOf(decl *TypeDecl, i int, target Value, given *ArrayObj) (Value, error) {
+	why, err := vm.refusal(decl, i, target, given)
+	if err != nil {
+		return NewNull(), err
 	}
+	if why != "" {
+		return vm.answered(why, NewNull())
+	}
+	fn, err := vm.maker(decl.Methods[i].Call)
+	if err != nil {
+		return NewNull(), err
+	}
+	return vm.newArrayOf([]Value{NewNull(), fn})
+}
+
+// refusal says why a method may not be called through reflection with
+// what it is given, before its caller is: "" when it may.
+func (vm *VM) refusal(decl *TypeDecl, i int, target Value, given *ArrayObj) (string, error) {
 	if i < 0 || i >= len(decl.Methods) {
-		return NewNull(), fmt.Errorf("%s has no method %d", decl.Code, i)
+		return "", fmt.Errorf("%s has no method %d", decl.Code, i)
 	}
 	m := decl.Methods[i]
 	called := written(decl.Code) + "." + m.Name
 	switch {
 	case m.Generic:
-		return refuse("%s has type parameters of its own, which nothing says here", called)
+		return fmt.Sprintf("%s has type parameters of its own, which nothing says here", called), nil
 	case m.Call == "":
-		return refuse("%s is not pub", called)
+		return fmt.Sprintf("%s is not pub", called), nil
 	case m.Static && !target.IsNull():
-		return refuse("%s is a function of the type: it is called with null, given %s", called, typeName(target))
+		return fmt.Sprintf("%s is a function of the type: it is called with null, given %s", called, typeName(target)), nil
 	case given.Len() != len(m.Params):
-		return refuse("%s takes %d arguments, given %d", called, len(m.Params), given.Len())
+		return fmt.Sprintf("%s takes %d arguments, given %d", called, len(m.Params), given.Len()), nil
 	}
-	proto := vm.prototypeOf(m.Call)
-	if proto < 0 {
-		return NewNull(), fmt.Errorf("the program has no function %s", m.Call)
+	return "", nil
+}
+
+// answered is what Method.call is given: [why it was not called, null],
+// or [null, what the method returned].
+func (vm *VM) answered(why string, value Value) (Value, error) {
+	if why == "" {
+		return vm.newArrayOf([]Value{NewNull(), value})
 	}
-	fn, _, err := vm.heap.AllocFunction(vm.chunk, proto, 0)
+	text, err := vm.pinnedString(why)
 	if err != nil {
 		return NewNull(), err
 	}
-	result, err := vm.CallValue(vm.pin(valueOf(&fn.header)), []Value{target, valueOf(&given.header)})
-	if err != nil {
-		return NewNull(), err
+	return vm.newArrayOf([]Value{text, NewNull()})
+}
+
+// invoked reads what the caller of a method answered: [true, what the
+// method returned], or [false, the position of the argument it refused]
+// (CallerTarget, CallerUntestable).
+func (vm *VM) invoked(decl *TypeDecl, i int, target Value, given *ArrayObj, answer *ArrayObj) (Value, error) {
+	if i < 0 || i >= len(decl.Methods) {
+		return NewNull(), fmt.Errorf("%s has no method %d", decl.Code, i)
 	}
-	answer, err := argArray([]Value{result}, 0)
-	if err != nil || answer.Len() != 2 {
+	m := decl.Methods[i]
+	called := written(decl.Code) + "." + m.Name
+	if answer.Len() != 2 {
 		return NewNull(), fmt.Errorf("%s gave no answer", m.Call)
 	}
 	if done := answer.Get(0); done.IsBool() && done.AsBool() {
-		return vm.newArrayOf([]Value{NewNull(), vm.pin(answer.Get(1))})
+		return vm.answered("", vm.pin(answer.Get(1)))
 	}
 	switch which := int(answer.Get(1).AsInt()); {
 	case which == CallerTarget:
-		return refuse("%s is called on %s, given %s", called, written(decl.Code), typeName(target))
+		return vm.answered(fmt.Sprintf("%s is called on %s, given %s", called, written(decl.Code), typeName(target)), NewNull())
 	case which == CallerUntestable || which < 0 || which >= len(m.Params):
-		return refuse("%s takes a value whose type cannot be tested when the program runs", called)
+		return vm.answered(fmt.Sprintf("%s takes a value whose type cannot be tested when the program runs", called), NewNull())
 	}
 	which := int(answer.Get(1).AsInt())
 	p := m.Params[which]
-	return refuse("%s: %s is %s, given %s", called, p.Name, written(p.Code), typeName(given.Get(which)))
+	return vm.answered(fmt.Sprintf("%s: %s is %s, given %s", called, p.Name, written(p.Code), typeName(given.Get(which))), NewNull())
 }
 
 func init() {
@@ -421,8 +439,8 @@ func init() {
 			}
 			return vm.newStringArray(decl.Traits)
 		}},
-		// invoke(code, i, value, arguments): see VM.invoke
-		native{"invoke", 4, func(vm *VM, args []Value) (Value, error) {
+		// callerOf(code, i, value, arguments): see VM.callerOf
+		native{"callerOf", 4, func(vm *VM, args []Value) (Value, error) {
 			decl, err := vm.declaredArg(args, 0)
 			if err != nil {
 				return NewNull(), err
@@ -435,7 +453,27 @@ func init() {
 			if err != nil {
 				return NewNull(), err
 			}
-			return vm.invoke(decl, int(i), args[2], given)
+			return vm.callerOf(decl, int(i), args[2], given)
+		}},
+		// invoked(code, i, value, arguments, answer): see VM.invoked
+		native{"invoked", 5, func(vm *VM, args []Value) (Value, error) {
+			decl, err := vm.declaredArg(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			i, err := argInt(args, 1)
+			if err != nil {
+				return NewNull(), err
+			}
+			given, err := argArray(args, 3)
+			if err != nil {
+				return NewNull(), err
+			}
+			answer, err := argArray(args, 4)
+			if err != nil {
+				return NewNull(), fmt.Errorf("%s gave no answer", decl.Methods[i].Call)
+			}
+			return vm.invoked(decl, int(i), args[2], given, answer)
 		}},
 		native{"valueCode", 1, func(vm *VM, args []Value) (Value, error) {
 			return vm.newString(vm.valueCode(args[0]))
@@ -518,8 +556,9 @@ func init() {
 			}
 			return vm.newArrayOf(variants)
 		}},
-		// defaultOf(code, i): the default value of the i-th field
-		native{"defaultOf", 2, func(vm *VM, args []Value) (Value, error) {
+		// defaultMaker(code, i): what makes the default value of the
+		// i-th field
+		native{"defaultMaker", 2, func(vm *VM, args []Value) (Value, error) {
 			decl, err := vm.declaredArg(args, 0)
 			if err != nil {
 				return NewNull(), err
@@ -531,11 +570,31 @@ func init() {
 			if i < 0 || int(i) >= len(decl.Fields) || decl.Fields[i].Default == "" {
 				return NewNull(), fmt.Errorf("%s has no default value for field %d", decl.Code, i)
 			}
-			return vm.made(decl.Fields[i].Default)
+			return vm.maker(decl.Fields[i].Default)
 		}},
-		// annotationsOf(code, i): the annotations of the i-th field, or of
-		// the type itself for -1
-		native{"annotationsOf", 2, func(vm *VM, args []Value) (Value, error) {
+		// defaultMakers(code): what makes the default value of each priv
+		// field, null for the others; [] for a type the program does not
+		// look at
+		native{"defaultMakers", 1, func(vm *VM, args []Value) (Value, error) {
+			code, err := argString(args, 0)
+			if err != nil {
+				return NewNull(), err
+			}
+			decl := vm.declared(code)
+			if decl == nil || !decl.Looked || decl.Enum {
+				return vm.newArrayOf(nil)
+			}
+			names := []string{}
+			for _, f := range decl.Fields {
+				if f.Private && f.Default != "" {
+					names = append(names, f.Default)
+				}
+			}
+			return vm.makers(names)
+		}},
+		// annotationMakers(code, i): what makes the annotations of the
+		// i-th field, or of the type itself for -1
+		native{"annotationMakers", 2, func(vm *VM, args []Value) (Value, error) {
 			decl, err := vm.declaredArg(args, 0)
 			if err != nil {
 				return NewNull(), err
@@ -545,17 +604,19 @@ func init() {
 				return NewNull(), err
 			}
 			if i < 0 {
-				return vm.madeAll(decl.Annotations)
+				return vm.makers(decl.Annotations)
 			}
 			if int(i) >= len(decl.Fields) {
 				return NewNull(), fmt.Errorf("%s has no field %d", decl.Code, i)
 			}
-			return vm.madeAll(decl.Fields[i].Annotations)
+			return vm.makers(decl.Fields[i].Annotations)
 		}},
-		// make(code, values): a value of a struct, its fields given in
-		// the order they are declared. A priv field has its default value,
-		// whatever it is given: only the module of the struct sets it.
-		native{"make", 2, func(vm *VM, args []Value) (Value, error) {
+		// make(code, values, defaults): a value of a struct, its fields
+		// given in the order they are declared. A priv field has its
+		// default value, whatever it is given: only the module of the
+		// struct sets it. The defaults are made by the program, of what
+		// defaultMakers gave, one for each priv field.
+		native{"make", 3, func(vm *VM, args []Value) (Value, error) {
 			decl, err := vm.declaredArg(args, 0)
 			if err != nil {
 				return NewNull(), err
@@ -570,7 +631,12 @@ func init() {
 			if given.Len() != len(decl.Fields) {
 				return NewNull(), fmt.Errorf("%s has %d fields, given %d values", decl.Code, len(decl.Fields), given.Len())
 			}
+			defaults, err := argArray(args, 2)
+			if err != nil {
+				return NewNull(), err
+			}
 			values := make(map[string]Value, len(decl.Fields))
+			made := 0
 			for i, f := range decl.Fields {
 				if !f.Private {
 					values[f.Name] = given.Get(i)
@@ -579,11 +645,11 @@ func init() {
 				if f.Default == "" {
 					return NewNull(), fmt.Errorf("%s has a priv field without a default value, %s: only its module makes a value of it", decl.Code, f.Name)
 				}
-				v, err := vm.made(f.Default)
-				if err != nil {
-					return NewNull(), err
+				if made >= defaults.Len() {
+					return NewNull(), fmt.Errorf("%s is given no default value for %s", decl.Code, f.Name)
 				}
-				values[f.Name] = v
+				values[f.Name] = defaults.Get(made)
+				made++
 			}
 			return vm.newObject(decl, decl.Name, false, values)
 		}},

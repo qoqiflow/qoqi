@@ -692,9 +692,6 @@ EXPORT(rt_equal) Value rt_equal(Value a, Value b) {
 		if (ra->variant != rb->variant || !((ra->type == rb->type) || (ra->type && rb->type && string_eq(ra->type, rb->type)))) {
 			return V_FALSE;
 		}
-		if (va->shape->variant && ra != rb) {
-			return V_FALSE;
-		}
 		i32 m = ra->type ? method_of(ra, &EQUAL_NAME) : -1;
 		if (m >= 0) {
 			int known = 0;
