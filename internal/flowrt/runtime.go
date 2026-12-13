@@ -22,6 +22,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/ir"
+	"github.com/qoqiflow/qoqi/internal/program"
+
 	"github.com/qoqiflow/qoqi/internal/flowlock"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
@@ -77,7 +80,7 @@ type Instance struct {
 	Pass    int
 	AtStage *AtStage
 
-	// Version is the fingerprint of the bytecode the instance runs: the
+	// Version is the fingerprint of the code the instance runs: the
 	// one it was started in, until it moves to a newer one at a stage
 	Version string
 
@@ -164,9 +167,9 @@ func (i *Instance) copy() *Instance {
 
 // Runtime runs the flows of one program against a store.
 type Runtime struct {
-	Chunk *vm.Chunk
-	Store Store
-	Out   io.Writer
+	Program *program.Program
+	Store   Store
+	Out     io.Writer
 
 	// Now is the clock, in milliseconds since 1970
 	Now func() int64
@@ -226,7 +229,7 @@ type Runtime struct {
 	// A store that stops as a process does, in a test, is RunDue's always
 	Problem func(id string, err error)
 
-	// Shapes, when set, gives the stages of a version whose bytecode this
+	// Shapes, when set, gives the stages of a version whose code this
 	// qoqi cannot read, as the lock of its deploy keeps them. An instance
 	// on that version cannot run there, but it moves to the newest from
 	// them, played again from its last stage
@@ -255,9 +258,9 @@ type Runtime struct {
 	scratchErr  error
 
 	versions sync.Mutex
-	newest   string               // the fingerprint of Chunk
-	kept     bool                 // whether the store has Chunk's bytecode
-	chunks   map[string]*vm.Chunk // older versions, read back from the store
+	newest   string                      // the fingerprint of Program
+	kept     bool                        // whether the store has Program
+	programs map[string]*program.Program // older versions, read back from the store
 
 	// OutOf, when set, is where an instance prints, by its name: instances
 	// run side by side, and what each prints is told apart. Without it,
@@ -269,7 +272,7 @@ type Runtime struct {
 // runtime runs: what runs now ends its turn on the version before, and
 // each instance moves at its next stage, as it would after a restart.
 // The queues and the boundary are the new version's.
-func (r *Runtime) Deploy(chunk *vm.Chunk, queues vm.Queues, boundary Boundary) {
+func (r *Runtime) Deploy(chunk *program.Program, queues vm.Queues, boundary Boundary) {
 	r.swap.Lock()
 	defer r.swap.Unlock()
 	r.versions.Lock()
@@ -277,20 +280,20 @@ func (r *Runtime) Deploy(chunk *vm.Chunk, queues vm.Queues, boundary Boundary) {
 	if old := r.newest; old != "" && r.kept {
 		// The instances of the version before read it from here, rather
 		// than from the store
-		if r.chunks == nil {
-			r.chunks = map[string]*vm.Chunk{}
+		if r.programs == nil {
+			r.programs = map[string]*program.Program{}
 		}
-		r.chunks[old] = r.Chunk
+		r.programs[old] = r.Program
 	}
-	r.Chunk, r.Queues, r.Boundary = chunk, queues, boundary
+	r.Program, r.Queues, r.Boundary = chunk, queues, boundary
 	r.newest, r.kept = "", false
 }
 
 // Newest is the version of the program a new instance starts on.
-func (r *Runtime) Newest() *vm.Chunk {
+func (r *Runtime) Newest() *program.Program {
 	r.swap.RLock()
 	defer r.swap.RUnlock()
-	return r.Chunk
+	return r.Program
 }
 
 // outOf is where an instance prints.
@@ -307,14 +310,14 @@ func (r *Runtime) newestVersion() (string, error) {
 	r.versions.Lock()
 	defer r.versions.Unlock()
 	if r.newest == "" {
-		r.newest = vm.Fingerprint(r.Chunk)
+		r.newest = r.Program.Fingerprint()
 	}
 	if !r.kept {
-		bytecode, err := vm.SerializeChunk(r.Chunk)
+		code, err := r.Program.Encode()
 		if err != nil {
 			return "", err
 		}
-		if err := r.Store.PutVersion(r.newest, bytecode); err != nil {
+		if err := r.Store.PutVersion(r.newest, code); err != nil {
 			return "", err
 		}
 		r.kept = true
@@ -322,47 +325,47 @@ func (r *Runtime) newestVersion() (string, error) {
 	return r.newest, nil
 }
 
-// ChunkOf is the bytecode an instance runs, to read what is kept of it.
-func (r *Runtime) ChunkOf(inst *Instance) (*vm.Chunk, error) { return r.chunkOf(inst) }
+// ProgramOf is the program an instance runs, to read what is kept of it.
+func (r *Runtime) ProgramOf(inst *Instance) (*program.Program, error) { return r.programOf(inst) }
 
-// chunkOf is the bytecode an instance runs: its version's, read back
+// programOf is the program an instance runs: its version's, read back
 // from the store, or the runtime's own.
-func (r *Runtime) chunkOf(inst *Instance) (*vm.Chunk, error) {
+func (r *Runtime) programOf(inst *Instance) (*program.Program, error) {
 	newest, err := r.newestVersion()
 	if err != nil {
 		return nil, err
 	}
 	if inst.Version == "" || inst.Version == newest {
-		return r.Chunk, nil
+		return r.Program, nil
 	}
 	r.versions.Lock()
 	defer r.versions.Unlock()
-	if chunk, ok := r.chunks[inst.Version]; ok {
+	if chunk, ok := r.programs[inst.Version]; ok {
 		return chunk, nil
 	}
-	bytecode, ok := r.Store.Version(inst.Version)
+	code, ok := r.Store.Version(inst.Version)
 	if !ok {
-		return nil, fmt.Errorf("the bytecode of version %s, which %s runs, is not in the store", inst.Version, inst.ID)
+		return nil, fmt.Errorf("the program of version %s, which %s runs, is not in the store", inst.Version, inst.ID)
 	}
-	chunk, err := vm.DeserializeChunk(bytecode)
+	chunk, err := program.Decode(code)
 	if err != nil {
-		format, _ := vm.FormatOf(bytecode)
+		format := program.FormatOf(code)
 		return nil, &Unreadable{Version: inst.Version, ID: inst.ID, Format: format, Err: err}
 	}
-	if r.chunks == nil {
-		r.chunks = map[string]*vm.Chunk{}
+	if r.programs == nil {
+		r.programs = map[string]*program.Program{}
 	}
-	r.chunks[inst.Version] = chunk
+	r.programs[inst.Version] = chunk
 	return chunk, nil
 }
 
-// Unreadable is a version whose bytecode this qoqi cannot read: one kept
-// by a qoqi whose bytecode is of another format. An instance on it never
+// Unreadable is a version whose program this qoqi cannot read: one kept
+// by a qoqi whose IR is of another format. An instance on it never
 // runs there again; it goes on in a newer version, once it moves.
 type Unreadable struct {
 	Version string
 	ID      string // the instance that runs it
-	Format  uint32 // the format of its bytecode, 0 when not known
+	Format  string // the format of its program, "" when not known
 	Err     error
 }
 
@@ -374,17 +377,17 @@ func (u *Unreadable) Error() string {
 func (u *Unreadable) Said() string {
 	version := strings.TrimPrefix(u.Version, "sha256:")
 	version = version[:min(8, len(version))]
-	if u.Format != 0 && u.Format != vm.Format {
-		return fmt.Sprintf("version %s was deployed with bytecode format %d, which this qoqi does not read", version, u.Format)
+	if u.Format != "" && u.Format != ir.Format {
+		return fmt.Sprintf("version %s was deployed as %s, which this qoqi does not read", version, u.Format)
 	}
-	return fmt.Sprintf("the bytecode of version %s cannot be read: %v", version, u.Err)
+	return fmt.Sprintf("the program of version %s cannot be read: %v", version, u.Err)
 }
 
 // stageShape is the shape of a stage of an instance's flow in its own
-// version, and whether the version has the stage: read from its bytecode,
+// version, and whether the version has the stage: read from its code,
 // or, when this qoqi cannot read it, from the lock of its deploy.
 func (r *Runtime) stageShape(inst *Instance, stage string) (map[string]string, bool, error) {
-	chunk, err := r.chunkOf(inst)
+	chunk, err := r.programOf(inst)
 	if err == nil {
 		at := stageOf(chunk, inst.Flow, stage)
 		if at == nil {
@@ -410,7 +413,7 @@ func (r *Runtime) stageShape(inst *Instance, stage string) (map[string]string, b
 
 // shapeOf is the shape of a stage of a flow in a version, and whether the
 // version has the stage.
-func shapeOf(chunk *vm.Chunk, flow, stage string) (map[string]string, bool) {
+func shapeOf(chunk *program.Program, flow, stage string) (map[string]string, bool) {
 	at := stageOf(chunk, flow, stage)
 	if at == nil {
 		return nil, false
@@ -422,7 +425,7 @@ func shapeOf(chunk *vm.Chunk, flow, stage string) (map[string]string, bool) {
 // older version, has the same variables, of the same types, the flow's
 // fields with them, in a newer one: an instance there may move from one
 // to the other without a migration.
-func sameShape(old map[string]string, newer *vm.Chunk, flow, stage string) bool {
+func sameShape(old map[string]string, newer *program.Program, flow, stage string) bool {
 	b := stageOf(newer, flow, stage)
 	if b == nil || len(old) != len(b.Shape) {
 		return false
@@ -435,17 +438,8 @@ func sameShape(old map[string]string, newer *vm.Chunk, flow, stage string) bool 
 	return true
 }
 
-func stageOf(chunk *vm.Chunk, flow, stage string) *vm.Stage {
-	idx := chunk.FindPrototype(flow + ".run")
-	if idx < 0 {
-		return nil
-	}
-	for i := range chunk.Prototypes[idx].Stages {
-		if chunk.Prototypes[idx].Stages[i].Name == stage {
-			return &chunk.Prototypes[idx].Stages[i]
-		}
-	}
-	return nil
+func stageOf(prog *program.Program, flow, stage string) *program.Stage {
+	return prog.Manifest.Stage(flow, stage)
 }
 
 // migrate takes an instance at a stage of an older version, of the shape
@@ -456,7 +450,7 @@ func stageOf(chunk *vm.Chunk, flow, stage string) *vm.Stage {
 // when a migration the instance needs is not there, or cannot take it:
 // it stays on its version.
 func (r *Runtime) migrate(from map[string]string, flow string, at *AtStage) (*AtStage, error) {
-	fields := fieldsOf(r.Chunk, flow)
+	fields := fieldsOf(r.Program, flow)
 	if fields == nil {
 		return nil, nil
 	}
@@ -469,7 +463,7 @@ func (r *Runtime) migrate(from map[string]string, flow string, at *AtStage) (*At
 		self = migrated
 	}
 
-	if to := stageOf(r.Chunk, flow, at.Name); to != nil && sameVariables(from, to.Shape) {
+	if to := stageOf(r.Program, flow, at.Name); to != nil && sameVariables(from, to.Shape) {
 		vars := map[string]json.RawMessage{}
 		for name, value := range at.Vars {
 			vars[name] = value
@@ -479,12 +473,12 @@ func (r *Runtime) migrate(from map[string]string, flow string, at *AtStage) (*At
 	}
 
 	function := flow + "." + at.Name
-	idx := r.Chunk.FindPrototype(function)
-	if idx < 0 || !r.Chunk.Prototypes[idx].Migrate {
+	migration := r.Program.Manifest.Function(function)
+	if migration == nil || !migration.Migrate {
 		return nil, nil
 	}
 	args := [][]byte{self}
-	for _, param := range r.Chunk.Prototypes[idx].Params {
+	for _, param := range migration.Params {
 		value, ok := at.Vars[param]
 		if !ok {
 			return nil, nil
@@ -506,7 +500,7 @@ func (r *Runtime) migrate(from map[string]string, flow string, at *AtStage) (*At
 		return nil, nil
 	}
 	target := strings.ToLower(typed[:1]) + typed[1:]
-	to := stageOf(r.Chunk, flow, target)
+	to := stageOf(r.Program, flow, target)
 	if to == nil {
 		return nil, nil
 	}
@@ -539,8 +533,8 @@ func (r *Runtime) migrate(from map[string]string, flow string, at *AtStage) (*At
 // field the instance had not.
 func (r *Runtime) migrateFields(flow string, self []byte) ([]byte, error) {
 	function := flow + ".fields"
-	idx := r.Chunk.FindPrototype(function)
-	if idx < 0 || !r.Chunk.Prototypes[idx].Migrate {
+	migration := r.Program.Manifest.Function(function)
+	if migration == nil || !migration.Migrate {
 		return nil, nil
 	}
 	var old map[string]json.RawMessage
@@ -548,7 +542,7 @@ func (r *Runtime) migrateFields(flow string, self []byte) ([]byte, error) {
 		return nil, err
 	}
 	args := [][]byte{self}
-	for _, param := range r.Chunk.Prototypes[idx].Params {
+	for _, param := range migration.Params {
 		value, ok := old[param]
 		if !ok {
 			return nil, nil
@@ -559,8 +553,7 @@ func (r *Runtime) migrateFields(flow string, self []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	run := r.Chunk.FindPrototype(flow + ".run")
-	return withInboxes(data, r.Chunk.Prototypes[run].Inboxes)
+	return withInboxes(data, r.Program.Manifest.Run(flow).Inboxes)
 }
 
 // runMigration runs a migration of the newest version, in a machine of
@@ -571,7 +564,7 @@ func (r *Runtime) runMigration(function string, args [][]byte) ([]byte, error) {
 	if r.Out != nil {
 		machine.SetOutput(r.Out)
 	}
-	result, err := machine.Start(r.Chunk, function, args...)
+	result, err := machine.Start(r.Program, function, args...)
 	if err != nil {
 		return nil, fmt.Errorf("the migration %s failed: %v", function, err)
 	}
@@ -580,18 +573,8 @@ func (r *Runtime) runMigration(function string, args [][]byte) ([]byte, error) {
 
 // fieldsOf is the shape of the fields of a flow in a version, "self" and
 // "self.name", as its stages hold them; nil for a flow with no stage.
-func fieldsOf(chunk *vm.Chunk, flow string) map[string]string {
-	idx := chunk.FindPrototype(flow + ".run")
-	if idx < 0 || len(chunk.Prototypes[idx].Stages) == 0 {
-		return nil
-	}
-	fields := map[string]string{}
-	for name, t := range chunk.Prototypes[idx].Stages[0].Shape {
-		if name == "self" || strings.HasPrefix(name, "self.") {
-			fields[name] = t
-		}
-	}
-	return fields
+func fieldsOf(prog *program.Program, flow string) map[string]string {
+	return prog.Manifest.Fields(flow)
 }
 
 // sameFields says whether a stage's shape has the fields given.
@@ -634,22 +617,17 @@ func sameVariables(a, b map[string]string) bool {
 // listens says whether the flow of an instance waits for its
 // cancellation.
 func (r *Runtime) listens(inst *Instance) bool {
-	chunk, err := r.chunkOf(inst)
+	chunk, err := r.programOf(inst)
 	if err != nil {
 		return false
 	}
-	idx := chunk.FindPrototype(inst.Flow + ".run")
-	return idx >= 0 && chunk.Prototypes[idx].Listens
+	run := chunk.Manifest.Run(inst.Flow)
+	return run != nil && run.Listens
 }
 
 // sameStep says whether a step has the same signature in two versions.
-func sameStep(old, newer *vm.Chunk, step string) bool {
-	a, b := old.FindPrototype(step), newer.FindPrototype(step)
-	if a < 0 || b < 0 {
-		return false
-	}
-	pa, pb := &old.Prototypes[a], &newer.Prototypes[b]
-	return pb.Step && pa.Signature == pb.Signature && pa.ArgCount == pb.ArgCount
+func sameStep(old, newer *program.Program, step string) bool {
+	return program.SameStep(old.Manifest, newer.Manifest, step)
 }
 
 // moving is how a machine stops when its instance is to go on in a newer
@@ -663,8 +641,8 @@ func (*moving) Error() string { return "moving to a newer version" }
 const Unknown = `{"$type": "std.flow.Settled.Unknown", "$variant": true}`
 
 // New makes a runtime for a compiled program.
-func New(chunk *vm.Chunk, store Store, out io.Writer) *Runtime {
-	return &Runtime{Chunk: chunk, Store: store, Out: out, Now: func() int64 { return time.Now().UnixMilli() }, MaxTries: 100, Poison: 20, Garbled: 3}
+func New(chunk *program.Program, store Store, out io.Writer) *Runtime {
+	return &Runtime{Program: chunk, Store: store, Out: out, Now: func() int64 { return time.Now().UnixMilli() }, MaxTries: 100, Poison: 20, Garbled: 3}
 }
 
 // Start makes an instance of a flow, due at once. A name that is taken
@@ -697,14 +675,15 @@ func (r *Runtime) start(id, flow string, fields []byte, parent string) (*Instanc
 
 // newInstance is an instance as it starts, not kept yet.
 func (r *Runtime) newInstance(id, flow string, fields []byte, parent string) (*Instance, error) {
-	if r.Chunk.FindPrototype(flow+".run") < 0 {
+	run := r.Program.Manifest.Run(flow)
+	if run == nil {
 		return nil, fmt.Errorf("the program has no flow %s", flow)
 	}
 	version, err := r.newestVersion()
 	if err != nil {
 		return nil, err
 	}
-	if fields, err = withInboxes(fields, r.Chunk.Prototypes[r.Chunk.FindPrototype(flow+".run")].Inboxes); err != nil {
+	if fields, err = withInboxes(fields, run.Inboxes); err != nil {
 		return nil, err
 	}
 	return &Instance{ID: id, Birth: birth(), Flow: flow, Status: Waiting, Fields: fields, Counts: map[string]int{}, WakeAt: r.Now(), Parent: parent, Version: version}, nil
@@ -965,7 +944,7 @@ func (r *Runtime) setAside(id string, unreadable *Unreadable, why string) {
 	r.unread[id] = fmt.Sprintf("%s; it did not move to the newest version: %s", unreadable.Said(), why)
 }
 
-// Aside is why an instance is set aside, on a version whose bytecode this
+// Aside is why an instance is set aside, on a version whose code this
 // qoqi cannot read: "" for one that is not.
 func (r *Runtime) Aside(id string) string {
 	r.claims.Lock()
@@ -1031,7 +1010,7 @@ func typedAs(data []byte, typeName string) []byte {
 // withInboxes gives the fields of an instance its inboxes, each named
 // after its field: what the program wrote there is a capacity, the name
 // is the runtime's to give.
-func withInboxes(fields []byte, inboxes []vm.Inbox) ([]byte, error) {
+func withInboxes(fields []byte, inboxes []ir.Inbox) ([]byte, error) {
 	if len(inboxes) == 0 {
 		return fields, nil
 	}
@@ -1151,7 +1130,7 @@ func (r *Runtime) takeHeld(id string) error {
 		// due, took care of it
 		return nil
 	}
-	chunk, err := r.chunkOf(inst)
+	chunk, err := r.programOf(inst)
 	var unreadable *Unreadable
 	if errors.As(err, &unreadable) {
 		// Its version never runs here, and it did not move as it was
@@ -1280,7 +1259,7 @@ func (r *Runtime) takeHeld(id string) error {
 		atStage = &AtStage{Name: name, Pass: pass, Vars: vars, Undos: len(undos)}
 		// What a replay from here gives back is drawn from here on
 		drawn, giving = nil, nil
-		if chunk == r.Chunk {
+		if chunk == r.Program {
 			return nil
 		}
 		// A newer version that has this stage as it is here: the instance
@@ -1290,7 +1269,7 @@ func (r *Runtime) takeHeld(id string) error {
 		switch {
 		case !ok:
 			return nil
-		case sameShape(shape, r.Chunk, inst.Flow, name):
+		case sameShape(shape, r.Program, inst.Flow, name):
 		default:
 			moved, err := r.migrate(shape, inst.Flow, atStage)
 			if err != nil {
@@ -1556,7 +1535,7 @@ func (r *Runtime) takeHeld(id string) error {
 			// wait match; while its steps leave or come back it goes on.
 			// One that waits elsewhere, or does not listen, stops here
 			given := false
-			if chunk.Prototypes[chunk.FindPrototype(inst.Flow+".run")].Listens {
+			if chunk.Manifest.Run(inst.Flow).Listens {
 				for _, name := range m.Awaited() {
 					if name == "cancel:" {
 						m.Arrived(name)
@@ -1567,7 +1546,7 @@ func (r *Runtime) takeHeld(id string) error {
 			switch {
 			case given:
 				return nil
-			case chunk.Prototypes[chunk.FindPrototype(inst.Flow+".run")].Listens && (len(wave) > 0 || underway > 0):
+			case chunk.Manifest.Run(inst.Flow).Listens && (len(wave) > 0 || underway > 0):
 			default:
 				noted(m, nil)
 				return &cancelled{now.Cancel}
@@ -1660,9 +1639,9 @@ func (r *Runtime) takeHeld(id string) error {
 					continue
 				}
 				s := s
-				if chunk != r.Chunk {
+				if chunk != r.Program {
 					// The newest version's, if it has the step as it was
-					s.call.RunIn(r.Chunk)
+					s.call.RunIn(r.Program)
 				}
 				m.RunStep(s.call, s.key, tries[s.key], func(m Machine, v vm.Value, err error) error {
 					return stepped(m, s, v, m.TakeUndos(s.key), err)
@@ -1983,8 +1962,8 @@ func (r *Runtime) undo(inst *Instance, u vm.Undo, key string, attempt int) ([]by
 	}
 	// The newest version's step, if it has it as the instance's version
 	// did; otherwise the instance's own
-	chunk := r.Chunk
-	if own, err := r.chunkOf(inst); err == nil && own != r.Chunk && !sameStep(own, r.Chunk, u.Step) {
+	chunk := r.Program
+	if own, err := r.programOf(inst); err == nil && own != r.Program && !sameStep(own, r.Program, u.Step) {
 		chunk = own
 	}
 	v, err := machine.StartStep(chunk, u.Step, key, attempt, u.Argument)

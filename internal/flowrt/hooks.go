@@ -209,12 +209,12 @@ func inboxField(inst *Instance, inbox string) (capacity int, err error) {
 // messageType is the struct the messages of an inbox are, "" for
 // another type.
 func (r *Runtime) messageType(inst *Instance, inbox string) string {
-	chunk, err := r.chunkOf(inst)
+	chunk, err := r.programOf(inst)
 	if err != nil {
 		return ""
 	}
-	if idx := chunk.FindPrototype(inst.Flow + ".run"); idx >= 0 {
-		for _, box := range chunk.Prototypes[idx].Inboxes {
+	if run := chunk.Manifest.Run(inst.Flow); run != nil {
+		for _, box := range run.Inboxes {
 			if box.Name == inbox {
 				return box.Message
 			}

@@ -221,7 +221,7 @@ func (d *Daemon) try(w http.ResponseWriter, r *http.Request) {
 		store: flowrt.NewMemory(), started: now, now: now,
 		replaced: map[string]json.RawMessage{}, calls: map[string]int{}, touched: time.Now(),
 	}
-	b.rt = flowrt.New(result.Chunk, b.store, lines{b})
+	b.rt = flowrt.New(result.Program, b.store, lines{b})
 	b.rt.Now = func() int64 { return b.now }
 	b.rt.Ran = func(step, key string, once bool) { b.calls[step]++ }
 	b.rt.Replace = map[string]func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error){}

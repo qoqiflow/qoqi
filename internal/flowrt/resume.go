@@ -105,7 +105,7 @@ func (r *Runtime) backToStage(inst, w *Instance) (*Instance, error) {
 		if err != nil || !ok {
 			return nil, err
 		}
-		if !sameShape(old, r.Chunk, w.Flow, at.Name) {
+		if !sameShape(old, r.Program, w.Flow, at.Name) {
 			moved, err := r.migrate(old, w.Flow, at)
 			if err != nil || moved == nil {
 				return nil, err
@@ -239,7 +239,7 @@ func (r *Runtime) dryRun(w *Instance, forget []string) (*DryRun, error) {
 			report.given = append(report.given, msg.Seq)
 		}
 	}
-	dry := &Runtime{Chunk: r.Chunk, Store: store, Out: io.Discard, Now: r.Now, MaxTries: r.MaxTries, Replace: r.Replace, dry: report}
+	dry := &Runtime{Program: r.Program, Store: store, Out: io.Discard, Now: r.Now, MaxTries: r.MaxTries, Replace: r.Replace, dry: report}
 	if err := dry.take(w.ID); err != nil && !errors.Is(err, errDry) {
 		return nil, err
 	}

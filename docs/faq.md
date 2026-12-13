@@ -30,7 +30,7 @@ A step's result is written before the flow goes on, and a step that finished is 
 
 ## What happens when I upgrade qoqi itself?
 
-The bytecode of every version deployed is kept in the store, so an instance is always thawed on the code it was frozen with, whatever the compiler became. The format of a frozen instance is named, `qoqi.vm/2`, and a daemon refuses a state of another format rather than guess. Until 1.0 that format may change: read the release notes before upgrading a daemon that has instances in flight.
+The program of every version deployed (its IR, `qoqi.ir/1`) is kept in the store, so an instance is always thawed on the code it was frozen with, whatever the compiler became. The format of a frozen instance is named, `qoqi.vm/2`, and a daemon refuses a state of another format rather than guess. Until 1.0 that format may change: read the release notes before upgrading a daemon that has instances in flight.
 
 ## How fast is it? What does a waiting instance cost?
 

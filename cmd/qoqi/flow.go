@@ -24,6 +24,7 @@ import (
 
 	"github.com/qoqiflow/qoqi/internal/flowd"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/sqldb"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
@@ -528,9 +529,9 @@ func deadHere(holder, host string) bool {
 
 // programFiles are the files of the program the pages may show: those it
 // was compiled from that are on disk, not the library's.
-func programFiles(chunk *vm.Chunk) []string {
+func programFiles(prog *program.Program) []string {
 	var files []string
-	for _, file := range chunk.Files() {
+	for _, file := range prog.Files() {
 		if info, err := os.Stat(file); err == nil && !info.IsDir() {
 			files = append(files, file)
 		}

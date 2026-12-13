@@ -6,15 +6,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/program"
+
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // stoppedEverywhereOnDisk is stoppedEverywhere on every kind of
 // database a store is kept in: the process that stops closes nothing,
 // and the one that starts again opens the store anew, as a process that
 // starts does.
-func stoppedEverywhereOnDisk(t *testing.T, chunk *vm.Chunk, flow, fields string, check func(k int, out string, inst *flowrt.Instance)) {
+func stoppedEverywhereOnDisk(t *testing.T, chunk *program.Program, flow, fields string, check func(k int, out string, inst *flowrt.Instance)) {
 	t.Helper()
 	for _, p := range places(t) {
 		t.Run(p.name, func(t *testing.T) {
@@ -23,7 +24,7 @@ func stoppedEverywhereOnDisk(t *testing.T, chunk *vm.Chunk, flow, fields string,
 	}
 }
 
-func stoppedEverywhereIn(t *testing.T, p place, chunk *vm.Chunk, flow, fields string, check func(k int, out string, inst *flowrt.Instance)) {
+func stoppedEverywhereIn(t *testing.T, p place, chunk *program.Program, flow, fields string, check func(k int, out string, inst *flowrt.Instance)) {
 	t.Helper()
 	run := func(at string, failAt int, out *bytes.Buffer) error {
 		store := p.open(t, at)
@@ -149,7 +150,7 @@ fn main() {}
 	}
 }
 
-func keepsASleepingInstance(t *testing.T, p place, chunk *vm.Chunk) {
+func keepsASleepingInstance(t *testing.T, p place, chunk *program.Program) {
 	at := p.fresh(t)
 	store := p.open(t, at)
 	var out bytes.Buffer

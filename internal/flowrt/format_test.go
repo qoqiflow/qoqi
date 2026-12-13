@@ -2,13 +2,14 @@ package flowrt_test
 
 import (
 	"bytes"
-	"encoding/binary"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/qoqiflow/qoqi/internal/ir"
+	"github.com/qoqiflow/qoqi/internal/program"
+
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // A version whose bytecode this qoqi cannot read, kept by a qoqi of
@@ -20,19 +21,19 @@ import (
 // older is the version a qoqi of another bytecode format gave chatV1.
 const older = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// refusedFormat is the bytecode of a program in a format this qoqi refuses:
-// its version, in the header, is one no qoqi wrote.
-func refusedFormat(t *testing.T, chunk *vm.Chunk) []byte {
+// refusedFormat is a program in a format this qoqi refuses: its IR says
+// a format no qoqi wrote.
+func refusedFormat(t *testing.T, prog *program.Program) []byte {
 	t.Helper()
-	bytecode, err := vm.SerializeChunk(chunk)
+	code, err := prog.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	binary.LittleEndian.PutUint32(bytecode[4:], 999)
-	if _, err := vm.DeserializeChunk(bytecode); err == nil {
-		t.Fatal("the bytecode is read still")
+	code = bytes.Replace(code, []byte(`"format":"`+ir.Format+`"`), []byte(`"format":"qoqi.ir/999"`), 1)
+	if _, err := program.Decode(code); err == nil {
+		t.Fatal("the program is read still")
 	}
-	return bytecode
+	return code
 }
 
 // chatKeptByAnotherQoqi is a chat that answered a message and lets the
@@ -74,7 +75,7 @@ func TestAnInstanceOnABytecodeThisQoqiCannotReadMovesFromTheLockOfItsVersion(t *
 	}
 	settle(t, rt)
 	inst, _, _ := store.Get("c1")
-	if inst.Status != flowrt.Waiting || inst.Version != vm.Fingerprint(rt.Chunk) || inst.WakeAt != before.WakeAt {
+	if inst.Status != flowrt.Waiting || inst.Version != rt.Program.Fingerprint() || inst.WakeAt != before.WakeAt {
 		t.Fatalf("expected it waiting in the newest version until %d, got %s %s %d %q", before.WakeAt, inst.Status, inst.Version, inst.WakeAt, inst.Stopped)
 	}
 
@@ -125,7 +126,7 @@ func TestAnInstanceOnABytecodeThisQoqiCannotReadThatCannotMoveIsSetAside(t *test
 			if inst.Status != flowrt.Waiting || inst.Version != older || inst.Pass != before.Pass {
 				t.Fatalf("expected it as it was, got %s %s pass %d %q", inst.Status, inst.Version, inst.Pass, inst.Stopped)
 			}
-			for _, said := range []string{"version 01234567 was deployed with bytecode format 999, which this qoqi does not read", "it did not move to the newest version", c.why} {
+			for _, said := range []string{"version 01234567 was deployed as qoqi.ir/999, which this qoqi does not read", "it did not move to the newest version", c.why} {
 				if !strings.Contains(rt.Aside("c1"), said) {
 					t.Errorf("expected why it is aside to say %q, got %q", said, rt.Aside("c1"))
 				}
@@ -141,7 +142,7 @@ func TestAnInstanceOnABytecodeThisQoqiCannotReadThatCannotMoveIsSetAside(t *test
 				t.Fatalf("expected c1 moved, and aside no more, got %+v %q", moves, again.Aside("c1"))
 			}
 			settle(t, again)
-			if inst, _, _ := store.Get("c1"); inst.Status != flowrt.Waiting || inst.Version != vm.Fingerprint(again.Chunk) {
+			if inst, _, _ := store.Get("c1"); inst.Status != flowrt.Waiting || inst.Version != again.Program.Fingerprint() {
 				t.Fatalf("expected it waiting in the version that took it up, got %s %s %q", inst.Status, inst.Version, inst.Stopped)
 			}
 		})

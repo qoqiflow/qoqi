@@ -9,11 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/program"
+
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	lerrors "github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
 	"github.com/qoqiflow/qoqi/internal/memguard"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 func TestMain(m *testing.M) {
@@ -21,7 +22,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func compiled(t *testing.T, src string) *vm.Chunk {
+func compiled(t *testing.T, src string) *program.Program {
 	t.Helper()
 	errs := lerrors.NewHandler()
 	result := compiler.Compile(src, "flows.qi", errs)
@@ -30,7 +31,7 @@ func compiled(t *testing.T, src string) *vm.Chunk {
 			t.Fatalf("unexpected diagnostic:\n%s", d.String())
 		}
 	}
-	return result.Chunk
+	return result.Program
 }
 
 // An order: a hold, a sleep, a payment, then three shipments with a sleep

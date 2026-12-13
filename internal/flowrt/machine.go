@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"io"
 
+	"github.com/qoqiflow/qoqi/internal/codegen"
+
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/sqldb"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
@@ -30,10 +33,10 @@ type Machine interface {
 
 	// Running a program: from the start of a function, from one of its
 	// stages, a step on its own, or where it was frozen
-	Start(chunk *vm.Chunk, function string, args ...[]byte) (vm.Value, error)
-	StartAtStage(chunk *vm.Chunk, function, stage string, vars map[string]json.RawMessage) (vm.Value, error)
-	StartStep(chunk *vm.Chunk, step, key string, attempt int, args ...[]byte) (vm.Value, error)
-	Thaw(chunk *vm.Chunk, state []byte) (vm.Value, error)
+	Start(prog *program.Program, function string, args ...[]byte) (vm.Value, error)
+	StartAtStage(prog *program.Program, function, stage string, vars map[string]json.RawMessage) (vm.Value, error)
+	StartStep(prog *program.Program, step, key string, attempt int, args ...[]byte) (vm.Value, error)
+	Thaw(prog *program.Program, state []byte) (vm.Value, error)
 	Freeze() ([]byte, error)
 
 	// Values and data
@@ -68,7 +71,7 @@ type Step interface {
 	Give(result vm.Value, err error)
 	// RunIn has the step run in another version, if it has the step as it
 	// is here
-	RunIn(chunk *vm.Chunk) bool
+	RunIn(prog *program.Program) bool
 }
 
 // Backends make machines: the VM's is the default (NewMachine).
@@ -77,7 +80,46 @@ var NewMachine = func() Machine { return &vmMachine{vm.NewVM()} }
 // vmMachine is the virtual machine, as a Machine.
 type vmMachine struct{ *vm.VM }
 
+// The program runs as the bytecode made of it (codegen.ChunkOf).
+
+func (m *vmMachine) Start(prog *program.Program, function string, args ...[]byte) (vm.Value, error) {
+	chunk, err := codegen.ChunkOf(prog)
+	if err != nil {
+		return vm.NewNull(), err
+	}
+	return m.VM.Start(chunk, function, args...)
+}
+
+func (m *vmMachine) StartAtStage(prog *program.Program, function, stage string, vars map[string]json.RawMessage) (vm.Value, error) {
+	chunk, err := codegen.ChunkOf(prog)
+	if err != nil {
+		return vm.NewNull(), err
+	}
+	return m.VM.StartAtStage(chunk, function, stage, vars)
+}
+
+func (m *vmMachine) StartStep(prog *program.Program, step, key string, attempt int, args ...[]byte) (vm.Value, error) {
+	chunk, err := codegen.ChunkOf(prog)
+	if err != nil {
+		return vm.NewNull(), err
+	}
+	return m.VM.StartStep(chunk, step, key, attempt, args...)
+}
+
+func (m *vmMachine) Thaw(prog *program.Program, state []byte) (vm.Value, error) {
+	chunk, err := codegen.ChunkOf(prog)
+	if err != nil {
+		return vm.NewNull(), err
+	}
+	return m.VM.Thaw(chunk, state)
+}
+
 type vmStep struct{ *vm.StepCall }
+
+func (s vmStep) RunIn(prog *program.Program) bool {
+	chunk, err := codegen.ChunkOf(prog)
+	return err == nil && s.StepCall.RunIn(chunk)
+}
 
 func (s vmStep) Name() string     { return s.StepCall.Name }
 func (s vmStep) Args() []vm.Value { return s.StepCall.Args }
@@ -104,7 +146,26 @@ func (m *vmMachine) RunStep(call Step, key string, attempt int, done func(m Mach
 	m.VM.RunStep(call.(vmStep).StepCall, key, attempt, func(_ *vm.VM, v vm.Value, err error) error { return done(m, v, err) })
 }
 
-// Shipped, when set, is given the module a version deployed came with, its
-// program compiled where it was written for a machine other than the VM
-// (internal/flowwasm).
-var Shipped func(chunk *vm.Chunk, module []byte)
+// Prepare, when set, makes what the machines run of a program, as a
+// version is deployed: a program they cannot run is refused then.
+var Prepare func(prog *program.Program) error
+
+// WhereIn reads where the tasks of an instance are, by the format of its
+// frozen state, for a machine other than the VM (internal/flowwasm).
+var WhereIn = map[string]func(prog *program.Program, state []byte) ([]vm.Place, error){}
+
+// Where reads where the tasks of a frozen instance are, in its program.
+func Where(prog *program.Program, state []byte) ([]vm.Place, error) {
+	var format struct {
+		Format string `json:"format"`
+	}
+	json.Unmarshal(state, &format)
+	if where := WhereIn[format.Format]; where != nil {
+		return where(prog, state)
+	}
+	chunk, err := codegen.ChunkOf(prog)
+	if err != nil {
+		return nil, err
+	}
+	return vm.Where(chunk, state)
+}
