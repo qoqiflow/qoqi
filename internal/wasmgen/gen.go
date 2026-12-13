@@ -126,6 +126,7 @@ type Result struct {
 }
 
 type gen struct {
+	guarded   map[string]bool // the functions guard.go guards
 	prog      *ir.Program
 	opts      Options
 	statics   *statics
@@ -178,7 +179,6 @@ func Generate(prog *ir.Program, opts Options) (*Result, error) {
 	return g.run()
 }
 
-
 func (g *gen) run() (*Result, error) {
 	g.prog = &ir.Program{Functions: ir.Reachable(g.prog), Methods: g.prog.Methods, Private: g.prog.Private, Types: g.prog.Types, Held: g.prog.Held, Traits: g.prog.Traits}
 	for i, fn := range g.prog.Functions {
@@ -218,7 +218,7 @@ func (g *gen) run() (*Result, error) {
 		}
 	}
 	// Every function with frames pushes and pops them; every check traces
-	for _, name := range []string{"rt_frame_push", "rt_frame_pop", "rt_trace", "rt_catch", "rt_callee", "rt_overflow", "rt_div_zero", "rt_init_field", "rt_site_done", "rt_equal"} {
+	for _, name := range []string{"rt_frame_push", "rt_frame_pop", "rt_trace", "rt_catch", "rt_callee", "rt_overflow", "rt_div_zero", "rt_init_field", "rt_site_done", "rt_equal", "rt_too_deep", "rt_no_fuel"} {
 		g.rtUsed[name] = true
 	}
 	var rtNames []string
@@ -347,8 +347,14 @@ func (g *gen) callClass(f *lfn, in *inst) class {
 // classify works out the class of every function: the most any of its
 // calls can do, to a fixed point.
 func (g *gen) classify() {
+	g.guarded = map[string]bool{}
 	for _, f := range g.fns {
 		g.classOf[f.name] = cPure
+		// A guarded function can fail: too deep, or out of fuel
+		if guarded(f) {
+			g.guarded[f.name] = true
+			g.classOf[f.name] = cThrow
+		}
 	}
 	for changed := true; changed; {
 		changed = false

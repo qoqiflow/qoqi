@@ -10,10 +10,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"weak"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -64,6 +66,16 @@ type Config struct {
 	// HeapLimit, in bytes; 0 for none.
 	HeapLimit uint64
 
+	// MaxDepth is how deep calls may nest (default DefaultMaxDepth);
+	// deeper fails, as a stack overflow. Steps is how many calls and turns
+	// of loops the program may make, 0 for no end: past it, it stops.
+	MaxDepth int
+	Steps    uint64
+
+	// Permit, when set, says which natives the program may call: one it
+	// may not fails when called.
+	Permit func(name string) bool
+
 	// OnIdle is asked when no task can go on, with every task unwound:
 	// it may wake one, freeze the program (return a *FrozenError made of
 	// Freeze), or end it with an error. Without it, the machine waits for
@@ -81,7 +93,7 @@ var (
 	sharedOnce sync.Once
 	rtCompiled wazero.CompiledModule
 	rtErr      error
-	programs   sync.Map // *wasmgen.Result -> *compiledProgram
+	modules    sync.Map // weak.Pointer[wasmgen.Result] -> *ofModule
 	instances  atomic.Int64
 )
 
@@ -101,8 +113,11 @@ func compiledOf(ctx context.Context, res *wasmgen.Result) (*compiledProgram, err
 	if rtErr != nil {
 		return nil, fmt.Errorf("the runtime: %w", rtErr)
 	}
-	if c, ok := programs.Load(res); ok {
-		return c.(*compiledProgram), nil
+	of := ofModuleOf(res)
+	of.mu.Lock()
+	defer of.mu.Unlock()
+	if of.compiled != nil {
+		return of.compiled, nil
 	}
 	host, err := hostModule(res).Compile(ctx)
 	if err != nil {
@@ -112,8 +127,51 @@ func compiledOf(ctx context.Context, res *wasmgen.Result) (*compiledProgram, err
 	if err != nil {
 		return nil, fmt.Errorf("the program: %w", err)
 	}
-	c, _ := programs.LoadOrStore(res, &compiledProgram{program: program, host: host})
-	return c.(*compiledProgram), nil
+	of.compiled = &compiledProgram{program: program, host: host}
+	return of.compiled, nil
+}
+
+// ofModule is what the machines of a module keep for the next: the module
+// compiled, and the instances left. It goes with the module: once nothing
+// holds the module, it is closed, and its instances are.
+type ofModule struct {
+	mu       sync.Mutex
+	compiled *compiledProgram
+	pool     pool
+}
+
+func ofModuleOf(res *wasmgen.Result) *ofModule {
+	key := weak.Make(res)
+	if of, ok := modules.Load(key); ok {
+		return of.(*ofModule)
+	}
+	of, loaded := modules.LoadOrStore(key, &ofModule{})
+	if !loaded {
+		runtime.AddCleanup(res, func(key weak.Pointer[wasmgen.Result]) {
+			if of, ok := modules.LoadAndDelete(key); ok {
+				of.(*ofModule).close()
+			}
+		}, key)
+	}
+	return of.(*ofModule)
+}
+
+func (of *ofModule) close() {
+	ctx := context.Background()
+	of.pool.mu.Lock()
+	idle := of.pool.idle
+	of.pool.idle = nil
+	of.pool.mu.Unlock()
+	for _, inst := range idle {
+		inst.close(ctx)
+	}
+	of.mu.Lock()
+	defer of.mu.Unlock()
+	if of.compiled != nil {
+		of.compiled.program.Close(ctx)
+		of.compiled.host.Close(ctx)
+		of.compiled = nil
+	}
 }
 
 // Machine is a program instantiated, ready to run.
@@ -136,6 +194,10 @@ type Machine struct {
 	callers []int // the places of the calls in progress, once unwound to see them
 	sched   *scheduler
 
+	stop     chan struct{} // closed once interrupted
+	stopped  atomic.Bool
+	fuelLeft int64 // the steps the program may still take, past its slice of fuel
+
 	clock     func() int64
 	wakes     chan *task     // tasks the world is done with (hooks.go)
 	done      chan struct{}  // closed with the machine
@@ -150,7 +212,7 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 		cfg.Out = os.Stdout
 	}
 	m := &Machine{res: res, cfg: cfg, natives: cfg.Natives,
-		wakes: make(chan *task, 256), done: make(chan struct{})}
+		wakes: make(chan *task, 256), done: make(chan struct{}), stop: make(chan struct{})}
 	if m.natives == nil {
 		m.natives = natives.NewContext()
 	}
@@ -178,6 +240,17 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 		m.rtCall("rt_memory_grown")
 	}
 	m.rtCall("rt_set_limit", cfg.HeapLimit)
+	m.setGuards()
+	// A context done interrupts the program
+	if ctx.Done() != nil {
+		go func() {
+			select {
+			case <-ctx.Done():
+				m.Interrupt()
+			case <-m.done:
+			}
+		}()
+	}
 	return m, nil
 }
 
@@ -204,14 +277,8 @@ type pool struct {
 
 const poolSize = 8
 
-var pools sync.Map // *wasmgen.Result -> *pool
-
 func poolOf(res *wasmgen.Result) *pool {
-	if p, ok := pools.Load(res); ok {
-		return p.(*pool)
-	}
-	p, _ := pools.LoadOrStore(res, &pool{})
-	return p.(*pool)
+	return &ofModuleOf(res).pool
 }
 
 // takeInstance is an instance the program had left, or a new one, made and
@@ -435,11 +502,7 @@ func (m *Machine) trap(err error) error {
 
 // failure makes the runtime's failure into the VM's.
 func (m *Machine) failure() error {
-	n := uint32(m.rtCall("rt_fail_ntrace"))
-	trace := make([]int, n)
-	for i := range trace {
-		trace[i] = int(m.rtCall("rt_fail_trace", uint64(i)))
-	}
+	trace := m.traceOf("rt_fail")
 	e := m.makeError(m.rtCall("rt_fail_kind"), m.text(uint32(m.rtCall("rt_fail_msg")), uint32(m.rtCall("rt_fail_msg_len"))), trace)
 	m.rtCall("rt_clear")
 	return e
@@ -458,6 +521,10 @@ func (m *Machine) text(at, n uint32) string {
 func (m *Machine) makeError(kind uint64, msg string, trace []int) *vm.RuntimeError {
 	e := &vm.RuntimeError{Message: msg}
 	switch kind {
+	case kindInterrupted, kindBudget:
+		e.Kind, e.Message = m.stopMessage(kind, msg)
+		e.Stack = m.frames(trace, true)
+		return e
 	case kindPanic:
 		e.Kind = vm.KindPanic
 	case kindMemory:
@@ -538,6 +605,10 @@ func hostModule(res *wasmgen.Result) wazero.HostModuleBuilder {
 	}), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32, api.ValueTypeI32, api.ValueTypeI32}, []api.ValueType{api.ValueTypeI32}).Export("quote")
 
 	b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
+		stack[0] = uint64(machineOf(ctx).refuel())
+	}), nil, []api.ValueType{api.ValueTypeI64}).Export("refuel")
+
+	b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
 		stack[0] = api.EncodeF64(math.Mod(api.DecodeF64(stack[0]), api.DecodeF64(stack[1])))
 	}), []api.ValueType{api.ValueTypeF64, api.ValueTypeF64}, []api.ValueType{api.ValueTypeF64}).Export("fmod")
 
@@ -562,6 +633,12 @@ func hostModule(res *wasmgen.Result) wazero.HostModuleBuilder {
 func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 	if i := strings.LastIndexByte(name, '/'); i > 0 {
 		name = name[:i] // print/3: print with three arguments
+	}
+	if !m.permitted(name) {
+		return func(args []uint64) uint64 {
+			m.fail(kindLibrary, name+": this program is not permitted to use it")
+			return 0
+		}
 	}
 	if fn := m.taskNative(name); fn != nil {
 		return fn
@@ -614,11 +691,7 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 			if kind == 0 {
 				return m.stringArray(nil)
 			}
-			n := uint32(m.rtCall("rt_prot_ntrace"))
-			trace := make([]int, n)
-			for i := range trace {
-				trace[i] = int(m.rtCall("rt_prot_trace", uint64(i)))
-			}
+			trace := m.traceOf("rt_prot")
 			e := m.makeError(kind, m.text(uint32(m.rtCall("rt_prot_msg")), uint32(m.rtCall("rt_prot_msg_len"))), trace)
 			m.rtCall("rt_prot_clear")
 			return m.stringArray(append([]string{string(e.Kind), e.Message}, frameParts(e.Stack)...))

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 
@@ -9,7 +8,6 @@ import (
 	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/runner"
 	"github.com/qoqiflow/qoqi/internal/vm"
-	"github.com/qoqiflow/qoqi/internal/wasmrt"
 )
 
 // useWasm runs programs on the WebAssembly backend (--wasm, or
@@ -27,26 +25,12 @@ func onWasm() bool {
 }
 
 func cmdRunWasm(inputFile string) {
-	result, errs := compileSourceWith(inputFile)
-	mod, err := wasmrt.Generate(result, nil)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: the wasm backend: %v\n", err)
-		exit(1)
-		return
-	}
-	nat := natives.NewContext()
+	result, _ := compileSourceWith(inputFile)
+	var args []string
 	if len(os.Args) > 3 {
-		nat.Args = os.Args[3:]
+		args = os.Args[3:]
 	}
-	nat.Program = programFile
-	runner.InterruptNatives(nat, exit)
-	var limit uint64
-	if heapMB > 0 {
-		limit = uint64(heapMB) << 20
-	}
-	value, err := wasmrt.RunMain(context.Background(), mod, wasmrt.Config{
-		Out: os.Stdout, Natives: nat, SourceLine: errs.SourceLine, HeapLimit: limit,
-	})
+	value, err := runner.Run(result.Program, runner.Limits{HeapMB: heapMB, MaxDepth: maxDepth}, args, programFile, exit)
 	if err != nil {
 		if _, ok := err.(*vm.RuntimeError); !ok && !vm.Leaving(err) && !natives.Leaving(err) {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)

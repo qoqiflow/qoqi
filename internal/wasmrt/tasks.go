@@ -187,6 +187,9 @@ func (m *Machine) loop() (vm.Value, error) {
 // otherwise the clock is waited for, if a task waits for it.
 func (m *Machine) next(s *scheduler) (*task, error) {
 	for {
+		if m.stopped.Load() {
+			return nil, m.interrupted(s)
+		}
 		m.drainWakes(s, false)
 		m.wakeDue(s)
 		if len(s.ready) > 0 {
@@ -251,14 +254,20 @@ func (m *Machine) waitFor(s *scheduler, until int64) {
 	if wait <= 0 {
 		return
 	}
+	timer := time.NewTimer(time.Duration(wait) * time.Millisecond)
+	defer timer.Stop()
 	if s.world == 0 {
-		time.Sleep(time.Duration(wait) * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-m.stop:
+		}
 		return
 	}
 	select {
 	case w := <-m.wakes:
 		m.woken(s, w)
-	case <-time.After(time.Duration(wait) * time.Millisecond):
+	case <-timer.C:
+	case <-m.stop:
 	}
 }
 
@@ -348,6 +357,10 @@ func (m *Machine) slice(s *scheduler, t *task) (sliceEnd, uint64, error) {
 			return sliceParked, 0, nil
 		case reasonThrow:
 			return sliceFailed, 0, m.failure()
+		case reasonStop:
+			// Out of fuel, or interrupted: the program stops
+			m.rtCall("rt_frames_reset")
+			return sliceLeft, 0, m.failure()
 		case reasonExit:
 			// Unwound to its end: a step's task, whose end is the
 			// runtime's, leaves the others to go on
@@ -366,12 +379,7 @@ func (m *Machine) slice(s *scheduler, t *task) (sliceEnd, uint64, error) {
 
 // trace is the places the functions noted on their way out.
 func (m *Machine) trace() []int {
-	n := uint32(m.rtCall("rt_fail_ntrace"))
-	places := make([]int, n)
-	for i := range places {
-		places[i] = int(m.rtCall("rt_fail_trace", uint64(i)))
-	}
-	return places
+	return m.traceOf("rt_fail")
 }
 
 // ended is a task that has ended, how it failed if it did.
