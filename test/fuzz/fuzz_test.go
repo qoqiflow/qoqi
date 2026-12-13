@@ -24,6 +24,7 @@ import (
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/memguard"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/sandbox"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
@@ -53,22 +54,22 @@ func noFiles(path string) (string, error) {
 
 // compile runs the whole compiler on a source text. A text that is not a
 // program gives diagnostics; that is the compiler working.
-func compile(src string) *vm.Chunk {
+func compile(src string) *program.Program {
 	errs := errors.NewHandler()
 	result := compiler.CompileWith(src, "fuzz.qi", noFiles, errs)
-	if errs.HasErrors() || result == nil || result.Chunk == nil {
+	if errs.HasErrors() || result == nil || result.Program == nil {
 		return nil
 	}
-	return result.Chunk
+	return result.Program
 }
 
-// run executes a chunk in the sandbox and fails the test if Qoqi itself
+// run runs a program in the sandbox and fails the test if Qoqi itself
 // went wrong. How the program ended otherwise is its own business.
-func run(t *testing.T, chunk *vm.Chunk) (string, error) {
+func run(t *testing.T, prog *program.Program) (string, error) {
 	t.Helper()
-	out, err := sandbox.Run(chunk, limits)
+	out, err := sandbox.Run(prog, limits)
 	if sandbox.Broke(err) {
-		t.Fatalf("the virtual machine failed:\n%v", err)
+		t.Fatalf("the machine failed:\n%v", err)
 	}
 	if vm.IsInterrupted(err) {
 		// Steps bound what a program computes. One that had to be stopped
@@ -128,25 +129,23 @@ func FuzzSource(f *testing.F) {
 		if len(src) > maxSource {
 			t.Skip()
 		}
-		if chunk := compile(src); chunk != nil {
-			run(t, chunk)
+		if prog := compile(src); prog != nil {
+			run(t, prog)
 		}
 	})
 }
 
-// FuzzBytecode gives the loader any bytes. A file that loads is verified
-// and run: whatever it holds, it is refused or runs within the sandbox.
-func FuzzBytecode(f *testing.F) {
+// FuzzProgram gives the reader of deployed programs any bytes. A program
+// that reads is run: whatever it holds, it is refused or runs within the
+// sandbox.
+func FuzzProgram(f *testing.F) {
 	added := 0
 	for _, src := range sources(f) {
-		chunk := compile(src)
-		if chunk == nil {
+		prog := compile(src)
+		if prog == nil {
 			continue
 		}
-		// Without what debug information adds: the instructions are what
-		// is worth changing
-		chunk.DebugInfo = map[int]*vm.DebugInfo{}
-		if data, err := vm.SerializeChunk(chunk); err == nil && len(data) <= 256<<10 {
+		if data, err := prog.Encode(); err == nil && len(data) <= 256<<10 {
 			f.Add(data)
 			added++
 		}
@@ -156,20 +155,18 @@ func FuzzBytecode(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		chunk, err := vm.DeserializeChunk(data)
+		prog, err := program.Decode(data)
 		if err != nil {
 			return
 		}
-		if _, err := run(t, chunk); err != nil && strings.Contains(err.Error(), "invalid bytecode") {
-			return
-		}
-		// What loads is written back as it was read
-		again, err := vm.SerializeChunk(chunk)
+		run(t, prog)
+		// What reads is written back as it was read
+		again, err := prog.Encode()
 		if err != nil {
-			t.Fatalf("a chunk that was read cannot be written: %v", err)
+			t.Fatalf("a program that was read cannot be written: %v", err)
 		}
-		if _, err := vm.DeserializeChunk(again); err != nil {
-			t.Fatalf("a chunk written back cannot be read: %v", err)
+		if _, err := program.Decode(again); err != nil {
+			t.Fatalf("a program written back cannot be read: %v", err)
 		}
 	})
 }
@@ -202,11 +199,11 @@ func TestSandboxHoldsAProgramIn(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			chunk := compile(c.src)
-			if chunk == nil {
+			prog := compile(c.src)
+			if prog == nil {
 				t.Fatal("does not compile")
 			}
-			out, err := run(t, chunk)
+			out, err := run(t, prog)
 			if c.wrote != "" && !strings.HasPrefix(out, c.wrote) {
 				t.Errorf("wrote %.60q, expected it to start with %q", out, c.wrote)
 			}

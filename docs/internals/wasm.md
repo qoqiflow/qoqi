@@ -1,10 +1,10 @@
 # The WebAssembly backend
 
-A second way to run a program, beside the virtual machine: the IR is compiled to a WebAssembly module, which runs on [wazero](https://wazero.io) against a runtime written in C. It is meant to replace the virtual machine, and keeps what makes Qoqi Flow what it is: a flow that waits is kept as the state of its execution and taken up at the line it was at, with no replay ([faq](../faq.md)).
+How a program runs: the IR is compiled to a WebAssembly module, which runs on [wazero](https://wazero.io) against a runtime written in C. It replaces the virtual machine, and keeps what makes Qoqi Flow what it is: a flow that waits is kept as the state of its execution and taken up at the line it was at, with no replay ([faq](../faq.md)).
 
 ```text
-qoqi run --wasm program.qi        # or QOQI_BACKEND=wasm qoqi run program.qi
-qoqi serve --wasm                 # the instances of flows on wasm
+qoqi run program.qi               # on wasm; QOQI_BACKEND=vm for the VM, until it goes
+qoqi test, qoqi fmt, qoqi lsp     # the tools written in Qoqi, and the tests, too
 qoqi deploy examples/flows        # the program's IR, which the daemon compiles for its machine
 ```
 
@@ -18,7 +18,19 @@ qoqi deploy examples/flows        # the program's IR, which the daemon compiles 
 
 ## Status
 
-Every case of `test/e2e/cases` passes (`TestCasesOnWasm`), as do every example project, and the tests of `flowrt`, `flowd` and `flowtest` with `QOQI_BACKEND=wasm`, with the same results as on the VM. A program can be frozen while it waits and thawed in a new machine; a daemon on wasm, killed, takes its instances up where they were.
+Programs run on wasm by default: `qoqi run`, `qoqi test` (with the trials of `flow.test`), the tools written in Qoqi, the instances of flows, the tests and the formatter of the daemon, and the sandbox of the fuzz tests.
+
+### Limits
+
+A machine is bounded as the VM was (`wasmrt.Config`):
+
+- **Depth**: a function that calls another, or loops, counts itself in a word of memory as it starts and out as it leaves; past `MaxDepth` the call fails as a stack overflow, with the trace the VM gives (a recursion as "N times in a row"), which `attempt` catches.
+- **Steps**: each turn of a loop, and each call of a function that calls or loops, burns a unit of fuel (`Steps`). Fuel comes in slices from the host (`host.refuel`): code compiled by wazero cannot be preempted, and a garbage collection of Go waits for every goroutine, so the program comes back into Go every 2^18 steps at most.
+- **Interruption**: `Machine.Interrupt` (Ctrl-C, a context done) empties the fuel: a program that runs stops at its next loop or call, one that waits at once. Nothing catches either.
+- **Memory**: past `HeapLimit`, the allocation that asked fails where it is, and `attempt` catches it. A collection that leaves less than a sixteenth of the limit free fails the allocation too, rather than collecting again and again for next to nothing. A text joined of others longer than the limit is refused as it is made.
+- **Natives**: `Permit` says which the program may call; another fails where it is called.
+
+Every case of `test/e2e/cases` passes (`TestCasesOnWasm`), as do every example project, and the tests of `flowrt`, `flowd` and `flowtest`, with the same results as on the VM. A program can be frozen while it waits and thawed in a new machine; a daemon on wasm, killed, takes its instances up where they were.
 
 The natives of the standard library are `internal/natives`: Go functions of values of Go, the program's copied out of its memory and their results copied back, with what they keep (the servers they opened, the databases, the signals listened for, the last refusal) in a `natives.Context` of the program, which the machine makes. They need no VM: `TestTheNativesAsTheVM` calls every one that is a function of its arguments with values of every kind in every place, and finds the VM's results and failures. Those that change what they are given (`std.arrays`, the index of `std.dict`) and the common ones of `std.strings` are in the runtime, the latter leaving to Go what its unicode package decides; `is` and `as` too. Those that wait for the world (`std.http`, `std.sql`, `std.io`, `std.os.execute`) let the other tasks go on, as on the VM, and a signal waited for does not keep a program alive.
 
@@ -37,7 +49,7 @@ The natives of the standard library are `internal/natives`: Go functions of valu
 | sieve | 22 ms | 15 ms | 1.5× faster |
 | words | 30 ms | 25 ms | 1.2× faster |
 
-A text built a part at a time is joined as a rope, as on the VM: 200000 appends take 40 ms. An instance of a flow is a machine thawed, run to its next wait and frozen: 2000 of them take 1.5 s on wasm as on the VM (`TestAnAdvanceThatNeverSettles` of flowtest). `qoqi run --wasm` of a program compiled before starts in 7 ms (5 on the VM).
+A text built a part at a time is joined as a rope, as on the VM: 200000 appends take 40 ms. An instance of a flow is a machine thawed, run to its next wait and frozen: 2000 of them take 1.5 s on wasm as on the VM (`TestAnAdvanceThatNeverSettles` of flowtest). `qoqi run` of a program compiled before starts in 7 ms (5 on the VM).
 
 What makes it so:
 

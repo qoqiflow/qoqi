@@ -32,7 +32,7 @@ func run(t *testing.T, src string) (string, error) {
 		}
 	}
 	var out bytes.Buffer
-	if os.Getenv("QOQI_BACKEND") == "wasm" {
+	if os.Getenv("QOQI_BACKEND") != "vm" {
 		// The test's machine on the WebAssembly backend too
 		mod, err := wasmrt.ModuleOf(result.Program)
 		if err != nil {
@@ -566,7 +566,7 @@ func runQueued(t *testing.T, src string) (string, error) {
 		}
 	}
 	var out bytes.Buffer
-	if os.Getenv("QOQI_BACKEND") == "wasm" {
+	if os.Getenv("QOQI_BACKEND") != "vm" {
 		// The test's machine on the WebAssembly backend too
 		mod, err := wasmrt.ModuleOf(result.Program)
 		if err != nil {

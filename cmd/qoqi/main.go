@@ -388,9 +388,7 @@ func runToolWith(source, file string, opts compiler.Options, args []string) int 
 		return 1
 	}
 	programFile = file
-	machine := newVM()
-	machine.SetArgs(args)
-	value, err := machine.Exec(result.Chunk)
+	value, err := execute(result, args)
 	if err != nil {
 		leaveIfAsked(err)
 		fmt.Fprint(os.Stderr, strings.TrimRight(err.Error(), "\n")+"\n")
@@ -624,9 +622,7 @@ func runTests(file, src string, apart bool) (failed int, ok bool) {
 		fmt.Println()
 	}
 
-	machine := newVM()
-	machine.SetArgs(nil)
-	value, err := machine.Exec(result.Chunk)
+	value, err := execute(result, nil)
 	if err != nil {
 		if vm.IsInterrupted(err) {
 			leaveIfAsked(err)

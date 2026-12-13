@@ -20,8 +20,8 @@ import (
 	"github.com/qoqiflow/qoqi/internal/flowrt"
 	"github.com/qoqiflow/qoqi/internal/flows"
 	"github.com/qoqiflow/qoqi/internal/formatter"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/project"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // The console's editor: a program is written there, file by file, kept
@@ -591,9 +591,9 @@ func (d *Daemon) deployDraft(w http.ResponseWriter, r *http.Request) {
 
 // The formatter is a Qoqi program, compiled once, run for each text.
 var (
-	formatOnce  sync.Once
-	formatChunk *vm.Chunk
-	formatErr   error
+	formatOnce    sync.Once
+	formatProgram *program.Program
+	formatErr     error
 )
 
 // Format writes a program the one way, as qoqi fmt does.
@@ -601,22 +601,19 @@ func Format(text string) (string, error) {
 	formatOnce.Do(func() {
 		errs := qerrors.NewHandler()
 		result := compiler.CompileOptions(formatter.Source, formatter.File, compiler.Options{}, errs)
-		if errs.HasErrors() || result.Chunk == nil {
+		if errs.HasErrors() || result.Program == nil {
 			formatErr = errors.New("the formatter does not compile")
 			return
 		}
-		formatChunk = result.Chunk
+		formatProgram = result.Program
 	})
 	if formatErr != nil {
 		return "", formatErr
 	}
 	var out bytes.Buffer
-	machine := quietMachine(&out, formatter.File)
-	machine.SetArgs([]string{"-"})
-	machine.SetInput(strings.NewReader(text))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	value, err := machine.ExecContext(ctx, formatChunk)
+	value, err := runQuietly(ctx, formatProgram, &out, text, formatter.File, []string{"-"})
 	if err != nil {
 		return "", err
 	}

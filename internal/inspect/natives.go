@@ -1,100 +1,137 @@
 package inspect
 
 import (
+	"fmt"
 	"strconv"
 
+	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // The natives of the module std.compiler. As every native they hand back
 // simple things, texts in arrays; the module builds its structs from them.
+// Each is written once over its arguments, texts and numbers, and given
+// to both backends.
 
-func init() {
-	text := func(args []vm.Value, i int) string {
-		s, _ := vm.ArgString(args, i)
-		return s
-	}
-	number := func(args []vm.Value, i int) int {
-		n, _ := vm.ArgInt(args, i)
-		return int(n)
-	}
-	// source checks the two arguments every question starts with: the
-	// path of a file and its text
-	source := func(args []vm.Value) error {
-		if _, err := vm.ArgString(args, 0); err != nil {
-			return err
-		}
-		_, err := vm.ArgString(args, 1)
-		return err
-	}
+// compilerNative answers with texts, or nothing (nil and no texts).
+type compilerNative struct {
+	args  []byte // 's' for a text, 'n' for a number
+	texts bool   // it answers with texts, not nothing
+	fn    func(s []string, n []int) []string
+}
 
+var compilerNatives = map[string]compilerNative{
 	// Per diagnostic: severity, code, message, file, line, column, the
 	// column after its last character, suggestion
-	vm.RegisterNative("std.compiler.diagnose", 2, func(machine *vm.VM, args []vm.Value) (vm.Value, error) {
-		if err := source(args); err != nil {
-			return vm.NewNull(), err
-		}
+	"diagnose": {[]byte("ss"), true, func(s []string, n []int) []string {
 		var parts []string
-		for _, d := range Check(text(args, 0), text(args, 1)) {
+		for _, d := range Check(s[0], s[1]) {
 			parts = append(parts, d.Severity, d.Code, d.Message, absolute(d.File),
 				strconv.Itoa(d.Line), strconv.Itoa(d.Column), strconv.Itoa(d.EndColumn), d.Suggestion)
 		}
-		return machine.NewStringArray(parts)
-	})
-
+		return parts
+	}},
 	// Per declaration: kind, name, detail, container, line, column
-	vm.RegisterNative("std.compiler.outline", 2, func(machine *vm.VM, args []vm.Value) (vm.Value, error) {
-		if err := source(args); err != nil {
-			return vm.NewNull(), err
-		}
+	"outline": {[]byte("ss"), true, func(s []string, n []int) []string {
 		var parts []string
-		for _, s := range Outline(text(args, 0), text(args, 1)) {
-			parts = append(parts, s.Kind, s.Name, s.Detail, s.Container, strconv.Itoa(s.Line), strconv.Itoa(s.Column))
+		for _, d := range Outline(s[0], s[1]) {
+			parts = append(parts, d.Kind, d.Name, d.Detail, d.Container, strconv.Itoa(d.Line), strconv.Itoa(d.Column))
 		}
-		return machine.NewStringArray(parts)
-	})
-
+		return parts
+	}},
 	// Nothing, or: signature, doc, file, line, column of the declaration,
 	// then the first column of the name asked about and the one after it
-	vm.RegisterNative("std.compiler.describeAt", 4, func(machine *vm.VM, args []vm.Value) (vm.Value, error) {
-		if err := source(args); err != nil {
-			return vm.NewNull(), err
-		}
-		d := Describe(text(args, 0), text(args, 1), number(args, 2), number(args, 3))
+	"describeAt": {[]byte("ssnn"), true, func(s []string, n []int) []string {
+		d := Describe(s[0], s[1], n[2], n[3])
 		if d == nil {
-			return machine.NewStringArray(nil)
+			return nil
 		}
 		// A declaration inside the library is given a file to open
-		return machine.NewStringArray([]string{
+		return []string{
 			d.Signature, d.Doc, OnDisk(d.File), strconv.Itoa(d.Line), strconv.Itoa(d.Column),
 			strconv.Itoa(d.StartColumn), strconv.Itoa(d.EndColumn),
-		})
-	})
-
-	// Per suggestion: label, kind, detail
-	vm.RegisterNative("std.compiler.completeAt", 4, func(machine *vm.VM, args []vm.Value) (vm.Value, error) {
-		if err := source(args); err != nil {
-			return vm.NewNull(), err
 		}
+	}},
+	// Per suggestion: label, kind, detail
+	"completeAt": {[]byte("ssnn"), true, func(s []string, n []int) []string {
 		var parts []string
-		for _, c := range Complete(text(args, 0), text(args, 1), number(args, 2), number(args, 3)) {
+		for _, c := range Complete(s[0], s[1], n[2], n[3]) {
 			parts = append(parts, c.Label, c.Kind, c.Detail)
 		}
-		return machine.NewStringArray(parts)
-	})
+		return parts
+	}},
+	"overlay": {[]byte("ss"), false, func(s []string, n []int) []string {
+		Overlay(s[0], s[1])
+		return nil
+	}},
+	"forget": {[]byte("s"), false, func(s []string, n []int) []string {
+		Forget(s[0])
+		return nil
+	}},
+}
 
-	vm.RegisterNative("std.compiler.overlay", 2, func(machine *vm.VM, args []vm.Value) (vm.Value, error) {
-		if err := source(args); err != nil {
-			return vm.NewNull(), err
+// read reads the arguments of a native, as it says they are.
+func (c compilerNative) read(arg func(i int) (string, bool), num func(i int) (int64, bool)) ([]string, []int, error) {
+	s, n := make([]string, len(c.args)), make([]int, len(c.args))
+	for i, kind := range c.args {
+		switch kind {
+		case 's':
+			v, ok := arg(i)
+			if !ok {
+				return nil, nil, fmt.Errorf("argument %d must be a String", i+1)
+			}
+			s[i] = v
+		case 'n':
+			v, ok := num(i)
+			if !ok {
+				return nil, nil, fmt.Errorf("argument %d must be an Int", i+1)
+			}
+			n[i] = int(v)
 		}
-		Overlay(text(args, 0), text(args, 1))
-		return vm.NewNull(), nil
-	})
-	vm.RegisterNative("std.compiler.forget", 1, func(machine *vm.VM, args []vm.Value) (vm.Value, error) {
-		if _, err := vm.ArgString(args, 0); err != nil {
-			return vm.NewNull(), err
-		}
-		Forget(text(args, 0))
-		return vm.NewNull(), nil
-	})
+	}
+	return s, n, nil
+}
+
+func init() {
+	for name, c := range compilerNatives {
+		c := c
+		vm.RegisterNative("std.compiler."+name, len(c.args), func(machine *vm.VM, args []vm.Value) (vm.Value, error) {
+			s, n, err := c.read(func(i int) (string, bool) {
+				v, err := vm.ArgString(args, i)
+				return v, err == nil
+			}, func(i int) (int64, bool) {
+				v, err := vm.ArgInt(args, i)
+				return v, err == nil
+			})
+			if err != nil {
+				return vm.NewNull(), err
+			}
+			parts := c.fn(s, n)
+			if !c.texts {
+				return vm.NewNull(), nil
+			}
+			return machine.NewStringArray(parts)
+		})
+		natives.Register("std.compiler."+name, len(c.args), func(_ *natives.Context, args []natives.Value) (natives.Value, error) {
+			s, n, err := c.read(func(i int) (string, bool) {
+				v, ok := args[i].(string)
+				return v, ok
+			}, func(i int) (int64, bool) {
+				v, ok := args[i].(int64)
+				return v, ok
+			})
+			if err != nil {
+				return nil, err
+			}
+			parts := c.fn(s, n)
+			if !c.texts {
+				return nil, nil
+			}
+			a := &natives.Array{Items: make([]natives.Value, len(parts))}
+			for i, p := range parts {
+				a.Items[i] = p
+			}
+			return a, nil
+		})
+	}
 }

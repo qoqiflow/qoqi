@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/compiler"
+	lerrors "github.com/qoqiflow/qoqi/internal/errors"
+	qprogram "github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/sandbox"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
@@ -27,7 +30,7 @@ func allocated(f func()) uint64 {
 // under the limit: not once its first reader has asked the machine for
 // all of them.
 func TestATextDoubledPastTheLimitIsRefused(t *testing.T) {
-	chunk := compiled(t, `
+	prog := compiledProgram(t, `
 fn main() -> Int {
     let s = "a".repeat(1024);
     for _ in 0..20 {
@@ -38,7 +41,7 @@ fn main() -> Int {
     return 0;
 }`)
 	var err error
-	used := allocated(func() { _, err = sandbox.Run(chunk, sandbox.Limits{HeapBytes: 1 << 20}) })
+	used := allocated(func() { _, err = sandbox.Run(prog, sandbox.Limits{HeapBytes: 1 << 20}) })
 	if err == nil || !strings.Contains(err.Error(), "out of memory") {
 		t.Fatalf("a text of a gigabyte under a megabyte: %v", err)
 	}
@@ -64,9 +67,9 @@ func TestANativeAsksForRoomFirst(t *testing.T) {
     println("ab".repeat(100000000000000).byteLength());`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			chunk := compiled(t, "fn main() -> Int {"+c.body+"\n    return 0;\n}")
+			prog := compiledProgram(t, "fn main() -> Int {"+c.body+"\n    return 0;\n}")
 			var err error
-			used := allocated(func() { _, err = sandbox.Run(chunk, sandbox.Limits{}) })
+			used := allocated(func() { _, err = sandbox.Run(prog, sandbox.Limits{}) })
 			if err == nil || !strings.Contains(err.Error(), "out of memory") {
 				t.Fatalf("%s past the limit: %v", c.name, err)
 			}
@@ -80,7 +83,7 @@ func TestANativeAsksForRoomFirst(t *testing.T) {
 // A push refused for want of room leaves the array as it was, and the
 // array never grows past the limit.
 func TestAPushRefusedChangesNothing(t *testing.T) {
-	chunk := compiled(t, `
+	prog := compiledProgram(t, `
 import std.result;
 
 fn main() -> Int {
@@ -100,7 +103,7 @@ fn main() -> Int {
     println("${xs.len()} ${failures > 0} ${changed}");
     return 0;
 }`)
-	out, err := sandbox.Run(chunk, sandbox.Limits{HeapBytes: 256 << 10, Steps: 100_000_000, Time: time.Minute})
+	out, err := sandbox.Run(prog, sandbox.Limits{HeapBytes: 256 << 10, Steps: 100_000_000, Time: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,4 +169,17 @@ fn main() -> N? {
 	if _, err := m.DataOf(v); err == nil || !strings.Contains(err.Error(), "nested") {
 		t.Errorf("data 20000 deep: %v", err)
 	}
+}
+
+// compiledProgram is compiled, as the program it deploys.
+func compiledProgram(t *testing.T, src string) *qprogram.Program {
+	t.Helper()
+	errs := lerrors.NewHandler()
+	result := compiler.Compile(src, "limits.qi", errs)
+	for _, d := range errs.Diagnostics {
+		if d.Severity == lerrors.SeverityError {
+			t.Fatalf("unexpected diagnostic:\n%s", d.String())
+		}
+	}
+	return result.Program
 }

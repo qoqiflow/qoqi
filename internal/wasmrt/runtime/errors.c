@@ -87,20 +87,14 @@ Value failf(u32 kind, const char *fmt, ...) {
 // The program unwinds to have its memory collected: where it is is noted
 // on the way, for the failure it is if what is alive is past the limit.
 Value signal_gc(void) {
+	if (MODE == M_UNWIND && REASON == R_THROW) {
+		return 0; // gc_room failed the allocation instead
+	}
 	current.ntrace = 0;
 	current.frames = 0;
 	MODE = M_UNWIND;
 	REASON = R_GC;
 	return 0;
-}
-
-// The program is past its limit, after a collection: the failure is where
-// the collection was asked for.
-void fail_where_collected(u32 kind, const char *msg, u32 used, u32 wanted, u32 limit) {
-	u32 ntrace = current.ntrace, frames = current.frames;
-	failf(kind, msg, used, wanted, limit);
-	current.ntrace = ntrace;
-	current.frames = frames;
 }
 
 // A function the failure passes through: where it was.
