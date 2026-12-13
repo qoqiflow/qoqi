@@ -2,6 +2,7 @@ package flowtest
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/qoqiflow/qoqi/internal/flowrt"
 	"github.com/qoqiflow/qoqi/internal/memguard"
 	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/wasmrt"
 )
 
 func TestMain(m *testing.M) {
@@ -30,6 +32,21 @@ func run(t *testing.T, src string) (string, error) {
 		}
 	}
 	var out bytes.Buffer
+	if os.Getenv("QOQI_BACKEND") == "wasm" {
+		// The test's machine on the WebAssembly backend too
+		mod, err := wasmrt.ModuleOf(result.Program)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := wasmrt.New(context.Background(), mod, wasmrt.Config{Out: &out, Program: result.Program, SourceLine: result.Program.SourceLine})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+		defer Release(m)
+		_, err = m.Run("main")
+		return out.String(), err
+	}
 	machine := vm.NewVM()
 	machine.SetOutput(&out)
 	_, err := machine.Exec(result.Chunk)
@@ -549,6 +566,21 @@ func runQueued(t *testing.T, src string) (string, error) {
 		}
 	}
 	var out bytes.Buffer
+	if os.Getenv("QOQI_BACKEND") == "wasm" {
+		// The test's machine on the WebAssembly backend too
+		mod, err := wasmrt.ModuleOf(result.Program)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := wasmrt.New(context.Background(), mod, wasmrt.Config{Out: &out, Program: result.Program, SourceLine: result.Program.SourceLine})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+		defer Release(m)
+		_, err = m.Run("main")
+		return out.String(), err
+	}
 	machine := vm.NewVM()
 	machine.SetOutput(&out)
 	_, err := machine.Exec(result.Chunk)

@@ -24,7 +24,7 @@ func Run(prog *program.Program, limits Limits, args []string, file string, exit 
 	nat := natives.NewContext()
 	nat.Args = args
 	nat.Program = file
-	cfg := wasmrt.Config{Out: os.Stdout, Natives: nat, SourceLine: prog.SourceLine, MaxDepth: limits.MaxDepth}
+	cfg := wasmrt.Config{Out: os.Stdout, Natives: nat, SourceLine: prog.SourceLine, Program: prog, MaxDepth: limits.MaxDepth}
 	if limits.HeapMB > 0 {
 		cfg.HeapLimit = uint64(limits.HeapMB) << 20
 	}
