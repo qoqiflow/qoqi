@@ -14,7 +14,15 @@
 //
 //     qoqi gen go orders.qi --package steps > app-go/steps/steps_gen.go
 
+import std.flow;
 import std.flow.{Flow};
+
+// The warehouse's queue, as a value. reserve and ship are open steps,
+// with neither a body nor a queue: their call says what carries them out,
+// `by warehouse`, and what undoes reserve, `undo release`. The queue's
+// address and secret are in qoqi.json, as for charge, declared with its
+// queue. The application sees no difference.
+const warehouse = flow.queue("warehouse");
 
 pub struct Item {
     sku: String;
@@ -60,11 +68,11 @@ pub struct Order {
 
 impl Flow<Result<Receipt, Problem>> for Order {
     fn run() -> Result<Receipt, Problem> {
-        let hold = reserve(self.id, self.items)?;
+        let hold = reserve(self.id, self.items) by warehouse undo release?;
 
         let charge = charge(self.customer, total(self.items)).mapErr(declined)?;
 
-        let parcel = ship(hold, self.customer, self.speed)?;
+        let parcel = ship(hold, self.customer, self.speed) by warehouse?;
         return Ok(Receipt { charge: charge, parcel: parcel });
     }
 }
@@ -85,16 +93,13 @@ fn declined(decline: Decline) -> Problem {
 }
 
 // Holds the stock of the items for the order.
-pub step fn reserve(
-    order: String,
-    items: [Item],
-) -> Result<Hold, Problem> by warehouse undo release;
+pub step fn reserve(order: String, items: [Item]) -> Result<Hold, Problem>;
 
 // Gives back what a hold kept.
 pub step fn release(hold: Hold) -> Result<Void, Problem> by warehouse;
 
 // Hands the parcel to the carrier: its tracking number.
-pub step fn ship(hold: Hold, to: String, speed: Speed) -> Result<String, Problem> by warehouse;
+pub step fn ship(hold: Hold, to: String, speed: Speed) -> Result<String, Problem>;
 
 // Charges the customer's card, the step's key as the idempotency key.
 // The bank has half a minute to answer.
