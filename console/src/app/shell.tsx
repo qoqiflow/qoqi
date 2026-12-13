@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
   Code2,
+  Gauge,
   GitBranch,
   LayoutDashboard,
   ListTree,
@@ -57,6 +58,7 @@ const sections: { title?: string; items: Item[] }[] = [
       { to: '/flows', label: 'Flows', icon: Workflow },
       { to: '/instances', label: 'Instances', icon: ListTree },
       { to: '/activity', label: 'Activity', icon: BarChart3 },
+      { to: '/measures', label: 'Measures', icon: Gauge },
       { to: '/logs', label: 'Logs', icon: ScrollText },
     ],
   },

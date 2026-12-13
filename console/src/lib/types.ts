@@ -390,6 +390,35 @@ export interface Stats {
   hours: number[][];
 }
 
+export interface MeasureDay {
+  day: string;
+  amount: number;
+}
+
+export interface MeasureSeries {
+  attributes: Record<string, string>;
+  total: number;
+  count: number;
+}
+
+/** A measure the steps noted with flow.measure, over the days asked. */
+export interface MeasureStats {
+  name: string;
+  unit: string;
+  total: number;
+  count: number;
+  days: MeasureDay[];
+  by: MeasureSeries[];
+}
+
+export interface Measures {
+  from: string;
+  to: string;
+  measures: MeasureStats[];
+  /** Where they are sent, an OpenTelemetry collector, if they are. */
+  exported?: string;
+}
+
 export interface TestCase {
   name: string;
   ok: boolean;

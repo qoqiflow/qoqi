@@ -15,6 +15,7 @@ import type {
   ResumePlan,
   Source,
   Stats,
+  Measures,
   TestRun,
   Trial,
   User,
@@ -143,5 +144,9 @@ export const api = {
     const query = new URLSearchParams({ days: String(days), tz: String(-new Date().getTimezoneOffset()) });
     if (flow) query.set('flow', flow);
     return call<Stats>('GET', '/api/stats?' + query.toString()).then((r) => r.data);
+  },
+  measures: (days: number) => {
+    const query = new URLSearchParams({ days: String(days), tz: String(-new Date().getTimezoneOffset()) });
+    return call<Measures>('GET', '/api/measures?' + query.toString()).then((r) => r.data);
   },
 };

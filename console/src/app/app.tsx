@@ -9,6 +9,7 @@ import { FlowsPage } from '@/features/flows/flows';
 import { InstancePage } from '@/features/instances/instance';
 import { InstancesPage } from '@/features/instances/instances';
 import { LaunchProvider } from '@/features/instances/launch';
+import { MeasuresPage } from '@/features/measures/measures';
 import { LogsPage } from '@/features/logs/logs';
 import { OverviewPage } from '@/features/overview/overview';
 import { SettingsPage } from '@/features/settings/settings';
@@ -34,6 +35,7 @@ export function App() {
                 <Route path="instances" element={<InstancesPage />} />
                 <Route path="instances/:id" element={<InstancePage />} />
                 <Route path="activity" element={<ActivityPage />} />
+                <Route path="measures" element={<MeasuresPage />} />
                 <Route path="logs" element={<LogsPage />} />
                 <Route
                   path="editor/:program?"
