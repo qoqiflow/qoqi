@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/program"
 )
 
 // Moving an instance that waits: an instance on an older version goes on
@@ -64,7 +64,7 @@ func (r *Runtime) MoveAll(dry bool) []Move {
 		// One on a version this qoqi cannot read is set aside until it
 		// moves; one that moved is taken up
 		var unreadable *Unreadable
-		if _, err := r.chunkOf(inst); !m.Moved && errors.As(err, &unreadable) {
+		if _, err := r.programOf(inst); !m.Moved && errors.As(err, &unreadable) {
 			r.setAside(inst.ID, unreadable, m.Why)
 		} else if m.Moved {
 			r.claims.Lock()
@@ -78,7 +78,7 @@ func (r *Runtime) MoveAll(dry bool) []Move {
 // WouldMove says which instances of a store would move to a version of
 // their program, before it is deployed: nothing is written. shapes, when
 // given, are the stages of the versions this qoqi cannot read (Shapes).
-func WouldMove(chunk *vm.Chunk, store Store, shapes func(string) (Shapes, bool)) []Move {
+func WouldMove(chunk *program.Program, store Store, shapes func(string) (Shapes, bool)) []Move {
 	dry := New(chunk, &dryStore{Store: store, instances: map[string]*Instance{}, forgotten: map[string]bool{}}, io.Discard)
 	dry.Shapes = shapes
 	return dry.MoveAll(true)

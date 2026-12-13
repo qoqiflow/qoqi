@@ -760,8 +760,8 @@ func (d *Daemon) detailOf(rt *flowrt.Runtime, inst *flowrt.Instance) Detail {
 	}
 	if len(inst.State) > 0 && inst.Status != flowrt.Done && inst.Status != flowrt.Failed {
 		// Read with the bytecode of the version it runs
-		if chunk, err := rt.ChunkOf(inst); err == nil {
-			if places, err := vm.Where(chunk, inst.State); err == nil {
+		if prog, err := rt.ProgramOf(inst); err == nil {
+			if places, err := flowrt.Where(prog, inst.State); err == nil {
 				detail.Tasks = places
 			}
 		}

@@ -8,8 +8,10 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/qoqiflow/qoqi/internal/natives"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/sqldb"
 	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
@@ -112,12 +114,9 @@ func (c *StepCall) Give(result vm.Value, err error) {
 // fixed for every instance at its next attempt. Only a step of the same
 // name and signature there is taken, and it runs in a machine of its own
 // (RunStep); otherwise it runs where it was called, and RunIn says so.
-func (c *StepCall) RunIn(chunk *vm.Chunk) bool {
-	if ModuleOf == nil {
-		return false
-	}
-	mod := ModuleOf(chunk)
-	if mod == nil || mod == c.m.res {
+func (c *StepCall) RunIn(prog *program.Program) bool {
+	mod, err := ModuleOf(prog)
+	if err != nil || mod == c.m.res {
 		return false
 	}
 	i, ok := c.m.funcInfo(c.name)
@@ -134,9 +133,31 @@ func (c *StepCall) RunIn(chunk *vm.Chunk) bool {
 	return false
 }
 
-// ModuleOf is the module of a version of the program, for RunIn: set by
-// internal/flowwasm, which knows them.
-var ModuleOf func(chunk *vm.Chunk) *wasmgen.Result
+// ModuleOf is the module of a program for this runtime: made once, and
+// kept with the program. The modules made last are kept too, by the
+// fingerprint of their program, for the same version read again (a
+// deploy of it again, a restart of the daemon).
+func ModuleOf(prog *program.Program) (*wasmgen.Result, error) {
+	made, err := prog.Cached("wasm/"+RuntimeID(), func() (any, error) {
+		key := prog.Fingerprint()
+		if mod, ok := recent.get(key); ok {
+			return mod, nil
+		}
+		base, err := HeapBase()
+		if err != nil {
+			return nil, err
+		}
+		mod, err := wasmgen.Generate(prog.IR, wasmgen.Options{HeapBase: base, Waits: Waits})
+		if err == nil && key != "" {
+			recent.put(key, mod)
+		}
+		return mod, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return made.(*wasmgen.Result), nil
+}
 
 // held is the VM the values handed to the runtime of flows are kept on.
 func (m *Machine) held() *vm.VM {
@@ -760,4 +781,39 @@ func (m *Machine) runElsewhere(t *task) (vm.Value, error) {
 	}
 	m.flow.remote[ctx.key] = nat
 	return result, err
+}
+
+// recent are the modules made last, by the fingerprint of their program:
+// a few, the oldest let go.
+var recent = &modules{keep: 16}
+
+type modules struct {
+	mu    sync.Mutex
+	keep  int
+	order []string
+	byKey map[string]*wasmgen.Result
+}
+
+func (c *modules) get(key string) (*wasmgen.Result, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	mod, ok := c.byKey[key]
+	return mod, ok
+}
+
+func (c *modules) put(key string, mod *wasmgen.Result) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.byKey == nil {
+		c.byKey = map[string]*wasmgen.Result{}
+	}
+	if _, ok := c.byKey[key]; ok {
+		return
+	}
+	c.byKey[key] = mod
+	c.order = append(c.order, key)
+	if len(c.order) > c.keep {
+		delete(c.byKey, c.order[0])
+		c.order = c.order[1:]
+	}
 }

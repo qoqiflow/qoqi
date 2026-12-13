@@ -114,7 +114,7 @@ func described(t *testing.T) (*flowd.Daemon, *httptest.Server, string) {
 	if err != nil || errs.HasErrors() {
 		t.Fatalf("%v %v", err, errs.Diagnostics)
 	}
-	rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+	rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 	d := flowd.New(rt, []string{"Expense"})
 	d.Schema = flowd.SchemaOf(file, result.AST, []string{file})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -659,7 +659,7 @@ fn main() {}
 		if err != nil || errs.HasErrors() {
 			t.Fatalf("%s: %v %v", name, err, errs.Diagnostics)
 		}
-		rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+		rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 		rt.Workers = 4
 		flows := []string{"Count"}
 		if name == "mail.qi" {
@@ -793,7 +793,7 @@ fn main() {}
 	if err != nil || errs.HasErrors() {
 		t.Fatalf("%v %v", err, errs.Diagnostics)
 	}
-	rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+	rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 	d := flowd.New(rt, []string{"Tally"})
 	d.Schema = flowd.SchemaOf(file, result.AST, []string{file})
 	ctx, cancel := context.WithCancel(context.Background())

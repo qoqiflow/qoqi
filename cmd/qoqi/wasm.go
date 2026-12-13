@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/qoqiflow/qoqi/internal/compiler"
-	"github.com/qoqiflow/qoqi/internal/flowd"
 	"github.com/qoqiflow/qoqi/internal/flowwasm"
 	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/runner"
@@ -26,20 +24,6 @@ func onWasm() bool {
 		return true
 	}
 	return false
-}
-
-// withWasm has a package deployed carry its program compiled for the
-// WebAssembly backend too, when it is the one asked for.
-func withWasm(pkg *flowd.Package, result *compiler.Result) error {
-	if !onWasm() || result.IR == nil {
-		return nil
-	}
-	mod, err := wasmrt.Generate(result, nil)
-	if err != nil {
-		return fmt.Errorf("the wasm backend: %v", err)
-	}
-	pkg.Wasm, err = wasmrt.Pack(mod)
-	return err
 }
 
 func cmdRunWasm(inputFile string) {

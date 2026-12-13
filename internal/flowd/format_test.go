@@ -1,7 +1,7 @@
 package flowd_test
 
 import (
-	"encoding/binary"
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,7 +10,8 @@ import (
 
 	"github.com/qoqiflow/qoqi/internal/flowd"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/ir"
+	"github.com/qoqiflow/qoqi/internal/program"
 )
 
 // A daemon started on a store a qoqi of another bytecode format kept: it
@@ -94,13 +95,12 @@ func keptByAnotherQoqi(t *testing.T, kept *flowrt.Memory, stores map[string]*flo
 			if err := json.Unmarshal(dep.Lock, &lock); err != nil {
 				t.Fatal(err)
 			}
-			pkg.Bytecode = append([]byte(nil), pkg.Bytecode...)
-			binary.LittleEndian.PutUint32(pkg.Bytecode[4:], 999)
-			if _, err := vm.DeserializeChunk(pkg.Bytecode); err == nil {
-				t.Fatal("the bytecode is read still")
+			pkg.Program = bytes.Replace(pkg.Program, []byte(`"format":"`+ir.Format+`"`), []byte(`"format":"qoqi.ir/999"`), 1)
+			if _, err := program.Decode(pkg.Program); err == nil {
+				t.Fatal("the program is read still")
 			}
 			store := stores[name]
-			if err := store.PutVersion(olderVersion, pkg.Bytecode); err != nil {
+			if err := store.PutVersion(olderVersion, pkg.Program); err != nil {
 				t.Fatal(err)
 			}
 			for _, inst := range store.List("", "") {
@@ -156,7 +156,7 @@ func chatsKeptByAnotherQoqi(t *testing.T) (map[string]*flowrt.Memory, *flowrt.Me
 	})
 	first.stop()
 	// c3, made as the daemon stopped: it has run nothing
-	chunk, err := vm.DeserializeChunk(packageOf(t, "chat", chatV1).Bytecode)
+	chunk, err := program.Decode(packageOf(t, "chat", chatV1).Program)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestADaemonHoldsAProgramWhoseBytecodeItCannotRead(t *testing.T) {
 	e := newEmptyDaemon(t, stores, older)
 
 	// It starts, serves count, and says why chat is not served
-	if !e.log.said("qoqi: chat was deployed with bytecode format 999, which this qoqi does not read: deploy it again (qoqi deploy); its 3 instances alive wait until then, and nothing of theirs is lost") {
+	if !e.log.said("qoqi: chat was deployed as qoqi.ir/999, which this qoqi does not read: deploy it again (qoqi deploy); its 3 instances alive wait until then, and nothing of theirs is lost") {
 		t.Errorf("expected the daemon to say why chat is not served, said %v", e.log.seen)
 	}
 	if len(e.d.Flows) != 1 || e.d.Flows[0] != "Count" {
@@ -214,11 +214,11 @@ func TestADaemonHoldsAProgramWhoseBytecodeItCannotRead(t *testing.T) {
 	// Its instances are listed and shown, set aside, and nothing is done
 	// of them
 	for _, id := range []string{"c1", "c2", "c3"} {
-		if aside := e.asideOf(t, id); !strings.Contains(aside, "chat was deployed with bytecode format 999") {
+		if aside := e.asideOf(t, id); !strings.Contains(aside, "chat was deployed as qoqi.ir/999") {
 			t.Errorf("expected %s set aside, got %q", id, aside)
 		}
 	}
-	if status, body := call(t, e.d, e.server, "GET", "/api/instances/c1", ""); status != http.StatusOK || !strings.Contains(body, `"aside": "chat was deployed with bytecode format 999`) {
+	if status, body := call(t, e.d, e.server, "GET", "/api/instances/c1", ""); status != http.StatusOK || !strings.Contains(body, `"aside": "chat was deployed as qoqi.ir/999`) {
 		t.Errorf("c1 shown: %d %s", status, body)
 	}
 	if status, body := call(t, e.d, e.server, "POST", "/api/instances/c1/cancel", `{"reason": "enough"}`); status != http.StatusConflict || !strings.Contains(body, "c1 is set aside") {
@@ -272,7 +272,7 @@ func TestADeployThatDoesOtherwiseLeavesAnInstanceAside(t *testing.T) {
 		t.Errorf("expected the daemon to say why c1 stays, said %v", e.log.seen)
 	}
 	aside := e.asideOf(t, "c1")
-	if !strings.Contains(aside, "version 01234567 was deployed with bytecode format 999, which this qoqi does not read") || !strings.Contains(aside, flowrt.ErrAskedOtherwise) {
+	if !strings.Contains(aside, "version 01234567 was deployed as qoqi.ir/999, which this qoqi does not read") || !strings.Contains(aside, flowrt.ErrAskedOtherwise) {
 		t.Errorf("expected c1 set aside, asked otherwise, got %q", aside)
 	}
 	if e.asideOf(t, "c2") != "" || e.asideOf(t, "c3") != "" {
@@ -319,7 +319,7 @@ func TestAProviderCallsAgainAnInstanceSetAside(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" || !strings.Contains(string(body), "set aside: hooked was deployed with bytecode format 999") {
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" || !strings.Contains(string(body), "set aside: hooked was deployed as qoqi.ir/999") {
 		t.Errorf("a call of r's address: %d %q %s", resp.StatusCode, resp.Header.Get("Retry-After"), body)
 	}
 }

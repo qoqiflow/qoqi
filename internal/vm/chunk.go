@@ -96,6 +96,10 @@ type Chunk struct {
 	// one that runs as bytecode (see compiled.go). It is set by a program
 	// qoqi native made, and is not part of a bytecode file.
 	Compiled []CompiledFunc
+
+	// Program is the program (internal/program) the bytecode was made of,
+	// when it was: what the trials of flows run, from a test on the VM
+	Program any
 }
 
 // NewChunk creates a new empty chunk.

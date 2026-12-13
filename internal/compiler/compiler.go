@@ -325,16 +325,9 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 		text, ok := lines[n]
 		return text, ok && file == entry
 	})
-	if Compiled != nil {
-		Compiled(result)
-	}
+	codegen.Keep(result.Program, chunk)
 	return result
 }
-
-// Compiled, when set, is told of every program compiled whole: the
-// WebAssembly backend of the runtime of flows (internal/flowwasm) keeps
-// the IR of each chunk, which a chunk does not hold.
-var Compiled func(*Result)
 
 // declareTuples adds the enums that tuples are values of (see
 // ast.TupleName). They are the same for every module, which is why they
