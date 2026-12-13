@@ -1,0 +1,44 @@
+HELLO WORLD hello world [Hello World] [Hello World] [Hello World]
+11 11 1 1 0 11
+["Hello World"] ["Hello", "World"] HEllo World Hello WorldHello World 104346990545959
+ello Worl Hello World
+  PADDED     padded   [padded] [padded  ] [  padded]
+10 10 6 6 0 10
+["  padded  "] ["", "", "padded", "", ""]   paddEd     padded    padded   47949271727003
+ padded    padded  
+	 TABS 
+ 	 tabs 
+ [tabs] [tabs 
+] [	 tabs]
+8 8 null null 0 8
+["\t tabs \n"] ["\t", "tabs", "\n"] 	 tabs 
+ 	 tabs 
+	 tabs 
+ 63619738093526
+ tabs  	 tabs 
+
+ÜNÏCÖDÉ STRAßE ünïcödé straße [Ünïcödé Straße] [Ünïcödé Straße] [Ünïcödé Straße]
+14 19 13 13 0 14
+["Ünïcödé Straße"] ["Ünïcödé", "Straße"] Ünïcödé StraßE Ünïcödé StraßeÜnïcödé Straße 126281801574877
+nïcödé Straß Ünïcödé Straße
+ ÉTOILE   étoile  [étoile] [étoile ] [ étoile]
+8 9 6 6 0 8
+[" étoile "] ["", "étoile", ""]  étoilE   étoile  étoile  51467909133858
+étoile  étoile 
+  [] [] []
+0 0 null null 0 0
+[""] [""]   31767794950949
+A,B,,C a,b,,c [a,b,,c] [a,b,,c] [a,b,,c]
+6 6 null null 0 6
+["a", "b", "", "c"] ["a,b,,c"] a,b,,c a,b,,ca,b,,c 24629800288335
+,b,, a,b,,c
+日本語テキスト 日本語テキスト [日本語テキスト] [日本語テキスト] [日本語テキスト]
+7 21 null null 0 7
+["日本語テキスト"] ["日本語テキスト"] 日本語テキスト 日本語テキスト日本語テキスト 37099481714697
+本語テキス 日本語テキスト
+ NBSP   nbsp  [nbsp] [nbsp ] [ nbsp]
+6 8 null null 0 6
+["\u00a0nbsp\u00a0"] ["\u00a0nbsp\u00a0"]  nbsp   nbsp  nbsp  77950274519202
+nbsp  nbsp 
+a-b-c  x
+["a", "b", "c"] ["日", "本"]
