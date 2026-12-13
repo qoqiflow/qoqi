@@ -52,12 +52,13 @@ type hub struct {
 	seen    map[string]string // by instance, what it looked like last
 	status  map[string]string // by instance and birth, its status last
 	flowOf  map[string]string // by instance, its flow
+	looked  map[string]bool   // the programs looked at once: what is new in them was started since
 	lines   []Line
 	partial map[string][]byte // by instance, a line printed without its end yet
 }
 
 func newHub() *hub {
-	return &hub{clients: map[chan Event]bool{}, seen: map[string]string{}, status: map[string]string{}, flowOf: map[string]string{}, partial: map[string][]byte{}}
+	return &hub{clients: map[chan Event]bool{}, seen: map[string]string{}, status: map[string]string{}, flowOf: map[string]string{}, looked: map[string]bool{}, partial: map[string][]byte{}}
 }
 
 func stamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
@@ -170,6 +171,11 @@ func (h *hub) observe(instances []*flowrt.Instance, program string) []Happened {
 		}
 		h.flowOf[inst.ID] = inst.Flow
 		if life := inst.ID + "/" + inst.Birth; h.status[life] != string(inst.Status) {
+			// An instance started since the program was last looked at may
+			// have ended before it was seen running: it started all the same
+			if h.status[life] == "" && h.looked[program] && inst.Status != flowrt.Waiting && inst.Status != flowrt.Running {
+				happened = append(happened, Happened{Instance: inst.ID, Birth: inst.Birth, Status: string(flowrt.Running), Flow: inst.Flow, Program: program, At: now})
+			}
 			h.status[life] = string(inst.Status)
 			happened = append(happened, Happened{Instance: inst.ID, Birth: inst.Birth, Status: string(inst.Status), Flow: inst.Flow, Program: program, At: now})
 		}
@@ -181,6 +187,7 @@ func (h *hub) observe(instances []*flowrt.Instance, program string) []Happened {
 		h.seen[inst.ID] = signature
 		h.sendLocked(Event{Kind: "instance", At: stamp(), ID: inst.ID, Instance: &v})
 	}
+	h.looked[program] = true
 	return happened
 }
 
