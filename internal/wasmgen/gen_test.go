@@ -211,24 +211,22 @@ func TestPlacesAreWhereTheCallsAre(t *testing.T) {
 }
 
 // manyCalls is a program whose main makes n calls that can suspend, each
-// leaving a value of its own.
+// leaving a value of its own, which only the first and the last outlive.
 func manyCalls(n int) string {
 	var sb strings.Builder
-	sb.WriteString("fn one(f: fn(Int) -> Int, i: Int) -> Int { return f(i); }\n\nfn main() -> Int {\n    let f = fn(i: Int) -> Int { return i + 1; };\n    let total = 0;\n")
+	sb.WriteString("fn main() -> Int {\n    let f = fn(i: Int) -> Int { return i + 1; };\n    let xs: [Int] = [];\n")
 	for i := 0; i < n; i++ {
-		fmt.Fprintf(&sb, "    let v%d = f(%d);\n", i, i)
+		fmt.Fprintf(&sb, "    let v%d = f(%d);\n    xs.push(v%d);\n", i, i, i)
 	}
-	for i := 0; i < n; i++ {
-		fmt.Fprintf(&sb, "    total += v%d;\n", i)
-	}
-	sb.WriteString("    return total;\n}\n")
+	fmt.Fprintf(&sb, "    return xs.len() + v0 + v%d;\n}\n", n-1)
 	return sb.String()
 }
 
 // A function grows with its calls, not with its calls times its locals:
-// the frame of a suspension is kept in one place. Each call kept all of
-// them once, and a main of 400 calls made a module of 7 MB, which took
-// wazero 3 GB to compile.
+// a suspension keeps the locals alive where it is, and leaves through one
+// block. Keeping every local at every call made a main of 400 calls 7 MB
+// of wasm, 3 GB for wazero to compile, and more machine code than arm64
+// takes in one function.
 func TestAFunctionGrowsWithItsCalls(t *testing.T) {
 	small := len(generate(t, manyCalls(100)).Wasm)
 	large := len(generate(t, manyCalls(400)).Wasm)

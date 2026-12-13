@@ -253,6 +253,9 @@ EXPORT(rt_frame_push) u32 rt_frame_push(u32 size) {
 	}
 	u32 at = (u32)frames + frames_sp;
 	frames_sp += size;
+	// A function keeps only the locals alive where it suspends: the words
+	// of the others are zero, which the collector reads as no value
+	memset((void *)at, 0, size);
 	return at;
 }
 
