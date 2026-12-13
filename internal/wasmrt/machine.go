@@ -22,6 +22,7 @@ import (
 	"github.com/tetratelabs/wazero/experimental"
 
 	"github.com/qoqiflow/qoqi/internal/natives"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
 )
@@ -62,6 +63,10 @@ type Config struct {
 
 	// SourceLine gives the text of a line, for the place of a failure.
 	SourceLine func(file string, line int) (string, bool)
+
+	// Program is the program the machine runs, for what extends it
+	// (Host.Program): a trial of flow.test runs it again.
+	Program *program.Program
 
 	// HeapLimit, in bytes; 0 for none.
 	HeapLimit uint64
@@ -645,6 +650,9 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 	}
 	if fn := m.flowFunction(name); fn != nil {
 		return fn
+	}
+	if fn := extensions[name]; fn != nil {
+		return m.extension(name, fn)
 	}
 	if waitingNatives[name] {
 		return m.waitingNative(name)
