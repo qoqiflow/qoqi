@@ -125,7 +125,7 @@ A call of a step asks the host first (`$step_ask`): the `OnStep` hook may answer
 
 When no task can go on, every task is unwound: its registers and where it is are frames in memory, and the runtime keeps everything else in memory too. So a frozen program (`Machine.Freeze`, from the `OnIdle` hook) is the memory of the module up to the end of the heap — collected first, the collector zeroing what it frees, then the blocks of 1 KB that differ from the memory the program starts with, deflated when they are many — and what the scheduler knows of the tasks (`qoqi.wasm/1`). A task that waits in a hook is kept at the call, which it makes again once taken up; the tasks of steps under way are not kept. `flowrt.Where` reads where its tasks are. `Thaw` makes a new machine of it on the same module (`ModuleID`: the runtime and the program), and `Resume` goes on: each task, rewound when its turn comes, finds the function it waited in returning.
 
-## What is left
+## Checks
 
-- **`runtime.wasm` is committed**: nothing yet checks that it is what the sources in `runtime/` build to. Run `make` in `internal/wasmrt/runtime` after changing them.
-- **`wasmgen` has no tests of its own**: it is tested through the programs it compiles (`internal/compiler`, `internal/stdlib`, `test/e2e`).
+- **`runtime.wasm` is committed**, so that building qoqi needs no C compiler. The CI builds it again from `runtime/` with clang 18 and fails if it differs: run `make` in `internal/wasmrt/runtime` after changing the sources, and commit what it builds.
+- **`wasmgen` is tested on its own** (`gen_test.go`): the module it makes is valid, the same for the same program, holds what main reaches, and tells the host what it has to know. What the programs do is tested where they run.

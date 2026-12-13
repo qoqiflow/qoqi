@@ -1,6 +1,7 @@
 # The runtime that lives in the WebAssembly module of a program. The .wasm
 # is committed, so building qoqi needs no C compiler; run `make` here after
-# changing a .c file (clang 16 or later, with wasm-ld).
+# changing a .c file, with clang 18 and wasm-ld: the CI checks that the
+# committed .wasm is what they build to (.github/workflows/ci.yml).
 CLANG ?= clang
 CFLAGS = --target=wasm32 -O2 -nostdlib -fno-builtin -ffreestanding -mbulk-memory \
 	-Wall -Wextra -Wno-unused-parameter -std=c11

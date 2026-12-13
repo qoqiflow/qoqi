@@ -197,22 +197,6 @@ func TestCases(t *testing.T) {
 	}
 }
 
-// notOnWasmYet are the cases the WebAssembly backend cannot run yet (see
-// docs/internals/wasm.md).
-var notOnWasmYet = map[string]bool{}
-
-// TestCasesOnWasm runs the same cases on the WebAssembly backend: they
-// must say and do exactly what they do on the VM.
-func TestCasesOnWasm(t *testing.T) {
-	for _, path := range sources(t, "test/e2e/cases") {
-		name := strings.TrimSuffix(filepath.Base(path), ".qi")
-		if notOnWasmYet[name] {
-			continue
-		}
-		t.Run(name, func(t *testing.T) { checkCase(t, path, "--wasm") })
-	}
-}
-
 // checkCase runs a program of cases/ and compares what it did with what
 // is next to it.
 func checkCase(t *testing.T, path string, options ...string) {
@@ -306,20 +290,8 @@ func TestExampleProjects(t *testing.T) {
 	}
 }
 
-func TestDumpListing(t *testing.T) {
-	res := runQoqi(t, "dump", "examples/hello.qi")
-	if res.exit != 0 {
-		t.Fatalf("dump failed with exit code %d:\n%s", res.exit, res.stderr)
-	}
-	for _, want := range []string{".func main", "CALLX", "println", `"Hello, Qoqi!"`, "RET"} {
-		if !strings.Contains(res.stdout, want) {
-			t.Errorf("expected the listing to contain %q, got:\n%s", want, res.stdout)
-		}
-	}
-}
-
 func TestDumpIR(t *testing.T) {
-	res := runQoqi(t, "dump", "examples/hello.qi", "--ir")
+	res := runQoqi(t, "dump", "examples/hello.qi")
 	if res.exit != 0 {
 		t.Fatalf("ir failed with exit code %d:\n%s", res.exit, res.stderr)
 	}
@@ -494,8 +466,8 @@ func TestUsageErrors(t *testing.T) {
 	})
 }
 
-// TestLargeProgram runs a program well past what the bytecode format once
-// allowed: 256 functions and 256 constants per program, 256 registers per
+// TestLargeProgram runs a program well past what the bytecode format of
+// old allowed: 256 functions and 256 constants per program, 256 registers per
 // function. It is generated, since it is two thousand lines of repetition.
 func TestLargeProgram(t *testing.T) {
 	const count = 500
@@ -541,21 +513,16 @@ func TestLargeProgram(t *testing.T) {
 		t.Fatalf("run: expected exit 7 and %q, got exit %d, %q\n%s", want, res.exit, res.stdout, res.stderr)
 	}
 
-	// The listing shows the operands that did not fit before
+	// Every function is there, and called by its name
 	res = runQoqi(t, "dump", source)
 	if res.exit != 0 {
 		t.Fatalf("dump failed:\n%s", res.stderr)
 	}
-	text := []byte(res.stdout)
-	if !strings.Contains(string(text), fmt.Sprintf(".func step%d ", count-1)) {
-		t.Errorf("expected the listing to define step%d", count-1)
+	if !strings.Contains(res.stdout, fmt.Sprintf("fn step%d() {", count-1)) {
+		t.Errorf("expected the IR to define step%d", count-1)
 	}
-	if !regexp.MustCompile(fmt.Sprintf(`CALLK r\d+ \d+ step%d\n`, count-1)).Match(text) {
-		t.Errorf("expected the listing to refer to step%d by name", count-1)
-	}
-	// Constant indexes past 255 are printed in full, loaded or added
-	if !regexp.MustCompile(`(LOADK r\d+|ADDK r\d+ r\d+) \d{4}\b`).Match(text) {
-		t.Error("expected the listing to use a constant with a four-digit index")
+	if !strings.Contains(res.stdout, fmt.Sprintf(`MOV, "step%d"`, count-1)) {
+		t.Errorf("expected the IR to refer to step%d by name", count-1)
 	}
 }
 
@@ -831,7 +798,7 @@ fn main() -> Int {
 	}
 
 	// The library's functions appear under their module's name
-	ir := runQoqi(t, "dump", program, "--ir")
+	ir := runQoqi(t, "dump", program)
 	for _, name := range []string{"fn std.strings.capitalize(", "fn std.arrays.sum(", "fn std.io.ask("} {
 		if !strings.Contains(ir.stdout, name) {
 			t.Errorf("expected the IR to contain %q", name)
@@ -841,12 +808,8 @@ fn main() -> Int {
 	if strings.Contains(ir.stdout, "fn std.strings.trim(") || strings.Contains(ir.stdout, "fn std.io.readLine(") {
 		t.Error("did not expect native functions among the compiled ones")
 	}
-	listing := runQoqi(t, "dump", program)
-	if listing.exit != 0 {
-		t.Fatalf("dump failed:\n%s", listing.stderr)
-	}
-	if !regexp.MustCompile(`CALLX r\d+ \d+ std\.io\.readLine`).MatchString(listing.stdout) {
-		t.Error("expected the listing to call std.io.readLine as a host function")
+	if !strings.Contains(ir.stdout, `MOV, "std.io.readLine"`) {
+		t.Error("expected the IR to call std.io.readLine as a host function")
 	}
 
 	// Files: written by one run, read by the next

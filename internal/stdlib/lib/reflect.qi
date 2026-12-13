@@ -596,6 +596,7 @@ extern fn variantsOf(code: String) -> [Any];
 // functions over, and the program calls them, as it calls any.
 fn madeBy(makers: [fn() -> Any]) -> [Any] {
     let made: [Any] = [];
+
     for maker in makers {
         made.push(maker());
     }
@@ -639,6 +640,7 @@ extern fn traitsOf(code: String) -> [String];
 // [null, what the method returned], or [why it was not called, null].
 @Needs { what: Need.Callers }
 extern fn callerOf(code: String, method: Int, value: Any, args: [Any]) -> [Any];
+
 extern fn invoked(code: String, method: Int, value: Any, args: [Any], answer: [Any]) -> [Any];
 
 @Needs { what: Need.EveryType }
