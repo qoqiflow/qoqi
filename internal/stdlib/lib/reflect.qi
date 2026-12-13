@@ -43,6 +43,7 @@ pub enum Need {
     Defaults,     // It calls the functions that make the default values of fields
     Annotations,  // It calls those that make the annotations of the types
     Callers,      // It calls those that call the methods of the types
+    Readers,      // It calls those that read the types from JSON (std.json.Decode)
 }
 
 @Annotation { on: [Target.Function], repeatable: true }
@@ -258,6 +259,20 @@ impl Type {
         }
 
         return null;
+    }
+
+    // What reads a value of the type from a document of JSON, when it
+    // implements std.json.Decode: its static fn fromJson, given the
+    // document, which gives a Result of the type. null for any other
+    // type. It is what json.decode calls.
+    pub fn reader() -> (fn(Any) -> Any)? {
+        let readers = readersOf(self.code);
+
+        if readers.len() == 0 {
+            return null;
+        }
+
+        return readers[0];
     }
 
     // The traits a struct or an enum implements, in the order their impls
@@ -633,6 +648,12 @@ extern fn methodsOf(code: String) -> [Any];
 
 @Needs { what: Need.Methods }
 extern fn traitsOf(code: String) -> [String];
+
+// What reads a value of a type from JSON, alone in the array: [] for a
+// type that does not implement std.json.Decode.
+@Needs { what: Need.Methods }
+@Needs { what: Need.Readers }
+extern fn readersOf(code: String) -> [fn(Any) -> Any];
 
 // What calls a method: [null, the function the compiler wrote to call it,
 // which tests what it is given before it calls it], or [why it may not

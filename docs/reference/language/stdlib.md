@@ -1000,7 +1000,7 @@ impl Money for Ngn {
 
 Its operators are the program's to implement too: `impl Add for Ngn { const fn plus(...) }`, and the same for `Subtract`, `Equal`, `Ordered` and `Show`.
 
-An amount is data. `json.encode` writes `{"amount": 1999}`, and `json.decode<Usd>` reads it back: the currency is the type. A flow's fields and a step's arguments and results are written the same way, so the pages, `qoqi start` and the applications that carry out steps read and write an amount as that object. `qoqi gen` writes a type for each currency a step uses (`Usd`, `Xaf`, ...) for Go, PHP and TypeScript. For a whole program, see [money.qi](../../../examples/money.qi).
+An amount is data. Each currency implements `json.Encode` and `json.Decode`, so `json.encode` writes `{"amount": 1999, "currency": "USD"}`, even of an amount known only as a `Money`. `json.decode<Usd>` reads that back, and refuses an amount in another currency or one that does not say its currency: `expected an amount in USD, found one in EUR`. A flow's fields and a step's arguments and results are not written through `std.json`: there, an amount is `{"amount": 1999}`, and its type gives the currency. So the pages, `qoqi start` and the applications that carry out steps use that object, and `qoqi gen` writes a type for each currency a step uses (`Usd`, `Xaf`, ...) for Go, PHP and TypeScript. For a whole program, see [money.qi](../../../examples/money.qi).
 
 ---
 
@@ -1076,6 +1076,33 @@ Two annotations change how a field is read and written:
 | `@json.Key { name: "issue_key" }` | The key of the field in a document, when it is not its name |
 | `@json.Skip` | The field is neither read nor written: it keeps its default value, or is `null` when it is optional. One that has neither cannot be skipped, which `decode` says |
 
+### Types that write and read themselves
+
+A type that implements `json.Encode` is written by its `toJson` instead of from its fields. A type that implements `json.Decode` is read by its static fn `fromJson` instead. This applies wherever the value is: at the top of a document, in a field, in an array, or known only as `Any` or by a trait. It works for an enum as well as a struct.
+
+```rust
+struct Cents { n: Int; }
+
+impl json.Encode for Cents {
+    fn toJson() -> Json { return Json.String("${self.n}c"); }          // "1250c"
+}
+
+impl json.Decode for Cents {
+    static fn fromJson(document: Json) -> Result<Cents, String> {
+        let n = document.text()?.replace("c", "").parseInt();
+        if n == null { return Err("expected a text like 1250c, found ${document}"); }
+        return Ok(Cents { n: n });
+    }
+}
+```
+
+| Trait | |
+|-------|--|
+| `json.Encode` | `fn toJson() -> Json`: what `encode` writes of a value |
+| `json.Decode` | `static fn fromJson(document: Json) -> Result<Self, String>`: the value a document stands for, or why it does not stand for one. `decode` reports that reason at the place of the value: `lines[1]: expected a text like 1250c, found 12` |
+
+A type may implement one of them and not the other. One that writes itself its own way usually reads itself too. `decode` reaches the `fromJson` of the types it reads, and nothing more: a flow that decodes JSON reaches the world only if one of those does.
+
 A `DecodeError` has `path` and `message`, and prints as both: `fields.status.name: expected String, found Number`, `labels[1]: expected String, found Number`. A text that is not JSON gives the error of `parse`, with an empty path.
 
 `encode` writes a struct as an object of its fields, in the order they are declared and without the `priv` ones, and the collections of the library as `decode` reads them. What is known only as `Any`, or by a trait, is written from what it is when the program runs: a struct then has its fields in the order of their names, and `@json.Key` and `@json.Skip` are not seen.
@@ -1114,6 +1141,7 @@ for field in reflect.typeOf<Issue>().fields() {
 | `module() -> String` | The module a struct, an enum or a trait is declared in, as it is imported: `std.dict`; `""` for the program's own and any other type |
 | `methods() -> [Method]`, `method(name) -> Method?` | The methods of a struct or an enum, and the functions of its type (`static`), in the order they are written, those of its traits after its own. Of a type of the library, only those the program calls |
 | `traits() -> [Type]` | The traits a struct or an enum implements |
+| `reader() -> (fn(Any) -> Any)?` | What reads a value of a type that implements `json.Decode`: its `fromJson`, given a `Json`, which gives a `Result` of the type. `null` for any other type. `json.decode` calls it |
 | `make(values: [Any]) -> Any` | A value of the struct, from the values of its fields in their order. A `priv` field has its default value whatever it is given. Nothing is checked: cast what is made, `as T`, before using it. A value of a generic struct carries the type, `Box<Int>`, when what it is given is of the types the type arguments give its fields; otherwise it carries none, as one made of data |
 | `variant(name, values) -> Any` | A value of the enum |
 | `code() -> String` | A text that names the type, the same for the same type |
@@ -1161,7 +1189,7 @@ pub struct Label { text: String; }
 
 **In a generic method.** A value of a generic type carries the type it was made of, `Box<Int>`, and a method called on it is the one of that type, however the value is known: as a `Box<Int>`, through a trait it implements, as `Any` and cast. A method that asks what its type parameters are (`typeOf<T>()`, `json.decode<T>`) is made again for each type the program names, and so is one that calls it on `self` or on a value whose type names them, a lambda inside it or the method taken as a value (`let f = box.what`) included; the one called is the one made for the type the value carries. A test or a cast to them (`value is T`, `value as T`, `case [T]:`) and a value made of them (`Box<Box<T>> { v: self }`) read them from `self`, in the methods of the library's own generic types as well, so these are compiled once. A value whose type arguments nothing says is answered as one of its type for any: `T` is `Any`, and a struct a test names (`x is Box<T>`) is told by what it holds. A method that makes a value of a larger type from `self` each time it is called (`Box<Box<T>> { v: self }`), over and over, stops the program past 64 nested type arguments rather than lose track of them.
 
-**What it costs.** A program carries what it says of types only for the types it asks `typeOf` of, and the types they are made of: one that asks nothing carries nothing. The default values and the annotations are made by small functions of their own, run when they are asked for. The methods are told only to a program that asks for them (`methods()`, `method(name)`, `traits()`), with a small function for each that calls it, which keeps the method in the program. One that asks `typeOfValue` carries what is said of all its structs and enums. What is asked is what the program reaches from its own functions and from the default values and annotations of its types, not the names it writes: a method of its own named `method` asks nothing. The functions of the runtime say what they need with `@Needs { what: Need.Methods }` written before them in `std.reflect`, which the compiler reads.
+**What it costs.** A program carries what it says of types only for the types it asks `typeOf` of, and the types they are made of: one that asks nothing carries nothing. The default values and the annotations are made by small functions of their own, run when they are asked for. The methods are told only to a program that asks for them (`methods()`, `method(name)`, `traits()`), with a small function for each that calls it, which keeps the method in the program. `reader()`, which `json.decode` calls, is the `fromJson` of a type that implements `json.Decode`, and nothing else. One that asks `typeOfValue` carries what is said of all its structs and enums. What is asked is what the program reaches from its own functions and from the default values and annotations of its types, not the names it writes: a method of its own named `method` asks nothing. The functions of the runtime say what they need with `@Needs { what: Need.Methods }` written before them in `std.reflect`, which the compiler reads.
 
 **Is it reflection?** It is less than the reflection of Java or Go. A type is asked for by its name in the code, `typeOf<T>()`, and only those types and what they are made of are known when the program runs; a value tells the type it was made of (`typeOfValue`), type arguments included. Nothing can be added to a type, and a `priv` field is neither read nor written. What a program does with what it learns, `json.decode` for one, is Qoqi like any other.
 

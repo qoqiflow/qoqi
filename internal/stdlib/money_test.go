@@ -167,8 +167,8 @@ func TestMoneyIsATrait(t *testing.T) {
 	}
 }
 
-// An amount is written to JSON and read from it as its amount; its
-// currency is its type.
+// An amount is written to JSON with its currency, through json.Encode
+// and json.Decode, and read back only in that currency.
 func TestMoneyAsJson(t *testing.T) {
 	expect(t, moneyImports+`
 		struct Invoice { id: String; total: Xaf; lines: [Xaf]; }`, `
@@ -176,11 +176,23 @@ func TestMoneyAsJson(t *testing.T) {
 		let text = json.encode(invoice).stringify();
 		println(text);
 		let back = json.decode<Invoice>(text).expect("an invoice");
-		println(back.total == invoice.total, back.lines, json.decode<Usd>("{\"amount\": 1999}").expect("money"));
-		println(json.decode<Usd>("{\"amount\": 19.99}").reason());`,
-		`{"id":"A-1","total":{"amount":1500},"lines":[{"amount":1000},{"amount":500}]}`,
+		println(back.total == invoice.total, back.lines, json.decode<Usd>("{\"amount\": 1999, \"currency\": \"USD\"}").expect("money"));
+
+		// Known only as a Money, an amount still says its currency
+		let any: [Money] = [1.usd(), 2.xaf()];
+		println(json.encode(any));
+
+		println(json.decode<Usd>("{\"amount\": 19.99, \"currency\": \"USD\"}").reason());
+		println(json.decode<Usd>("{\"amount\": 1999, \"currency\": \"EUR\"}").reason());
+		println(json.decode<Usd>("{\"amount\": 1999}").reason());
+		println(json.decode<Invoice>("{\"id\": \"A\", \"total\": 5, \"lines\": []}").reason());`,
+		`{"id":"A-1","total":{"amount":1500,"currency":"XAF"},"lines":[{"amount":1000,"currency":"XAF"},{"amount":500,"currency":"XAF"}]}`,
 		"true [1000 XAF, 500 XAF] 19.99 USD",
-		"amount: expected Int, found 19.99",
+		`[{"amount":100,"currency":"USD"},{"amount":2,"currency":"XAF"}]`,
+		"expected the amount as a whole number of the smallest unit of USD, \"amount\": 1999",
+		"expected an amount in USD, found one in EUR",
+		"expected the currency of the amount, \"currency\": \"USD\"",
+		`total: expected an amount, {"amount": 1999, "currency": "XAF"}, found 5`,
 	)
 }
 

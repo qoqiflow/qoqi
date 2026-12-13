@@ -61,7 +61,7 @@ fn main() -> Int {
 
     println("to pay in Douala", due(total), "or in Paris", due(inEuros));
 
-    // An amount is data: its amount in JSON, its currency in its type
+    // An amount is data: its amount and its currency, in JSON
     println(json.encode(total).stringify());
 
     // Two currencies never mix: 1.eur() + 1.usd() does not compile

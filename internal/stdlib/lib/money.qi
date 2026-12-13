@@ -23,6 +23,8 @@
 import std.strings;
 import std.math;
 import std.ops.{Ordered, Equal, Show, Add, Subtract};
+import std.json;
+import std.json.{Json};
 
 // An amount of money in some currency. What a currency implements is
 // amount, currency and withAmount; the rest comes with the trait.
@@ -372,6 +374,20 @@ impl Money for Usd {
     }
 }
 
+// In JSON: {"amount": 1999, "currency": "USD"}, the amount in the
+// smallest unit.
+impl json.Encode for Usd {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Usd {
+    static fn fromJson(document: Json) -> Result<Usd, String> {
+        return Ok(Usd { amount: readJson(document, "USD")? });
+    }
+}
+
 impl Add for Usd {
     const fn plus(other: Usd) -> Usd {
         return Usd { amount: self.amount + other.amount };
@@ -419,6 +435,20 @@ impl Money for Eur {
 
     fn withAmount(amount: Int) -> Eur {
         return Eur { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "EUR"}, the amount in the
+// smallest unit.
+impl json.Encode for Eur {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Eur {
+    static fn fromJson(document: Json) -> Result<Eur, String> {
+        return Ok(Eur { amount: readJson(document, "EUR")? });
     }
 }
 
@@ -472,6 +502,20 @@ impl Money for Gbp {
     }
 }
 
+// In JSON: {"amount": 1999, "currency": "GBP"}, the amount in the
+// smallest unit.
+impl json.Encode for Gbp {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Gbp {
+    static fn fromJson(document: Json) -> Result<Gbp, String> {
+        return Ok(Gbp { amount: readJson(document, "GBP")? });
+    }
+}
+
 impl Add for Gbp {
     const fn plus(other: Gbp) -> Gbp {
         return Gbp { amount: self.amount + other.amount };
@@ -519,6 +563,20 @@ impl Money for Jpy {
 
     fn withAmount(amount: Int) -> Jpy {
         return Jpy { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "JPY"}, the amount in the
+// smallest unit.
+impl json.Encode for Jpy {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Jpy {
+    static fn fromJson(document: Json) -> Result<Jpy, String> {
+        return Ok(Jpy { amount: readJson(document, "JPY")? });
     }
 }
 
@@ -572,6 +630,20 @@ impl Money for Chf {
     }
 }
 
+// In JSON: {"amount": 1999, "currency": "CHF"}, the amount in the
+// smallest unit.
+impl json.Encode for Chf {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Chf {
+    static fn fromJson(document: Json) -> Result<Chf, String> {
+        return Ok(Chf { amount: readJson(document, "CHF")? });
+    }
+}
+
 impl Add for Chf {
     const fn plus(other: Chf) -> Chf {
         return Chf { amount: self.amount + other.amount };
@@ -619,6 +691,20 @@ impl Money for Cad {
 
     fn withAmount(amount: Int) -> Cad {
         return Cad { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "CAD"}, the amount in the
+// smallest unit.
+impl json.Encode for Cad {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Cad {
+    static fn fromJson(document: Json) -> Result<Cad, String> {
+        return Ok(Cad { amount: readJson(document, "CAD")? });
     }
 }
 
@@ -674,6 +760,20 @@ impl Money for Xaf {
     }
 }
 
+// In JSON: {"amount": 1999, "currency": "XAF"}, the amount in the
+// smallest unit.
+impl json.Encode for Xaf {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Xaf {
+    static fn fromJson(document: Json) -> Result<Xaf, String> {
+        return Ok(Xaf { amount: readJson(document, "XAF")? });
+    }
+}
+
 impl Add for Xaf {
     const fn plus(other: Xaf) -> Xaf {
         return Xaf { amount: self.amount + other.amount };
@@ -723,6 +823,20 @@ impl Money for Xof {
 
     fn withAmount(amount: Int) -> Xof {
         return Xof { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "XOF"}, the amount in the
+// smallest unit.
+impl json.Encode for Xof {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Xof {
+    static fn fromJson(document: Json) -> Result<Xof, String> {
+        return Ok(Xof { amount: readJson(document, "XOF")? });
     }
 }
 
@@ -855,6 +969,38 @@ fn written(amount: Int, places: Int, thousands: String, point: String) -> String
 
     let cents = (amount.abs() % size).toString();
     return sign + grouped + point + "0".repeat(places - cents.len()) + cents;
+}
+
+// --- JSON ---
+
+// An amount as JSON: its amount in the smallest unit, and its currency.
+fn writeJson(amount: Money) -> Json {
+    return json.object().int("amount", amount.amount()).text("currency", amount.currency()).done();
+}
+
+// The amount of a document written by writeJson, in a currency: one in
+// another currency is refused, and so is one that does not say which.
+fn readJson(document: Json, currency: String) -> Result<Int, String> {
+    let given = document.get("currency")?.text();
+    let amount = document.get("amount")?.int();
+
+    if document.fields() == null {
+        return Err("expected an amount, {\"amount\": 1999, \"currency\": \"${currency}\"}, found ${document}");
+    }
+
+    if given == null {
+        return Err("expected the currency of the amount, \"currency\": \"${currency}\"");
+    }
+
+    if given != currency {
+        return Err("expected an amount in ${currency}, found one in ${given}");
+    }
+
+    if amount == null {
+        return Err("expected the amount as a whole number of the smallest unit of ${currency}, \"amount\": 1999");
+    }
+
+    return Ok(amount);
 }
 
 // --- Exact arithmetic ---

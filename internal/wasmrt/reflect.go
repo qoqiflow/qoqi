@@ -170,6 +170,20 @@ func init() {
 			}
 			return m.funcsNamed(names)
 		},
+		// readersOf(code): what reads a value of the type from JSON, its
+		// fromJson of std.json.Decode, alone in the array; [] for a type
+		// that does not read itself, or that the program does not look at
+		"std.reflect.readersOf": func(m *Machine, args []uint64) (uint64, error) {
+			code, err := m.textArg(args, 0)
+			if err != nil {
+				return 0, err
+			}
+			var names []string
+			if decl := m.res.Types[code]; decl != nil && decl.Looked && decl.Reader != "" {
+				names = append(names, decl.Reader)
+			}
+			return m.funcsNamed(names)
+		},
 		// annotationMakers(code, i): what makes the annotations of the
 		// i-th field, or of the type itself for -1
 		"std.reflect.annotationMakers": func(m *Machine, args []uint64) (uint64, error) {
