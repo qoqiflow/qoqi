@@ -47,16 +47,16 @@ $ qoqi diff shop
 
 A deploy is served at once, with no restart: what runs ends its turn, instances that wait move to it at once when it would have done what they did, and the others at their next stage; the deploy says which stay, and why ([versions](../concepts/versioning.md)). `--dry` says it before. Commit the `flow.lock` it writes. `qoqi deploy shop/ --watch` deploys again on every save, for development.
 
-## Upgrading qoqi when the bytecode format changes
+## Upgrading qoqi when the format of programs changes
 
-The store keeps the bytecode of each version deployed, in the format of the qoqi that compiled it. A qoqi reads one format: when a release changes it, as format 12 did after format 11, which the releases up to v0.2.6 wrote, the programs deployed before are deployed again with the new qoqi. Nothing of their instances is lost on the way.
+The store keeps each version deployed as the qoqi that compiled it wrote it: its IR, in format `qoqi.ir/1`, since v0.4.0, and bytecode before. A qoqi reads one format: when a release changes it, as v0.4.0 did, the programs deployed before are deployed again with the new qoqi. Nothing of their instances is lost on the way.
 
 1.  Stop the daemon.
 2.  Install the new `qoqi`, on the machine of the daemon and on those that deploy.
 3.  Start the daemon. It serves the programs it reads, and holds each of the others, saying so in its journal, `logs/daemon.log`:
 
     ```text
-    qoqi: main was deployed with bytecode format 11, which this qoqi does not read: deploy it again (qoqi deploy); its 96 instances alive wait until then, and nothing of theirs is lost
+    qoqi: main was deployed as bytecode, which this qoqi does not read: deploy it again (qoqi deploy); its 96 instances alive wait until then, and nothing of theirs is lost
     ```
 
     The instances of a program held are **set aside**: neither run nor failed, they keep what they did and wait. `qoqi ls`, `qoqi show` and the console show each as `aside`, with why. Meanwhile, a message sent to one of them is refused, with why, and a provider that calls the address of one of its inboxes is answered `503`, to call again later.
@@ -72,7 +72,7 @@ The store keeps the bytecode of each version deployed, in the format of the qoqi
     $ qoqi deploy main.qi
     ```
 
-    Each instance set aside is played again from its last stage in the version deployed, as at any deploy ([versions](../concepts/versioning.md)), against the stages the `flow.lock` of the version before keeps, since its bytecode cannot be read; one that has passed no stage, from its start. Each that the new version does as it did moves to it and goes on. One that it would not, a step asked for something else (`F0102`) or a message not taken again, stays aside and says why; a later deploy that does as it did takes it up. An instance that stays never makes a deploy fail; a version that changes a stage with no migrate fn is refused while instances are there, as at any deploy.
+    Each instance set aside is played again from its last stage in the version deployed, as at any deploy ([versions](../concepts/versioning.md)), against the stages the `flow.lock` of the version before keeps, since the program it ran cannot be read; one that has passed no stage, from its start. Each that the new version does as it did moves to it and goes on. One that it would not, a step asked for something else (`F0102`) or a message not taken again, stays aside and says why; a later deploy that does as it did takes it up. An instance that stays never makes a deploy fail; a version that changes a stage with no migrate fn is refused while instances are there, as at any deploy.
 
 5.  Check with `qoqi ls`: no instance is `aside` any more.
 
