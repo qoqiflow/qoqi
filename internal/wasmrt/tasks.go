@@ -48,13 +48,14 @@ type task struct {
 	name     string // "0", "0/task#2", "step <key>": what the keys of steps hold
 	children int    // the tasks it started, for their names
 	hook     *hookRun
-	step     *stepRun // a step run for the runtime of flows
-	ctx      *stepCtx // the step it runs, or one of its tasks
-	answer   vm.Value // what $step_answer gives
-	skip     bool     // taken up at a stage: the call that passes it is not the hook's
-	waiting  string   // the native it waits in, while it does: "suspendFor", "step"
-	real     bool     // it waits for the time of the world, not the program's clock
-	behind   bool     // it waits for the world in the background
+	step     *stepRun                       // a step run for the runtime of flows
+	then     func(result uint64, err error) // a call of the host's (Host.Call): what came of it
+	ctx      *stepCtx                       // the step it runs, or one of its tasks
+	answer   vm.Value                       // what $step_answer gives
+	skip     bool                           // taken up at a stage: the call that passes it is not the hook's
+	waiting  string                         // the native it waits in, while it does: "suspendFor", "step"
+	real     bool                           // it waits for the time of the world, not the program's clock
+	behind   bool                           // it waits for the world in the background
 }
 
 type scheduler struct {
@@ -133,6 +134,22 @@ func (m *Machine) loop() (vm.Value, error) {
 			continue
 		}
 		end, value, err := m.slice(s, t)
+		if t.then != nil && end != sliceParked {
+			// A call of the host's: what came of it is the host's
+			switch end {
+			case sliceEnded:
+				t.then(value, nil)
+			case sliceFailed:
+				t.then(0, err)
+			default:
+				return vm.NewNull(), err
+			}
+			m.ended(s, t, nil)
+			if s.over() {
+				return m.finish(s, s.result)
+			}
+			continue
+		}
 		if t.step != nil && end != sliceParked {
 			// A step run for the runtime of flows: what came of it is the
 			// runtime's, not a failure of the program's
