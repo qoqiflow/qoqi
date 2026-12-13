@@ -123,6 +123,9 @@ Value join_texts(Value a, Value b) {
 	if (total < ROPE_MIN) {
 		return concat(string_of(a), string_of(b));
 	}
+	if (!gc_fits((u64)((String *)ha)->len + ((String *)hb)->len)) {
+		return 0;
+	}
 	if (!gc_room(sizeof(Rope))) {
 		return signal_gc();
 	}

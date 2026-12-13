@@ -208,6 +208,7 @@ void *memmove(void *dst, const void *src, unsigned long n);
 // heap.c
 void *gc_alloc(u32 type, u32 bytes);
 int gc_room(u32 bytes);
+int gc_fits(u64 bytes);
 void gc_pin(Value v);
 void gc_unpin(u32 n);
 void rt_inhibit(u32 on);
@@ -237,7 +238,6 @@ const char *type_name(Value v, u32 *len);
 Value fail(u32 kind, const char *msg);
 Value failf(u32 kind, const char *fmt, ...);
 Value signal_gc(void);
-void fail_where_collected(u32 kind, const char *msg, u32 used, u32 wanted, u32 limit);
 
 // text.c
 typedef struct {

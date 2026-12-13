@@ -23,7 +23,7 @@ import (
 )
 
 func init() {
-	if os.Getenv("QOQI_BACKEND") == "wasm" {
+	if os.Getenv("QOQI_BACKEND") != "vm" {
 		Use()
 	}
 }
