@@ -281,6 +281,13 @@ func (c *Checker) checkMethodCall(e *ast.CallExpr, member *ast.MemberExpr, expec
 			c.info.Types[member] = ft
 			return c.checkArgs(e, ft)
 		}
+		if decl := c.traits[t.Name]; decl != nil {
+			for _, m := range decl.Methods {
+				if m.Static && m.Name == member.Name {
+					return fail("'%s' is a static fn of trait %s: it is called on a type that implements it, Type.%s(...), not on a value", member.Name, t, member.Name)
+				}
+			}
+		}
 		return fail("trait %s has no method '%s'", t, member.Name)
 
 	case *UnionType:

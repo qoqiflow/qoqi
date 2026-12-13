@@ -946,7 +946,16 @@ func (p *Parser) parseTraitDecl() *ast.TraitDecl {
 
 	p.expect(token.LBRACE, "'{'")
 	for !p.at(token.RBRACE) {
-		decl.Methods = append(decl.Methods, p.parseFnDecl(true))
+		// static fn fromJson(...) -> Self: a function each type that
+		// implements the trait has, called on the type
+		static := false
+		if p.at(token.IDENT) && p.cur().Literal == "static" && p.peekAt(1).Type == token.FN {
+			p.next()
+			static = true
+		}
+		method := p.parseFnDecl(true)
+		method.Static = static
+		decl.Methods = append(decl.Methods, method)
 	}
 	p.expect(token.RBRACE, "'}'")
 	return decl
