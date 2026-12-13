@@ -10,8 +10,7 @@ import (
 // Casts and tests of types the runtime leaves to the host: those of
 // functions, those of generic types, whose values carry their type
 // arguments or are told by what they hold, and the messages of the casts
-// that fail. The rules are the VM's (internal/vm/cast.go): a descriptor
-// is parsed once, and asked of the values themselves, in the program's
+// that fail. A descriptor is parsed once, and asked of the values themselves, in the program's
 // memory.
 
 // castType is a parsed cast descriptor.
@@ -737,8 +736,7 @@ func withArticle(name string) string {
 }
 
 // selfType is the type of a test written in a method compiled for any
-// type of a generic struct or enum, for the value it is called on (see
-// internal/vm/cast.go).
+// type of a generic struct or enum, for the value it is called on.
 func (c *caster) selfType(descriptor string, self uint64) (*castType, error) {
 	_, code, ok := strings.Cut(strings.TrimPrefix(descriptor, "#"), "=")
 	if !ok || !strings.HasPrefix(descriptor, "#") {

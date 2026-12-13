@@ -7,7 +7,7 @@
 // repository. To let the machine search for new inputs:
 //
 //	go test ./test/fuzz -run '^$' -fuzz FuzzSource -fuzztime 60s
-//	go test ./test/fuzz -run '^$' -fuzz FuzzBytecode -fuzztime 60s
+//	go test ./test/fuzz -run '^$' -fuzz FuzzProgram -fuzztime 60s
 //
 // An input that makes one fail is saved under testdata/fuzz, and is run
 // with the others from then on.
@@ -22,11 +22,11 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/memguard"
 	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/sandbox"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // TestMain guards every process of a search, of which there are several
@@ -71,7 +71,7 @@ func run(t *testing.T, prog *program.Program) (string, error) {
 	if sandbox.Broke(err) {
 		t.Fatalf("the machine failed:\n%v", err)
 	}
-	if vm.IsInterrupted(err) {
+	if core.IsInterrupted(err) {
 		// Steps bound what a program computes. One that had to be stopped
 		// by the clock was kept busy by something they do not count
 		t.Fatalf("the program was still running after %v, within its steps:\n%v", limits.Time, err)
@@ -182,19 +182,19 @@ func TestSandboxHoldsAProgramIn(t *testing.T) {
 
 	cases := []struct {
 		name, src string
-		kind      vm.ErrorKind
+		kind      core.ErrorKind
 		wrote     string
 	}{
-		{"a loop without end", `fn main() -> Int { let n = 0; while n >= 0 { n = (n + 1) % 10; } return n; }`, vm.KindBudget, ""},
-		{"calls without end", `fn f(n: Int) -> Int { return f(n + 1) + 1; } fn main() -> Int { return f(0); }`, vm.KindDepth, ""},
-		{"a loop of calls", `fn f(n: Int) -> Int { return n; } fn main() -> Int { let n = 0; while n >= 0 { n = f(n); } return n; }`, vm.KindBudget, ""},
+		{"a loop without end", `fn main() -> Int { let n = 0; while n >= 0 { n = (n + 1) % 10; } return n; }`, core.KindBudget, ""},
+		{"calls without end", `fn f(n: Int) -> Int { return f(n + 1) + 1; } fn main() -> Int { return f(0); }`, core.KindDepth, ""},
+		{"a loop of calls", `fn f(n: Int) -> Int { return n; } fn main() -> Int { let n = 0; while n >= 0 { n = f(n); } return n; }`, core.KindBudget, ""},
 		{"memory without end", `fn main() -> Int { let xs: [String] = []; let n = 0; while n >= 0 { xs.push("item " + toString(n)); n += 1; } return n; }`, "", ""},
 		{"output without end", `fn main() -> Int { for i in 0..100000 { println("line", i); } return 0; }`, "", "line 0\nline 1\n"},
-		{"removing a file", `import std.io; fn main() -> Int { println("before"); io.remove("` + marker + `"); println("after"); return 0; }`, vm.KindLibrary, "before\n"},
-		{"reading a file", `import std.io; fn main() -> Int { println(io.readFile("` + marker + `")); return 0; }`, vm.KindLibrary, ""},
-		{"running a program", `import std.os; fn main() -> Int { os.run("rm", ["` + marker + `"]); return 0; }`, vm.KindLibrary, ""},
-		{"sleeping", `import std.time; fn main() -> Int { wait time.after(600000.milliseconds()); return 0; }`, vm.KindLibrary, ""},
-		{"leaving", `import std.os; fn main() -> Int { os.exit(3); return 0; }`, vm.KindLibrary, ""},
+		{"removing a file", `import std.io; fn main() -> Int { println("before"); io.remove("` + marker + `"); println("after"); return 0; }`, core.KindLibrary, "before\n"},
+		{"reading a file", `import std.io; fn main() -> Int { println(io.readFile("` + marker + `")); return 0; }`, core.KindLibrary, ""},
+		{"running a program", `import std.os; fn main() -> Int { os.run("rm", ["` + marker + `"]); return 0; }`, core.KindLibrary, ""},
+		{"sleeping", `import std.time; fn main() -> Int { wait time.after(600000.milliseconds()); return 0; }`, core.KindLibrary, ""},
+		{"leaving", `import std.os; fn main() -> Int { os.exit(3); return 0; }`, core.KindLibrary, ""},
 		{"computing", `import std.strings; import std.math; fn main() -> Int { println("ok".upper(), 2.max(3)); return 0; }`, "", "OK 3\n"},
 	}
 	for _, c := range cases {
@@ -213,9 +213,9 @@ func TestSandboxHoldsAProgramIn(t *testing.T) {
 			if strings.Contains(out, "after") || strings.Contains(out, "still here") {
 				t.Errorf("the program got through: %q", out)
 			}
-			switch failure, _ := err.(*vm.RuntimeError); {
+			switch failure, _ := err.(*core.RuntimeError); {
 			case c.kind == "" && c.name == "memory without end":
-				if failure == nil || (failure.Kind != vm.KindMemory && failure.Kind != vm.KindBudget) {
+				if failure == nil || (failure.Kind != core.KindMemory && failure.Kind != core.KindBudget) {
 					t.Errorf("expected it to run out of memory or of steps, got %v", err)
 				}
 			case c.kind == "":

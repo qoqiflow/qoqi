@@ -6,11 +6,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
 )
 
-// Tasks, as internal/vm/task.go has them: one runs at a time, until it
+// Tasks: one runs at a time, until it
 // has to wait; then the next that can go on does. Here a task waits by
 // unwinding (R_YIELD): its frames are put aside in the runtime, and taken
 // back to rewind it when its turn comes. The order tasks get the turn in
@@ -42,7 +42,7 @@ type task struct {
 
 	until   int64 // when the clock wakes it (suspendFor): ms since 1970, 0 for never
 	waiters []*task
-	failure *vm.RuntimeError
+	failure *core.RuntimeError
 	stack   []int // where it waits, innermost first
 
 	name     string // "0", "0/task#2", "step <key>": what the keys of steps hold
@@ -51,7 +51,7 @@ type task struct {
 	step     *stepRun                       // a step run for the runtime of flows
 	then     func(result uint64, err error) // a call of the host's (Host.Call): what came of it
 	ctx      *stepCtx                       // the step it runs, or one of its tasks
-	answer   vm.Value                       // what $step_answer gives
+	answer   core.Value                     // what $step_answer gives
 	skip     bool                           // taken up at a stage: the call that passes it is not the hook's
 	waiting  string                         // the native it waits in, while it does: "suspendFor", "step"
 	real     bool                           // it waits for the time of the world, not the program's clock
@@ -89,7 +89,7 @@ const (
 )
 
 // schedule runs main, and the tasks it starts, to the end of the program.
-func (m *Machine) schedule(entry string, args []uint64) (vm.Value, error) {
+func (m *Machine) schedule(entry string, args []uint64) (core.Value, error) {
 	m.newScheduler(entry, args)
 	return m.loop()
 }
@@ -107,18 +107,18 @@ func (m *Machine) newScheduler(entry string, args []uint64) *scheduler {
 }
 
 // loop passes the turn around until the program ends, or is frozen.
-func (m *Machine) loop() (vm.Value, error) {
+func (m *Machine) loop() (core.Value, error) {
 	s := m.sched
 	for {
 		t, err := m.next(s)
 		if err != nil {
-			return vm.NewNull(), err
+			return core.NewNull(), err
 		}
 		if t == nil {
 			if s.over() {
 				return m.finish(s, s.result)
 			}
-			return vm.NewNull(), m.deadlock(s)
+			return core.NewNull(), m.deadlock(s)
 		}
 		if t.step != nil && t.step.call.elsewhere != nil {
 			s.running = t
@@ -126,7 +126,7 @@ func (m *Machine) loop() (vm.Value, error) {
 			fatal := t.step.done(v, err)
 			m.ended(s, t, nil)
 			if fatal != nil {
-				return vm.NewNull(), fatal
+				return core.NewNull(), fatal
 			}
 			if s.over() {
 				return m.finish(s, s.result)
@@ -142,7 +142,7 @@ func (m *Machine) loop() (vm.Value, error) {
 			case sliceFailed:
 				t.then(0, err)
 			default:
-				return vm.NewNull(), err
+				return core.NewNull(), err
 			}
 			m.ended(s, t, nil)
 			if s.over() {
@@ -160,10 +160,10 @@ func (m *Machine) loop() (vm.Value, error) {
 			case m.exit != nil:
 				err, m.exit = m.exit, nil
 			default:
-				return vm.NewNull(), err
+				return core.NewNull(), err
 			}
 			if err := m.stepEnded(s, t, value, err); err != nil {
-				return vm.NewNull(), err
+				return core.NewNull(), err
 			}
 			if s.over() {
 				return m.finish(s, s.result)
@@ -183,15 +183,15 @@ func (m *Machine) loop() (vm.Value, error) {
 			m.ended(s, t, nil)
 		case sliceFailed:
 			if t == s.main {
-				return vm.NewNull(), err
+				return core.NewNull(), err
 			}
-			failure, _ := err.(*vm.RuntimeError)
+			failure, _ := err.(*core.RuntimeError)
 			if failure != nil {
 				failure.Stack = withoutStart(failure.Stack)
 			}
 			m.ended(s, t, failure)
 		case sliceLeft:
-			return vm.NewNull(), err
+			return core.NewNull(), err
 		}
 		if s.over() {
 			return m.finish(s, s.result)
@@ -389,7 +389,7 @@ func (m *Machine) slice(s *scheduler, t *task) (sliceEnd, uint64, error) {
 			}
 			return sliceLeft, 0, fmt.Errorf("the program ended")
 		default:
-			return sliceLeft, 0, &vm.RuntimeError{Kind: vm.KindInternal, Message: fmt.Sprintf("the program unwound for reason %d, which this host does not handle", m.u32(addrReason))}
+			return sliceLeft, 0, &core.RuntimeError{Kind: core.KindInternal, Message: fmt.Sprintf("the program unwound for reason %d, which this host does not handle", m.u32(addrReason))}
 		}
 	}
 }
@@ -400,7 +400,7 @@ func (m *Machine) trace() []int {
 }
 
 // ended is a task that has ended, how it failed if it did.
-func (m *Machine) ended(s *scheduler, t *task, failure *vm.RuntimeError) {
+func (m *Machine) ended(s *scheduler, t *task, failure *core.RuntimeError) {
 	t.status = taskEnded
 	t.failure = failure
 	s.others--
@@ -417,7 +417,7 @@ func (m *Machine) ended(s *scheduler, t *task, failure *vm.RuntimeError) {
 
 // finish is how the program went once main and every task have ended: a
 // task that failed with nobody to take its failure fails the program.
-func (m *Machine) finish(s *scheduler, result uint64) (vm.Value, error) {
+func (m *Machine) finish(s *scheduler, result uint64) (core.Value, error) {
 	var lost *task
 	for _, t := range s.tasks {
 		if t.failure != nil && (lost == nil || t.id < lost.id) {
@@ -425,9 +425,9 @@ func (m *Machine) finish(s *scheduler, result uint64) (vm.Value, error) {
 		}
 	}
 	if lost != nil {
-		return vm.NewNull(), lost.failure
+		return core.NewNull(), lost.failure
 	}
-	return vm.Value(result), nil
+	return m.Out(result)
 }
 
 func (m *Machine) wakeUp(s *scheduler, t *task) {
@@ -459,7 +459,7 @@ func (m *Machine) deadlock(s *scheduler) error {
 	}
 	sort.Slice(waiting, func(i, j int) bool { return waiting[i].id < waiting[j].id })
 	if len(waiting) == 0 {
-		return &vm.RuntimeError{Kind: vm.KindDeadlock, Message: "deadlock: the task waits for something no other task is left to do"}
+		return &core.RuntimeError{Kind: core.KindDeadlock, Message: "deadlock: the task waits for something no other task is left to do"}
 	}
 	at := s.lastPark
 	if at == nil || at.status != taskWaiting {
@@ -473,11 +473,11 @@ func (m *Machine) deadlock(s *scheduler) error {
 	for len(stack) > 1 && strings.HasPrefix(stack[0].File, "<std>/") {
 		stack = stack[1:]
 	}
-	return &vm.RuntimeError{Kind: vm.KindDeadlock, Message: message, Stack: stack}
+	return &core.RuntimeError{Kind: core.KindDeadlock, Message: message, Stack: stack}
 }
 
 // withoutStart leaves out the library starting a task (std.task.start).
-func withoutStart(stack []vm.StackFrame) []vm.StackFrame {
+func withoutStart(stack []core.StackFrame) []core.StackFrame {
 	for len(stack) > 1 && stack[len(stack)-1].File == "<std>/task.qi" {
 		stack = stack[:len(stack)-1]
 	}

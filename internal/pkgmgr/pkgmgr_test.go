@@ -10,7 +10,7 @@ import (
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/memguard"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 )
 
 func TestMain(m *testing.M) {
@@ -38,9 +38,9 @@ func execute(t *testing.T, src string) string {
 	t.Helper()
 	result := compile(t, src)
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
-	if _, err := machine.Exec(result.Chunk); err != nil {
+	if _, err := machine.Exec(result.Program); err != nil {
 		t.Fatalf("runtime error: %v\n%s", err, out.String())
 	}
 	return out.String()

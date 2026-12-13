@@ -1,0 +1,5 @@
+[ERROR] R0007: std.strings.replace: the text to replace is empty
+  --> same.qi:3:18 in function 'main'
+   |
+ 3 |     println("abc".replace("", "x"));
+   |                  ^^^^^^^^ 

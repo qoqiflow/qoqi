@@ -1,0 +1,5 @@
+[ERROR] R0007: std.strings.substring: range -1..3 is outside a text of 3 characters
+  --> same.qi:8:31 in function 'main'
+   |
+ 8 |             println(s.len(), s.substring(s.len() - 4, s.len()));
+   |                               ^^^^^^^^^^ 

@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/core"
 )
 
 // ErrStageGone is a stopped instance whose stage the newest version has
@@ -120,7 +120,7 @@ func (r *Runtime) backToStage(inst, w *Instance) (*Instance, error) {
 	w.Giving = copyDrawn(w.Drawn)
 	for task, left := range inst.Giving {
 		if w.Giving == nil {
-			w.Giving = map[string][]vm.Drawn{}
+			w.Giving = map[string][]core.Drawn{}
 		}
 		w.Giving[task] = append(w.Giving[task], left...)
 	}
@@ -377,8 +377,8 @@ func (r *Runtime) AnswerByHand(id, key string, value json.RawMessage, nothing bo
 	}
 	data := []byte(value)
 	if r.Boundary != nil && sent {
-		read := r.Boundary.Answer(a.Step, a.Undo, vm.Answer{Outcome: vm.Answered, Value: value})
-		if read.Outcome != vm.Answered {
+		read := r.Boundary.Answer(a.Step, a.Undo, core.Answer{Outcome: core.Answered, Value: value})
+		if read.Outcome != core.Answered {
 			return fmt.Errorf("%s", read.Reason)
 		}
 		data = read.Value

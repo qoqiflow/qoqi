@@ -14,8 +14,9 @@ import (
 	"testing"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 )
 
 func newListener() (net.Listener, error) {
@@ -222,7 +223,7 @@ func TestExit(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			out, err := run(t, "import std.os;\nimport std.arrays;\nimport std.result.{attempt, guard};", c.body, "")
-			status, asked := vm.ExitCode(err)
+			status, asked := core.ExitCode(err)
 			if !asked || status != c.status || out != c.printed {
 				t.Errorf("expected status %d after printing %q, got %v (%v) after %q", c.status, c.printed, status, err, out)
 			}
@@ -853,9 +854,9 @@ func TestSet(t *testing.T) {
 		t.Fatalf("unexpected diagnostic:\n%s", d.String())
 	}
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
-	if _, err := machine.Exec(result.Chunk); err != nil {
+	if _, err := machine.Exec(result.Program); err != nil {
 		t.Fatalf("runtime error: %v", err)
 	}
 	want := `2 false true true false ["a", "b"]
@@ -932,9 +933,9 @@ func TestMoreArraysAndDict(t *testing.T) {
 		t.Fatalf("unexpected diagnostic:\n%s", d.String())
 	}
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
-	if _, err := machine.Exec(result.Chunk); err != nil {
+	if _, err := machine.Exec(result.Program); err != nil {
 		t.Fatalf("runtime error: %v", err)
 	}
 	want := `["ada", "bob", "alan", "grace"] ["ada", "alan", "bob", "grace"]
@@ -979,9 +980,9 @@ func serve(t *testing.T, imports, body string, client func(base string)) string 
 	wait.Add(1)
 	go func() {
 		defer wait.Done()
-		machine := vm.NewVM()
+		machine := runtest.NewRunner(t)
 		machine.SetOutput(io.MultiWriter(&out, writer))
-		if _, err := machine.Exec(result.Chunk); err != nil {
+		if _, err := machine.Exec(result.Program); err != nil {
 			t.Errorf("the server stopped: %v", err)
 		}
 		writer.Close()
@@ -1322,9 +1323,9 @@ func TestLibraryUnderMemoryPressure(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	machine := vm.NewVMWithHeapSize(3 << 20)
+	machine := runtest.NewRunnerWithHeap(t, 3<<20)
 	machine.SetOutput(&out)
-	if _, err := machine.Exec(result.Chunk); err != nil {
+	if _, err := machine.Exec(result.Program); err != nil {
 		t.Fatalf("runtime error: %v", err)
 	}
 	if out.String() != "36040\n" {
@@ -1360,10 +1361,10 @@ func TestProgramArguments(t *testing.T) {
 		t.Fatalf("unexpected diagnostic:\n%s", d.String())
 	}
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
 	machine.SetArgs([]string{dir, "in.txt", "--verbose"})
-	if _, err := machine.Exec(result.Chunk); err != nil {
+	if _, err := machine.Exec(result.Program); err != nil {
 		t.Fatalf("runtime error: %v", err)
 	}
 	if out.String() != "3 7\n" {
@@ -1437,9 +1438,9 @@ func TestOps(t *testing.T) {
 		t.Fatalf("unexpected diagnostic:\n%s", d.String())
 	}
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
-	if _, err := machine.Exec(result.Chunk); err != nil {
+	if _, err := machine.Exec(result.Program); err != nil {
 		t.Fatalf("runtime error: %v", err)
 	}
 	want := `-1 1 0 1 -1 0

@@ -663,7 +663,7 @@ fn both<T: Ordered + Show>(item: T) -> String { return item.show(); }
 			if !errs.HasErrors() {
 				t.Fatal("expected a diagnostic, got none")
 			}
-			if result.Chunk != nil {
+			if result.Program != nil {
 				t.Error("expected no bytecode for a rejected program")
 			}
 			d := errs.Diagnostics[0]
@@ -778,9 +778,9 @@ func TestMethodsOfBuiltinTypesNeedNoImport(t *testing.T) {
 	if errs.HasErrors() {
 		t.Fatalf("unexpected diagnostics: %v", errs.Diagnostics)
 	}
-	for _, proto := range result.Chunk.Prototypes {
-		if strings.HasPrefix(proto.Name, "std.") {
-			t.Errorf("expected nothing of the library in a program that uses none of it, found %s", proto.Name)
+	for _, fn := range result.IR.Functions {
+		if strings.HasPrefix(fn.Name, "std.") {
+			t.Errorf("expected nothing of the library in a program that uses none of it, found %s", fn.Name)
 		}
 	}
 

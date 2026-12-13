@@ -68,20 +68,17 @@ test-unit:
 test-e2e:
 	@$(GO) test -timeout $(TEST_TIMEOUT) ./test/e2e ./test/fuzz ./test/bench ./test/deploy
 
-# The race detector also checks every conversion of a number into a
-# pointer, which is how the VM keeps its objects in its values: that
-# check is turned off, the rest is what is wanted.
 test-race:
-	@$(GO) test -race -gcflags=all=-d=checkptr=0 -timeout 900s ./internal/vm ./internal/stdlib ./internal/memguard ./internal/flowrt ./internal/flowtest ./internal/flowd ./pkg/... ./test/e2e
+	@$(GO) test -race -timeout 900s ./internal/wasmrt ./internal/natives ./internal/stdlib ./internal/memguard ./internal/flowrt ./internal/flowtest ./internal/flowd ./pkg/... ./test/e2e
 
 test: test-unit test-e2e
 
-# The virtual machine on its own, then whole programs (test/bench)
+# The machine on its own, then whole programs (test/bench)
 bench:
-	@$(GO) test ./internal/vm ./test/bench -run '^$$' -bench . -benchmem -timeout 600s
+	@$(GO) test ./internal/wasmrt ./test/bench -run '^$$' -bench . -benchmem -timeout 600s
 
-# Lets the machine look for inputs that break the compiler or the virtual
-# machine, a minute each. What it finds is kept under test/fuzz/testdata
+# Lets the machine look for inputs that break the compiler or the machine
+# programs run on, a minute each. What it finds is kept under test/fuzz/testdata
 # and run with the tests from then on.
 FUZZ_TIME := 60s
 

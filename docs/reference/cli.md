@@ -154,7 +154,7 @@ Writes what an application needs to carry out the steps of its queues: their typ
 | `qoqi test [--filter=words] [files or folders]` | Runs the tests: the functions `test...()` of the files `*_test.qi` |
 | `qoqi check [--json] [files or folders]` | Compiles without running and says what is wrong. `--json` for a CI step, an editor or an agent |
 | `qoqi fmt [--check] [files or folders]` | Formats `.qi` files in place; `--check` only says which would change |
-| `qoqi dump [file.qi] [--ir]` | What the compiler made of a program: its bytecode, or its intermediate form |
+| `qoqi dump [file.qi]` | What the compiler made of a program: its intermediate form |
 | `qoqi pkg <command>` | The packages of the project: `require`, `install`, `update`, `remove`, `show`, `why`, `outdated` ([packages](language/packages.md)) |
 | `qoqi lsp` | The language server, for an editor |
 | `qoqi version` | Which `qoqi` this is |

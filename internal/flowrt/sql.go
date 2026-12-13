@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/sqldb"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // SQL is a store in a database: a file of SQLite, or a server of
@@ -387,7 +387,7 @@ type row struct {
 	Result   json.RawMessage  `json:"result,omitempty"`
 	Stopped  string           `json:"stopped,omitempty"`
 	Phase    string           `json:"phase,omitempty"`
-	Undos    []vm.Undo        `json:"undos,omitempty"`
+	Undos    []core.Undo      `json:"undos,omitempty"`
 	Parent   string           `json:"parent,omitempty"`
 	Children []string         `json:"children,omitempty"`
 	Awaits   []string         `json:"awaits,omitempty"`
@@ -400,8 +400,8 @@ type row struct {
 	AtStage  *AtStage         `json:"atStage,omitempty"`
 	// Absent from what was written before values drawn were kept: such
 	// an instance is replayed with the time and random numbers new
-	Drawn  map[string][]vm.Drawn `json:"drawn,omitempty"`
-	Giving map[string][]vm.Drawn `json:"giving,omitempty"`
+	Drawn  map[string][]core.Drawn `json:"drawn,omitempty"`
+	Giving map[string][]core.Drawn `json:"giving,omitempty"`
 }
 
 func rowOf(inst *Instance) (string, error) {
@@ -690,7 +690,7 @@ func (s *SQL) Result(key string) (Kept, bool, error) {
 	if err != nil {
 		return Kept{}, false, err
 	}
-	var undos []vm.Undo
+	var undos []core.Undo
 	if undo != "" {
 		if err := json.Unmarshal([]byte(undo), &undos); err != nil {
 			return Kept{}, false, fmt.Errorf("what %s gave flow.undo: %v", key, err)

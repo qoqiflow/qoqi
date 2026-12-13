@@ -38,7 +38,7 @@
 For contributors: how it is built.
 
 *   [The runtime](internals/runtime.md): the daemon, the store, the life of an instance
-*   [The virtual machine](internals/vm.md), [memory](internals/memory-management.md), [calling convention](internals/calling-convention.md), [closures](internals/closures.md)
+*   [The WebAssembly backend](internals/wasm.md): how a program runs, its memory, its limits, freezing it
 *   [The compiler](internals/compilation/pipeline.md), one page per stage
 
 See also [CONTRIBUTING.md](../CONTRIBUTING.md) and, for an agent writing Qoqi, [llms.txt](../llms.txt).

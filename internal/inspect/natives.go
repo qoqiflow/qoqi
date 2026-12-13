@@ -5,13 +5,10 @@ import (
 	"strconv"
 
 	"github.com/qoqiflow/qoqi/internal/natives"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // The natives of the module std.compiler. As every native they hand back
 // simple things, texts in arrays; the module builds its structs from them.
-// Each is written once over its arguments, texts and numbers, and given
-// to both backends.
 
 // compilerNative answers with texts, or nothing (nil and no texts).
 type compilerNative struct {
@@ -95,23 +92,6 @@ func (c compilerNative) read(arg func(i int) (string, bool), num func(i int) (in
 func init() {
 	for name, c := range compilerNatives {
 		c := c
-		vm.RegisterNative("std.compiler."+name, len(c.args), func(machine *vm.VM, args []vm.Value) (vm.Value, error) {
-			s, n, err := c.read(func(i int) (string, bool) {
-				v, err := vm.ArgString(args, i)
-				return v, err == nil
-			}, func(i int) (int64, bool) {
-				v, err := vm.ArgInt(args, i)
-				return v, err == nil
-			})
-			if err != nil {
-				return vm.NewNull(), err
-			}
-			parts := c.fn(s, n)
-			if !c.texts {
-				return vm.NewNull(), nil
-			}
-			return machine.NewStringArray(parts)
-		})
 		natives.Register("std.compiler."+name, len(c.args), func(_ *natives.Context, args []natives.Value) (natives.Value, error) {
 			s, n, err := c.read(func(i int) (string, bool) {
 				v, ok := args[i].(string)

@@ -1,7 +1,6 @@
 // The natives of the standard library that work on what they are given,
 // in place, so cannot be run on a copy in the host: std.arrays, which
 // shortens an array, and std.dict, whose index is an object of its own.
-// (internal/vm/native_arrays.go, native_dict.go)
 #include "rt.h"
 
 static const char *FROZEN_ARRAY = "cannot change what a constant holds: it is the same value wherever the constant is used. Change a copy (arrays.copy, or a new struct)";

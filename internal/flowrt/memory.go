@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/sqldb"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // Store keeps instances and what their steps returned.
@@ -172,12 +172,12 @@ type Memory struct {
 // it gave flow.undo, and what it was asked, its arguments as data.
 type Kept struct {
 	Data  []byte
-	Undos []vm.Undo
+	Undos []core.Undo
 	Asked []byte
 }
 
 func (k Kept) copy() Kept {
-	return Kept{append([]byte(nil), k.Data...), append([]vm.Undo(nil), k.Undos...), append([]byte(nil), k.Asked...)}
+	return Kept{append([]byte(nil), k.Data...), append([]core.Undo(nil), k.Undos...), append([]byte(nil), k.Asked...)}
 }
 
 func NewMemory() *Memory {

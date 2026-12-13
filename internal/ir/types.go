@@ -69,7 +69,7 @@ type ParamDecl struct {
 // fields, or the values of its variants, hold, as codes in which $0, $1
 // stand for its type parameters ("[$0]", "?Nest<[$0]>"). Of a value whose
 // type arguments nothing says, what it holds is tested against the codes
-// these give for the type asked (see internal/vm/cast.go). Only what names a type
+// these give for the type asked (see internal/wasmrt/cast.go). Only what names a type
 // parameter is told.
 type HeldDecl struct {
 	Name     string
@@ -91,3 +91,12 @@ type HeldVariant struct {
 	Name   string
 	Values []HeldValue
 }
+
+// CallerTarget and CallerUntestable are what the function the compiler
+// writes to call a method answers of an argument it refuses, beside its
+// position (see compiler/reflect.go): the value the method is called on,
+// or a type no test tells.
+const (
+	CallerTarget     = -1
+	CallerUntestable = -2
+)

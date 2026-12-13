@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
 	"github.com/qoqiflow/qoqi/internal/program"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // trial is one instance under test.
@@ -43,7 +43,7 @@ type trial struct {
 // stepFn is a function of the test's machine that stands for a step: it
 // is given the step's arguments as data, and gives what it returned as
 // data, and what it noted with flow.undo.
-type stepFn func(given [][]byte) ([]byte, []vm.Undo, error)
+type stepFn func(given [][]byte) ([]byte, []core.Undo, error)
 
 const trialID = "trial"
 
@@ -68,7 +68,7 @@ func register(host any, t *trial) int64 {
 	return last
 }
 
-// Release forgets the trials of a machine done with (a *vm.VM or a
+// Release forgets the trials of a machine done with (a *core.VM or a
 // *wasmrt.Machine): a process that runs tests again and again, as the
 // daemon does for its console, keeps none.
 func Release(host any) {
@@ -116,7 +116,7 @@ func newTrial(prog *program.Program, out io.Writer, flow string, fields []byte, 
 			t.onceRuns[key]++
 		}
 	}
-	t.rt.Replace = map[string]func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error){}
+	t.rt.Replace = map[string]func(m flowrt.Machine, args []core.Value) (core.Value, []core.Undo, error){}
 	for name := range t.replaced {
 		t.replace(name)
 	}
@@ -138,18 +138,18 @@ func newTrial(prog *program.Program, out io.Writer, flow string, fields []byte, 
 // in the test's machine, on the step's arguments made over as data there.
 // What it gives flow.undo is the step's.
 func (t *trial) replace(step string) {
-	t.rt.Replace[step] = func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error) {
+	t.rt.Replace[step] = func(m flowrt.Machine, args []core.Value) (core.Value, []core.Undo, error) {
 		given := make([][]byte, len(args))
 		for i, arg := range args {
 			data, err := m.DataOf(arg)
 			if err != nil {
-				return vm.NewNull(), nil, err
+				return core.NewNull(), nil, err
 			}
 			given[i] = data
 		}
 		result, undos, err := t.replaced[step](given)
 		if err != nil {
-			return vm.NewNull(), nil, err
+			return core.NewNull(), nil, err
 		}
 		v, err := m.ValueOfData(result)
 		return v, undos, err

@@ -397,7 +397,7 @@ func (d *Daemon) compileDraft(name string, files map[string]string) (*compiler.R
 	errs := qerrors.NewHandler()
 	result := compiler.CompileOptions(src, root+"/"+entry, opts, errs)
 	checked.Problems = append(checked.Problems, problemsOf(errs, root)...)
-	if errs.HasErrors() || result == nil || result.Chunk == nil {
+	if errs.HasErrors() || result == nil || result.Program == nil {
 		return result, nil, checked, nil
 	}
 	checked.OK = true
@@ -617,7 +617,7 @@ func Format(text string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if value.IsInt() && value.AsInt() != 0 {
+	if n, ok := value.(int64); ok && n != 0 {
 		return "", errors.New("the program cannot be formatted as it is: check it first")
 	}
 	return out.String(), nil

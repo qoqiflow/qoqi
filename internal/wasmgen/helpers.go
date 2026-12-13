@@ -11,11 +11,15 @@ import "fmt"
 // out (a defer, in the IR's terms).
 
 const (
-	helperShow    = "$show"    // v as print writes it
-	helperText    = "$text"    // v as toString and "${v}" write it
-	helperEq      = "$equal"   // a == b
-	helperProtect = "$protect" // std.result.protect: run f, keeping a failure
-	HelperCall0   = "$call0"   // f(): what a task runs, called by the host
+	helperShow = "$show" // v as print writes it
+
+	// The host function the protect helper tells a failure to (see
+	// protectHelper)
+	hostProtectFailed = "$protect_failed"
+	helperText        = "$text"    // v as toString and "${v}" write it
+	helperEq          = "$equal"   // a == b
+	helperProtect     = "$protect" // std.result.protect: run f, keeping a failure
+	HelperCall0       = "$call0"   // f(): what a task runs, called by the host
 )
 
 // MaxHostCall is how many arguments a function value the host calls
@@ -133,7 +137,10 @@ func (g *gen) equalHelper() *lfn {
 //
 //	b0: try b2, b1
 //	b1: x = f(); protect_ok(x); endtry; ret true
-//	b2: protect_failed(); ret false
+//	b2: host.$protect_failed(); ret false
+//
+// The host has the program unwind there to see the calls in progress: a
+// failure's trace goes on past where attempt took it.
 func (g *gen) protectHelper() *lfn {
 	f := newHelper(helperProtect, 1)
 	fn := f.params[0]
@@ -147,7 +154,7 @@ func (g *gen) protectHelper() *lfn {
 		{k: kRet, args: []arg{v(valueTrue)}},
 	}
 	b2.insts = []*inst{
-		{k: kRT, name: "rt_protect_failed"},
+		{k: kHost, name: hostProtectFailed},
 		{k: kRet, args: []arg{v(valueFalse)}},
 	}
 	return f

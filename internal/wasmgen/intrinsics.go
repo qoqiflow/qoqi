@@ -159,6 +159,7 @@ var hostClasses = map[string]class{
 	"$step_answer":        cPure,
 	"$stage":              cSuspend, // where an instance can be taken up from
 	"std.result.callers":  cSuspend, // the program unwinds to see its calls
+	"$protect_failed":     cSuspend, // so it does to see where attempt was
 	"std.task.yield":      cSuspend, // a task gives the turn by unwinding
 	"std.task.suspend":    cSuspend,
 	"std.task.suspendFor": cSuspend,

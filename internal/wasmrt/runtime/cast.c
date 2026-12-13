@@ -1,5 +1,5 @@
 // `value is Type` and `value as Type`, against the descriptor the type
-// checker wrote (see internal/vm/cast.go for the grammar). The runtime
+// checker wrote (see internal/wasmrt/cast.go for the grammar). The runtime
 // says yes or no; the host is asked only for what it cannot say (the type
 // of a function) and for the message of a cast that fails.
 #include "rt.h"

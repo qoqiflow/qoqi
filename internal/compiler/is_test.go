@@ -446,7 +446,7 @@ func TestPatternTestErrors(t *testing.T) {
 			if !errs.HasErrors() {
 				t.Fatal("expected a diagnostic, got none")
 			}
-			if result.Chunk != nil {
+			if result.Program != nil {
 				t.Error("expected no bytecode for a rejected program")
 			}
 			d := errs.Diagnostics[0]
@@ -462,7 +462,7 @@ func TestPatternTestErrors(t *testing.T) {
 	// A test that always holds compiles and runs, with one warning
 	errs := errors.NewHandler()
 	result := Compile(decls+"fn main() -> Int { let o = One.Only(4); if o is One.Only(n) { return n; } return 0; }", "test.qi", errs)
-	if errs.HasErrors() || result.Chunk == nil {
+	if errs.HasErrors() || result.Program == nil {
 		t.Fatalf("expected the program to compile, got %v", errs.Diagnostics)
 	}
 	if len(errs.Diagnostics) != 1 || errs.Diagnostics[0].Code != "E2023" ||
