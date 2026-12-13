@@ -124,7 +124,7 @@ func packageOf(file string) (*flowd.Package, []string, error) {
 		}
 		return nil, nil, fmt.Errorf("%s", strings.Join(said, "\n"))
 	}
-	files := programFiles(result.Chunk)
+	files := programFiles(result.Program)
 	if len(flows.FlowsOf(result.AST)) == 0 {
 		return nil, files, nil
 	}
@@ -134,11 +134,8 @@ func packageOf(file string) (*flowd.Package, []string, error) {
 			sources[f] = string(data)
 		}
 	}
-	pkg, err := flowd.PackageOf(strings.TrimSuffix(filepath.Base(file), ".qi"), file, result.AST, result.Chunk, sources)
+	pkg, err := flowd.PackageOf(strings.TrimSuffix(filepath.Base(file), ".qi"), file, result.AST, result.Program, sources)
 	if err != nil {
-		return nil, files, err
-	}
-	if err := withWasm(pkg, result); err != nil {
 		return nil, files, err
 	}
 	cfg, err := project.Find(filepath.Dir(file))

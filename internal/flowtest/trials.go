@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/flowrt"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
@@ -98,7 +99,11 @@ func newTrial(host *vm.VM, chunk *vm.Chunk, flow string, fields []byte, replaced
 	if out == nil {
 		out = io.Discard
 	}
-	t.rt = flowrt.New(chunk, t.store, out)
+	prog, ok := chunk.Program.(*program.Program)
+	if !ok {
+		return nil, fmt.Errorf("a trial runs a program compiled from its source")
+	}
+	t.rt = flowrt.New(prog, t.store, out)
 	t.rt.Now = func() int64 { return t.now }
 	// The address of an inbox, the same in every run of a scenario
 	t.rt.HookBase = trialHooks

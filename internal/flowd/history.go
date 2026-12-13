@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // The versions deployed, kept one after another: what each changed, what
@@ -174,7 +173,7 @@ func sourcesOf(dep flowrt.Deployed) map[string]string {
 
 // fingerprintOf is the version a program serves now.
 func fingerprintOf(p Program) string {
-	return vm.Fingerprint(p.Runtime.Newest())
+	return p.Runtime.Newest().Fingerprint()
 }
 
 // redeploy is POST /api/deployments/{seq}/redeploy: the version of a

@@ -68,7 +68,7 @@ func TestWhereTheTasksOfAnInstanceAre(t *testing.T) {
 	if inst.Status != flowrt.Waiting {
 		t.Fatalf("expected it asleep, got %s %s", inst.Status, inst.Stopped)
 	}
-	places, err := vm.Where(chunk, inst.State)
+	places, err := flowrt.Where(chunk, inst.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestWhereTheTasksOfAnInstanceAre(t *testing.T) {
 		t.Errorf("expected the library's frames first: %+v", run.Frames)
 	}
 
-	if _, err := vm.Where(chunk, []byte("not a program")); err == nil {
+	if _, err := flowrt.Where(chunk, []byte("not a program")); err == nil {
 		t.Errorf("a state that is not a frozen program is refused")
 	}
 }

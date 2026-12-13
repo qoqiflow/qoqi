@@ -109,13 +109,13 @@ func (r *releasedDaemon) goOn(t *testing.T) {
 
 func TestADaemonTakesUpAStoreOfV026WhenItIsDeployedTo(t *testing.T) {
 	r := startOnReleased(t, "appbot")
-	if !r.log.said("qoqi: appbot was deployed with bytecode format 11, which this qoqi does not read: deploy it again (qoqi deploy); its 3 instances alive wait until then, and nothing of theirs is lost") {
+	if !r.log.said("qoqi: appbot was deployed as bytecode, which this qoqi does not read: deploy it again (qoqi deploy); its 3 instances alive wait until then, and nothing of theirs is lost") {
 		t.Errorf("expected the daemon to say why appbot is not served, said %v", r.log.seen)
 	}
 	if len(r.d.Flows) != 0 {
 		t.Fatalf("expected nothing served, got %v", r.d.Flows)
 	}
-	if status, body := call(t, r.d, r.server, "GET", "/api/instances", ""); status != http.StatusOK || strings.Count(body, `"aside": "appbot was deployed with bytecode format 11`) != 3 {
+	if status, body := call(t, r.d, r.server, "GET", "/api/instances", ""); status != http.StatusOK || strings.Count(body, `"aside": "appbot was deployed as bytecode`) != 3 {
 		t.Errorf("expected its three conversations set aside: %d %s", status, body)
 	}
 
@@ -156,7 +156,7 @@ func released(t *testing.T, name string) *flowd.Package {
 		}
 		return nil
 	})
-	pkg, err := flowd.PackageOf("appbot", entry, result.AST, result.Chunk, sources)
+	pkg, err := flowd.PackageOf("appbot", entry, result.AST, result.Program, sources)
 	if err != nil {
 		t.Fatal(err)
 	}

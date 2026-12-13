@@ -5,8 +5,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/qoqiflow/qoqi/internal/program"
+
 	"github.com/qoqiflow/qoqi/internal/flowlock"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // What flow.lock is, from flowlock: the daemon and the compiler read it.
@@ -30,14 +31,14 @@ var (
 
 // StepsOf reads the steps by a queue of a program, as the daemon sends
 // them.
-func StepsOf(chunk *vm.Chunk) map[string]StepShape {
+func StepsOf(prog *program.Program) map[string]StepShape {
 	steps := map[string]StepShape{}
-	for _, p := range chunk.Prototypes {
+	for _, p := range prog.Manifest.Functions {
 		if !p.ByQueue {
 			continue
 		}
 		name := p.Name[strings.LastIndex(p.Name, ".")+1:]
-		steps[name] = StepShape{Shape: vm.StepShape(name, p.Signature), Signature: p.Signature}
+		steps[name] = StepShape{Shape: program.StepShape(name, p.Signature), Signature: p.Signature}
 	}
 	if len(steps) == 0 {
 		return nil
@@ -100,15 +101,15 @@ func short(version string) string {
 }
 
 // ShapesOf reads the shapes of the stages of the flows of a program.
-func ShapesOf(chunk *vm.Chunk, flows []string) Shapes {
+func ShapesOf(chunk *program.Program, flows []string) Shapes {
 	shapes := Shapes{}
 	for _, flow := range flows {
 		stages := map[string]map[string]string{}
-		idx := chunk.FindPrototype(flow + ".run")
-		if idx < 0 {
+		run := chunk.Manifest.Run(flow)
+		if run == nil {
 			continue
 		}
-		for _, stage := range chunk.Prototypes[idx].Stages {
+		for _, stage := range run.Stages {
 			stages[stage.Name] = stage.Shape
 		}
 		shapes[flow] = stages

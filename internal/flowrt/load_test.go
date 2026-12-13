@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/program"
 )
 
 // count is how many times a step was delivered.
@@ -173,10 +173,8 @@ func TestAPoison(t *testing.T) {
 // shapeOf is the shape of a step of the shop, as the daemon sends it.
 func shapeOf(t *testing.T, step string) string {
 	chunk := compiledWithQueues(t, shop, "warehouse", "billing", "bank")
-	for _, p := range chunk.Prototypes {
-		if p.Name == step {
-			return vm.StepShape(step, p.Signature)
-		}
+	if p := chunk.Manifest.Function(step); p != nil {
+		return program.StepShape(step, p.Signature)
 	}
 	t.Fatalf("no step %s", step)
 	return ""

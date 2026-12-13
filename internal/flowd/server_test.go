@@ -70,7 +70,7 @@ func daemon(t *testing.T) (*flowd.Daemon, *httptest.Server) {
 	if errs.HasErrors() {
 		t.Fatalf("%v", errs.Diagnostics)
 	}
-	rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+	rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 	rt.Workers = 4
 	d := flowd.New(rt, []string{"Order", "Broken", "Nap"})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -295,7 +295,7 @@ fn main() {}
 	if errs.HasErrors() {
 		t.Fatalf("%v", errs.Diagnostics)
 	}
-	rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+	rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 	d := flowd.New(rt, []string{"Mailbox"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

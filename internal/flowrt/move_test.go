@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // A conversation that nudges a person who says nothing for two days,
@@ -84,7 +83,7 @@ func chatWaiting(t *testing.T, store flowrt.Store, clock *atomic.Int64, out *byt
 	}
 	settle(t, rt)
 	inst, _, _ := store.Get("c1")
-	if inst.Status != flowrt.Waiting || inst.Version != vm.Fingerprint(compiled(t, chatV1)) {
+	if inst.Status != flowrt.Waiting || inst.Version != compiled(t, chatV1).Fingerprint() {
 		t.Fatalf("expected it waiting in the first version, got %s %s", inst.Status, inst.Version)
 	}
 	return inst
@@ -106,7 +105,7 @@ func TestAnInstanceThatWaitsMovesAtOnce(t *testing.T) {
 	}
 	settle(t, rt)
 	inst, _, _ := store.Get("c1")
-	if inst.Status != flowrt.Waiting || inst.Version != vm.Fingerprint(rt.Chunk) {
+	if inst.Status != flowrt.Waiting || inst.Version != rt.Program.Fingerprint() {
 		t.Fatalf("expected it waiting in the newer version, got %s %s %q", inst.Status, inst.Version, inst.Stopped)
 	}
 	if inst.WakeAt != before.WakeAt {
@@ -136,7 +135,7 @@ func TestAnInstanceMovesAsItIsTakenUp(t *testing.T) {
 	clock.Add(2 * day)
 	settle(t, rt)
 	inst, _, _ := store.Get("c1")
-	if inst.Status != flowrt.Done || string(inst.Result) != "-1" || inst.Version != vm.Fingerprint(rt.Chunk) {
+	if inst.Status != flowrt.Done || string(inst.Result) != "-1" || inst.Version != rt.Program.Fingerprint() {
 		t.Fatalf("expected the newer version to end it, got %s %s %q %s", inst.Status, inst.Result, inst.Stopped, inst.Version)
 	}
 	if got := worldLines(out.String()); len(got) != 0 {
@@ -186,7 +185,7 @@ func TestAnInstanceMovesWithWhatItTook(t *testing.T) {
 			}
 			settle(t, rt)
 			inst, _, _ := store.Get("c1")
-			if inst.Status != flowrt.Waiting || inst.Version != vm.Fingerprint(rt.Chunk) || inst.WakeAt != before.WakeAt {
+			if inst.Status != flowrt.Waiting || inst.Version != rt.Program.Fingerprint() || inst.WakeAt != before.WakeAt {
 				t.Fatalf("expected it waiting in the newer version until %d, got %s %s %d %q", before.WakeAt, inst.Status, inst.Version, inst.WakeAt, inst.Stopped)
 			}
 			if left := store.Messages("c1", "messages"); len(left) != 0 {
@@ -233,7 +232,7 @@ func TestAnInstanceStaysWhenTheNewerVersionDoesOtherwise(t *testing.T) {
 	clock.Add(60 * 60 * 1000)
 	settle(t, rt)
 	inst, _, _ = store.Get("c1")
-	if inst.Status != flowrt.Waiting || inst.Version != vm.Fingerprint(rt.Chunk) || inst.Pass != 2 {
+	if inst.Status != flowrt.Waiting || inst.Version != rt.Program.Fingerprint() || inst.Pass != 2 {
 		t.Fatalf("expected it moved at its next stage, got %s %s pass %d %q", inst.Status, inst.Version, inst.Pass, inst.Stopped)
 	}
 	if got := worldLines(out.String()); strings.Join(got, "|") != "WORLD answer hello" {
@@ -332,7 +331,7 @@ fn main() {}
 	if moves := rt.MoveAll(true); len(moves) != 1 || !moves[0].Moved {
 		t.Fatalf("expected r1 to move, dry, got %+v", moves)
 	}
-	if moves := flowrt.WouldMove(rt.Chunk, store, nil); len(moves) != 1 || !moves[0].Moved {
+	if moves := flowrt.WouldMove(rt.Program, store, nil); len(moves) != 1 || !moves[0].Moved {
 		t.Fatalf("expected r1 to move, before a deploy, got %+v", moves)
 	}
 	if inst, _, _ := store.Get("r1"); inst.Version != before.Version || inst.WakeAt != before.WakeAt {
@@ -343,7 +342,7 @@ fn main() {}
 		t.Fatalf("expected r1 moved, got %+v", moves)
 	}
 	settle(t, rt)
-	if inst, _, _ := store.Get("r1"); inst.WakeAt != before.WakeAt || inst.Version != vm.Fingerprint(rt.Chunk) {
+	if inst, _, _ := store.Get("r1"); inst.WakeAt != before.WakeAt || inst.Version != rt.Program.Fingerprint() {
 		t.Fatalf("expected it waiting in the newer version until %d, got %d %s", before.WakeAt, inst.WakeAt, inst.Version)
 	}
 	clock.Add(day)

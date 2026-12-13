@@ -128,7 +128,7 @@ fn main() {}
 		if err != nil {
 			t.Fatal(err)
 		}
-		return shapes, flowrt.StepsOf(result.Chunk)
+		return shapes, flowrt.StepsOf(result.Program)
 	}
 	uncalled, _ := shapeOf(`return self.id;`)
 	_, called := shapeOf("let found = lookup(self.id);\n        println(found);\n        return self.id;")

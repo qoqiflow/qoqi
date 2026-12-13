@@ -91,11 +91,9 @@ func (p *Program) encode() {
 			p.err = err
 			return
 		}
-		// The fingerprint is of the code alone: a comment changed moves
-		// lines, not the version
-		code = bytes.TrimSpace(code)
-		sum := sha256.Sum256(code)
-		p.print = fmt.Sprintf("sha256:%x", sum)
+		if p.print, p.err = fingerprint(p.IR); p.err != nil {
+			return
+		}
 		var buf bytes.Buffer
 		enc := json.NewEncoder(&buf)
 		enc.SetEscapeHTML(false)
@@ -110,7 +108,8 @@ func (p *Program) Encode() ([]byte, error) {
 	return p.encoded, p.err
 }
 
-// Fingerprint names the version: "sha256:" and the hash of its code.
+// Fingerprint names the version: "sha256:" and the hash of its code,
+// without its places.
 func (p *Program) Fingerprint() string {
 	p.encode()
 	return p.print
@@ -127,11 +126,24 @@ func Decode(data []byte) (*Program, error) {
 		return nil, err
 	}
 	p := &Program{IR: prog, Manifest: ManifestOf(prog), Lines: s.Lines}
-	sum := sha256.Sum256(bytes.TrimSpace(s.IR))
+	print, err := fingerprint(prog)
+	if err != nil {
+		return nil, err
+	}
 	p.once.Do(func() {
-		p.encoded, p.print = data, fmt.Sprintf("sha256:%x", sum)
+		p.encoded, p.print = data, print
 	})
 	return p, nil
+}
+
+// fingerprint is the hash of what a program does, its places left out: a
+// comment, moving lines, makes no other version.
+func fingerprint(prog *ir.Program) (string, error) {
+	code, err := ir.EncodeCode(prog)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(code)), nil
 }
 
 // Cached is what make makes of the program, made once: a backend's module
@@ -159,4 +171,37 @@ func (m *Manifest) Names() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// FormatOf is the format of the IR of a program as Encode wrote it:
+// "bytecode" for what a qoqi of before the IR kept, "" when it says none.
+func FormatOf(data []byte) string {
+	if len(data) > 0 && !json.Valid(data) {
+		return "bytecode"
+	}
+	var s struct {
+		IR struct {
+			Format string `json:"format"`
+		} `json:"ir"`
+	}
+	json.Unmarshal(data, &s)
+	return s.IR.Format
+}
+
+// Files are the source files the places of the program name.
+func (p *Program) Files() []string {
+	seen := map[string]bool{}
+	var files []string
+	for _, fn := range p.IR.Functions {
+		for _, b := range fn.Blocks {
+			for _, in := range b.Instructions {
+				if f := in.Pos.File; f != "" && !seen[f] {
+					seen[f] = true
+					files = append(files, f)
+				}
+			}
+		}
+	}
+	sort.Strings(files)
+	return files
 }

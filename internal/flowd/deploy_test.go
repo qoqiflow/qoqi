@@ -127,7 +127,7 @@ func packageOf(t *testing.T, name, src string) *flowd.Package {
 	if errs.HasErrors() {
 		t.Fatalf("%v", errs.Diagnostics)
 	}
-	pkg, err := flowd.PackageOf(name, name+".qi", result.AST, result.Chunk, map[string]string{name + ".qi": src})
+	pkg, err := flowd.PackageOf(name, name+".qi", result.AST, result.Program, map[string]string{name + ".qi": src})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestProgramsDeployedTogether(t *testing.T) {
 	if status, body := e.deploy(t, false, packageOf(t, "b", tally(1))); status != http.StatusConflict || !strings.Contains(body, "a has a flow Tally already") {
 		t.Errorf("b after a: %d %s", status, body)
 	}
-	if status, body := e.deploy(t, false, &flowd.Package{Name: "broken", Bytecode: []byte("not bytecode"), Flows: []string{"X"}}); status != http.StatusConflict || !strings.Contains(body, "cannot be read") {
+	if status, body := e.deploy(t, false, &flowd.Package{Name: "broken", Program: []byte(`"not a program"`), Flows: []string{"X"}}); status != http.StatusConflict || !strings.Contains(body, "cannot be read") {
 		t.Errorf("bytecode that is not: %d %s", status, body)
 	}
 }
@@ -482,7 +482,7 @@ func TestDeployingWhileInstancesRun(t *testing.T) {
 func TestADaemonMadeWithItsPrograms(t *testing.T) {
 	errs := lerrors.NewHandler()
 	result := compiler.Compile(tally(1), "tally.qi", errs)
-	rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+	rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 	d := flowd.New(rt, []string{"Tally"})
 	if _, err := d.Deploy(packageOf(t, "other", strings.ReplaceAll(tally(1), "Tally", "Other")), false); err == nil || !strings.Contains(err.Error(), "serves the programs it was made with") {
 		t.Errorf("expected a deploy refused, got %v", err)
@@ -553,7 +553,7 @@ func moduleProgram(t *testing.T, modules map[string]string) (*flowd.Package, err
 	if errs.HasErrors() {
 		t.Fatalf("%v", errs.Diagnostics)
 	}
-	return flowd.PackageOf("main", "main.qi", result.AST, result.Chunk, files)
+	return flowd.PackageOf("main", "main.qi", result.AST, result.Program, files)
 }
 
 // A flow declared in a module is the program's: deployed with it, started

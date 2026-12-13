@@ -20,6 +20,16 @@ const Format = "qoqi.ir/1"
 // bytes. Operations are written by name and numbers exactly, a float by
 // its bits.
 func Encode(prog *Program) ([]byte, error) {
+	return encode(prog, true)
+}
+
+// EncodeCode is Encode without the places of the instructions: what the
+// program does, which a comment, moving lines, does not change.
+func EncodeCode(prog *Program) ([]byte, error) {
+	return encode(prog, false)
+}
+
+func encode(prog *Program, places bool) ([]byte, error) {
 	out := encProgram{
 		Format:  Format,
 		Methods: prog.Methods,
@@ -30,7 +40,7 @@ func Encode(prog *Program) ([]byte, error) {
 		Hosts:   prog.Hosts,
 	}
 	for _, fn := range prog.Functions {
-		f, err := encodeFunction(fn)
+		f, err := encodeFunction(fn, places)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", fn.Name, err)
 		}
@@ -143,7 +153,7 @@ var opsByName = func() map[string]OpType {
 	}
 }()
 
-func encodeFunction(fn *Function) (encFunction, error) {
+func encodeFunction(fn *Function, places bool) (encFunction, error) {
 	f := encFunction{
 		Name: fn.Name, Written: fn.Written, RegCount: fn.RegCount, UpvalueCount: fn.UpvalueCount,
 		Signature: fn.Signature, Step: fn.Step, Once: fn.Once, IsEntry: fn.Entry, Migrate: fn.Migrate,
@@ -174,7 +184,7 @@ func encodeFunction(fn *Function) (encFunction, error) {
 				id := in.Dest.ID
 				ei.Dest = &id
 			}
-			if in.Pos != (token.Position{}) {
+			if places && in.Pos != (token.Position{}) {
 				ei.Pos = &encPos{File: in.Pos.File, Line: in.Pos.Line, Col: in.Pos.Col}
 			}
 			for _, op := range in.Operands {

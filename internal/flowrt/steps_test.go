@@ -7,15 +7,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/program"
+
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // stoppedEverywhere runs an instance once to learn how many writes it
 // makes, then stops the process at each of them in turn and takes it up
 // in a new runtime. check is given what was printed and the instance at
 // the end, for each.
-func stoppedEverywhere(t *testing.T, chunk *vm.Chunk, flow, fields string, check func(k int, out string, inst *flowrt.Instance)) {
+func stoppedEverywhere(t *testing.T, chunk *program.Program, flow, fields string, check func(k int, out string, inst *flowrt.Instance)) {
 	t.Helper()
 	plain := flowrt.NewMemory()
 	var plainOut bytes.Buffer

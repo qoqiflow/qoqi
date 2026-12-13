@@ -90,7 +90,7 @@ func TestWhatTheConsoleWritesTheProgramReads(t *testing.T) {
 	if err != nil || errs.HasErrors() {
 		t.Fatalf("%v %v", err, errs.Diagnostics)
 	}
-	rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+	rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 	rt.Workers = 4
 	d := flowd.New(rt, []string{"Echo"})
 	d.Schema = flowd.SchemaOf(file, result.AST, []string{file})

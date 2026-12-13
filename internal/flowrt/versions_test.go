@@ -2,8 +2,6 @@ package flowrt_test
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,7 +9,6 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // A subscription billed each month, in three versions: the second bills
@@ -64,7 +61,7 @@ func started(t *testing.T, store flowrt.Store, out *bytes.Buffer) *flowrt.Instan
 		t.Fatal(err)
 	}
 	inst, _, _ := store.Get("sub")
-	if inst.Status != flowrt.Waiting || inst.Version != vm.Fingerprint(compiled(t, v1)) {
+	if inst.Status != flowrt.Waiting || inst.Version != compiled(t, v1).Fingerprint() {
 		t.Fatalf("expected it asleep in the first version, got %s %s", inst.Status, inst.Version)
 	}
 	return inst
@@ -85,7 +82,7 @@ func TestAnInstanceMovesWhileItWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	inst, _, _ := store.Get("sub")
-	if inst.Status != flowrt.Done || string(inst.Result) != "503" || inst.Version != vm.Fingerprint(newer) {
+	if inst.Status != flowrt.Done || string(inst.Result) != "503" || inst.Version != newer.Fingerprint() {
 		t.Fatalf("expected done with 101 + 201 + 201 in the newer version, got %s %s %q %s", inst.Status, inst.Result, inst.Stopped, inst.Version)
 	}
 	want := []string{"WORLD v1 bill 0", "WORLD v2 bill 1", "WORLD v2 bill 2"}
@@ -109,7 +106,7 @@ func TestAnInstanceStaysWhenTheStageChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	inst, _, _ := store.Get("sub")
-	if inst.Status != flowrt.Done || string(inst.Result) != "700" || inst.Version != vm.Fingerprint(compiled(t, v1)) {
+	if inst.Status != flowrt.Done || string(inst.Result) != "700" || inst.Version != compiled(t, v1).Fingerprint() {
 		t.Fatalf("expected done in its own version, its bills the newer one's, got %s %s %q", inst.Status, inst.Result, inst.Stopped)
 	}
 	want := []string{"WORLD v1 bill 0", "WORLD v3 bill 1", "WORLD v3 bill 2"}
@@ -118,7 +115,7 @@ func TestAnInstanceStaysWhenTheStageChanged(t *testing.T) {
 	}
 
 	fresh := runFlow(t, rt, store, "fresh", "Sub", `{"months": 2}`)
-	if fresh.Version != vm.Fingerprint(newer) || string(fresh.Result) != "600" {
+	if fresh.Version != newer.Fingerprint() || string(fresh.Result) != "600" {
 		t.Errorf("a new instance runs the newer version: got %s %s", fresh.Version, fresh.Result)
 	}
 }
@@ -240,7 +237,7 @@ func TestAnInstanceMigratesAtAStage(t *testing.T) {
 				t.Fatal(err)
 			}
 			inst, _, _ := store.Get("sub")
-			if inst.Status != flowrt.Done || string(inst.Result) != c.result || inst.Version != vm.Fingerprint(newer) {
+			if inst.Status != flowrt.Done || string(inst.Result) != c.result || inst.Version != newer.Fingerprint() {
 				t.Fatalf("expected done with %s in the newer version, got %s %s %q", c.result, inst.Status, inst.Result, inst.Stopped)
 			}
 			if got := worldLines(out.String()); strings.Join(got, "|") != strings.Join(c.world, "|") {
@@ -387,7 +384,7 @@ impl Sub {
 			if inst.Status != flowrt.Done || string(inst.Result) != c.result {
 				t.Fatalf("expected done with %s, got %s %s %q\n%s", c.result, inst.Status, inst.Result, inst.Stopped, out.String())
 			}
-			moved := inst.Version == vm.Fingerprint(newer)
+			moved := inst.Version == newer.Fingerprint()
 			if moved != (c.result != "700") {
 				t.Errorf("moved to the newer version: %v", moved)
 			}
@@ -432,60 +429,19 @@ fn ask(n: Int) -> Float { return 1.0 * n; }
 
 fn main() {}
 `
-	base := vm.Fingerprint(compiled(t, program))
+	base := compiled(t, program).Fingerprint()
 	for _, c := range []struct{ name, from, to string }{
 		{"a float constant", "2.5", "9.75"},
 		{"a large int constant", "1.0 * n", "1.0 * (n + 1000000000001)"},
 		{"a function made a step", "fn ask(", "step fn ask("},
 	} {
-		if vm.Fingerprint(compiled(t, strings.Replace(program, c.from, c.to, 1))) == base {
+		if compiled(t, strings.Replace(program, c.from, c.to, 1)).Fingerprint() == base {
 			t.Errorf("%s: the same version", c.name)
 		}
 	}
 	commented := strings.Replace(program, "fn main() {}", "// the entry\nfn main() {}", 1)
-	if vm.Fingerprint(compiled(t, commented)) != base {
+	if compiled(t, commented).Fingerprint() != base {
 		t.Errorf("a comment made another version")
-	}
-}
-
-// legacyFingerprint is how a version was named before it was the hash
-// of all the bytecode does.
-func legacyFingerprint(chunk *vm.Chunk) string {
-	h := sha256.New()
-	for _, instr := range chunk.Code {
-		fmt.Fprintf(h, "%v;", instr)
-	}
-	for _, proto := range chunk.Prototypes {
-		fmt.Fprintf(h, "%s@%d;", proto.Name, proto.CodeStart)
-	}
-	for _, s := range chunk.StringPool {
-		fmt.Fprintf(h, "%q;", s)
-	}
-	return fmt.Sprintf("sha256:%x", h.Sum(nil))
-}
-
-// A program frozen when versions were named otherwise is taken up on the
-// same bytecode.
-func TestAProgramFrozenUnderTheOldNameIsTakenUp(t *testing.T) {
-	store := flowrt.NewMemory()
-	var out bytes.Buffer
-	inst := started(t, store, &out)
-	var state map[string]json.RawMessage
-	if err := json.Unmarshal(inst.State, &state); err != nil {
-		t.Fatal(err)
-	}
-	old, _ := json.Marshal(legacyFingerprint(compiled(t, v1)))
-	state["chunk"] = old
-	inst.State, _ = json.Marshal(state)
-	if err := store.Save(inst); err != nil {
-		t.Fatal(err)
-	}
-	rt := flowrt.New(compiled(t, v1), store, &out)
-	if err := rt.RunUntilIdle(10 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if got, _, _ := store.Get("sub"); got.Status != flowrt.Done || string(got.Result) != "300" {
-		t.Errorf("sub is %s %s %s", got.Status, got.Result, got.Stopped)
 	}
 }
 
@@ -545,7 +501,7 @@ func TestAStructChangedUnderItsNameChangesTheShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	inst, _, _ := store.Get("ask")
-	if inst.Status != flowrt.Done || string(inst.Result) != `"true"` || inst.Version != vm.Fingerprint(v1) {
+	if inst.Status != flowrt.Done || string(inst.Result) != `"true"` || inst.Version != v1.Fingerprint() {
 		t.Errorf("ask is %s %s %s, on %s", inst.Status, inst.Result, inst.Stopped, inst.Version)
 	}
 }

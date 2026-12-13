@@ -5,7 +5,7 @@ A second way to run a program, beside the virtual machine: the IR is compiled to
 ```text
 qoqi run --wasm program.qi        # or QOQI_BACKEND=wasm qoqi run program.qi
 qoqi serve --wasm                 # the instances of flows on wasm
-qoqi deploy --wasm examples/flows # each program's module sent with its bytecode
+qoqi deploy examples/flows        # the program's IR, which the daemon compiles for its machine
 ```
 
 | Package | |
@@ -105,7 +105,7 @@ The natives that wait are compiled as functions that can suspend (`wasmrt.Waits`
 
 A call of a step asks the host first (`$step_ask`): the `OnStep` hook may answer it, with what the step returned once, or have the program call it. The hook may wait for the step to come back, or for the clock, on its goroutine. `stage name;` tells the `OnStage` hook (`$stage`), with the variables alive there; `StartAtStage` makes the frame the function has at that call (the generator says where each variable is, `wasmgen.StageInfo`) and rewinds it. A step runs in a task of its own (`RunStep`); in the newest version, when it has the step as it was, in a machine of that module. The runtime of flows is handed values of a VM, copies kept for as long as the machine (`Machine.Out`).
 
-`flowwasm` gives `flowrt` its machines. The runtime names a program by its bytecode; the module of a chunk is made from the IR the compiler kept for it (`compiler.Compiled`), or came with the version deployed (`Package.Wasm`, made for one runtime: `wasmrt.Pack`). A version with neither, and an instance the VM froze, run on the VM.
+`flowwasm` gives `flowrt` its machines. A version of a program is its IR (`internal/program`: the IR encoded as `qoqi.ir/1`, its manifest, the lines of source its places name), which is what is deployed and kept in the store; its fingerprint is the hash of its code. The module of a version is made of its IR where it runs, once (`wasmrt.ModuleOf`, kept with the program and, by fingerprint, for the few versions made last); a deploy compiles it first (`flowrt.Prepare`), and a program this daemon cannot compile is refused. An instance the VM froze runs on the VM.
 
 ### Freezing
 

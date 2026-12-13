@@ -1,11 +1,9 @@
 // Package flowwasm runs the instances of flows on the WebAssembly backend
 // (internal/wasmrt), as flowrt.Machine: QOQI_BACKEND=wasm, or Use.
 //
-// The runtime of flows names a program by its bytecode (vm.Chunk), which
-// is what a version deployed is. The module of a chunk is made from its IR,
-// which the compiler hands here as it compiles (compiler.Compiled): a
-// chunk this process did not compile, read back from a store, has none
-// and runs on the VM, as do the instances frozen by it.
+// A version of the program is its IR (internal/program): its module is
+// made of it here, once, and kept with it (wasmrt.ModuleOf). An instance
+// the VM froze is taken up on the VM.
 package flowwasm
 
 import (
@@ -17,12 +15,10 @@ import (
 	"os"
 	"sync"
 
-	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/ir"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/sqldb"
 	"github.com/qoqiflow/qoqi/internal/vm"
-	"github.com/qoqiflow/qoqi/internal/wasmgen"
 	"github.com/qoqiflow/qoqi/internal/wasmrt"
 )
 
@@ -34,113 +30,30 @@ func init() {
 
 var (
 	useOnce sync.Once
-	onVM    func() flowrt.Machine // the VM's machines, for programs without a module
-
-	programs sync.Map // *vm.Chunk -> *ir.Program
-	modules  sync.Map // *ir.Program -> *wasmgen.Result
-	byChunk  sync.Map // *vm.Chunk -> *wasmgen.Result, nil for none
-
-	printsMu sync.Mutex
-	prints   map[string]*ir.Program     // by the fingerprint of their chunk
-	shipped  map[string]*wasmgen.Result // modules deploys came with, by the same
+	onVM    func() flowrt.Machine // the VM's machines, for what the VM froze
 )
 
 // Use has the runtime of flows run instances on the WebAssembly backend.
 func Use() {
 	useOnce.Do(func() {
 		onVM = flowrt.NewMachine
-		before := compiler.Compiled
-		compiler.Compiled = func(res *compiler.Result) {
-			if before != nil {
-				before(res)
-			}
-			if res.Chunk != nil && res.IR != nil {
-				programs.Store(res.Chunk, res.IR)
-			}
-		}
 		flowrt.NewMachine = func() flowrt.Machine { return &machine{} }
-		flowrt.Shipped = func(chunk *vm.Chunk, module []byte) {
-			mod, err := wasmrt.Unpack(module)
-			if err != nil {
-				return // made for another runtime: the version runs on the VM
-			}
-			printsMu.Lock()
-			defer printsMu.Unlock()
-			if shipped == nil {
-				shipped = map[string]*wasmgen.Result{}
-			}
-			shipped[vm.Fingerprint(chunk)] = mod
+		flowrt.Prepare = func(prog *program.Program) error {
+			_, err := wasmrt.ModuleOf(prog)
+			return err
 		}
-		wasmrt.ModuleOf = func(chunk *vm.Chunk) *wasmgen.Result {
-			mod, _ := moduleOf(chunk)
-			return mod
-		}
-		vm.WhereIn[wasmrt.FreezeFormat] = func(chunk *vm.Chunk, state []byte) ([]vm.Place, error) {
-			mod, err := moduleOf(chunk)
+		flowrt.WhereIn[wasmrt.FreezeFormat] = func(prog *program.Program, state []byte) ([]vm.Place, error) {
+			mod, err := wasmrt.ModuleOf(prog)
 			if err != nil {
 				return nil, err
-			}
-			if mod == nil {
-				return nil, fmt.Errorf("the program was frozen on its module, which this process has not")
 			}
 			return wasmrt.Where(mod, state)
 		}
 	})
 }
 
-// moduleOf is the module of a chunk, if this process compiled it or a
-// deploy came with it; nil otherwise.
-func moduleOf(chunk *vm.Chunk) (*wasmgen.Result, error) {
-	if mod, ok := byChunk.Load(chunk); ok {
-		return mod.(*wasmgen.Result), nil
-	}
-	var mod *wasmgen.Result
-	if prog := programOf(chunk); prog != nil {
-		if m, ok := modules.Load(prog); ok {
-			mod = m.(*wasmgen.Result)
-		} else {
-			var err error
-			if mod, err = wasmrt.Generate(&compiler.Result{IR: prog}, nil); err != nil {
-				return nil, err
-			}
-			modules.Store(prog, mod)
-		}
-	} else {
-		printsMu.Lock()
-		mod = shipped[vm.Fingerprint(chunk)]
-		printsMu.Unlock()
-	}
-	byChunk.Store(chunk, mod)
-	return mod, nil
-}
-
-func programOf(chunk *vm.Chunk) *ir.Program {
-	if p, ok := programs.Load(chunk); ok {
-		return p.(*ir.Program)
-	}
-	// Read back from a store: the same bytecode as one compiled here
-	print := vm.Fingerprint(chunk)
-	printsMu.Lock()
-	defer printsMu.Unlock()
-	if prints == nil {
-		prints = map[string]*ir.Program{}
-	}
-	if p, ok := prints[print]; ok {
-		return p
-	}
-	programs.Range(func(k, v any) bool {
-		prints[vm.Fingerprint(k.(*vm.Chunk))] = v.(*ir.Program)
-		return true
-	})
-	if p, ok := prints[print]; ok {
-		programs.Store(chunk, p)
-		return p
-	}
-	return nil
-}
-
 // machine is a flowrt.Machine: the wasm machine of the run, or the VM's
-// for a program that has no module here.
+// for an instance the VM froze.
 type machine struct {
 	clock   func() int64
 	open    func() (*sql.DB, sqldb.Kind, error)
@@ -238,27 +151,24 @@ func (a *machine) set(w *wasmrt.Machine) {
 	}
 }
 
-func (a *machine) config() wasmrt.Config {
+func (a *machine) config(prog *program.Program) wasmrt.Config {
 	out := a.out
 	if out == nil {
 		out = os.Stdout
 	}
-	return wasmrt.Config{Out: out}
+	return wasmrt.Config{Out: out, SourceLine: prog.SourceLine}
 }
 
-// run runs the program of a chunk on a wasm machine, or on the VM.
-func (a *machine) run(chunk *vm.Chunk, onVM func(v flowrt.Machine) (vm.Value, error), start func(w *wasmrt.Machine) (vm.Value, error)) (vm.Value, error) {
-	if chunk == nil {
-		return vm.NewNull(), fmt.Errorf("cannot execute nil chunk")
+// run runs a program on a wasm machine.
+func (a *machine) run(prog *program.Program, start func(w *wasmrt.Machine) (vm.Value, error)) (vm.Value, error) {
+	if prog == nil {
+		return vm.NewNull(), fmt.Errorf("no program to run")
 	}
-	mod, err := moduleOf(chunk)
+	mod, err := wasmrt.ModuleOf(prog)
 	if err != nil {
 		return vm.NewNull(), fmt.Errorf("wasm: %w", err)
 	}
-	if mod == nil {
-		return onVM(a.onTheVM())
-	}
-	w, err := wasmrt.New(context.Background(), mod, a.config())
+	w, err := wasmrt.New(context.Background(), mod, a.config(prog))
 	if err != nil {
 		return vm.NewNull(), fmt.Errorf("wasm: %w", err)
 	}
@@ -275,37 +185,31 @@ func (a *machine) ran(w *wasmrt.Machine, start func(w *wasmrt.Machine) (vm.Value
 	return w.Out(result)
 }
 
-func (a *machine) Start(chunk *vm.Chunk, function string, args ...[]byte) (vm.Value, error) {
-	return a.run(chunk,
-		func(v flowrt.Machine) (vm.Value, error) { return v.Start(chunk, function, args...) },
-		func(w *wasmrt.Machine) (vm.Value, error) { return w.Start(function, args...) })
+func (a *machine) Start(prog *program.Program, function string, args ...[]byte) (vm.Value, error) {
+	return a.run(prog, func(w *wasmrt.Machine) (vm.Value, error) { return w.Start(function, args...) })
 }
 
-func (a *machine) StartAtStage(chunk *vm.Chunk, function, stage string, vars map[string]json.RawMessage) (vm.Value, error) {
-	return a.run(chunk,
-		func(v flowrt.Machine) (vm.Value, error) { return v.StartAtStage(chunk, function, stage, vars) },
-		func(w *wasmrt.Machine) (vm.Value, error) { return w.StartAtStage(function, stage, vars) })
+func (a *machine) StartAtStage(prog *program.Program, function, stage string, vars map[string]json.RawMessage) (vm.Value, error) {
+	return a.run(prog, func(w *wasmrt.Machine) (vm.Value, error) { return w.StartAtStage(function, stage, vars) })
 }
 
-func (a *machine) StartStep(chunk *vm.Chunk, step, key string, attempt int, args ...[]byte) (vm.Value, error) {
-	return a.run(chunk,
-		func(v flowrt.Machine) (vm.Value, error) { return v.StartStep(chunk, step, key, attempt, args...) },
-		func(w *wasmrt.Machine) (vm.Value, error) { return w.StartStep(step, key, attempt, args...) })
+func (a *machine) StartStep(prog *program.Program, step, key string, attempt int, args ...[]byte) (vm.Value, error) {
+	return a.run(prog, func(w *wasmrt.Machine) (vm.Value, error) { return w.StartStep(step, key, attempt, args...) })
 }
 
-func (a *machine) Thaw(chunk *vm.Chunk, state []byte) (vm.Value, error) {
+func (a *machine) Thaw(prog *program.Program, state []byte) (vm.Value, error) {
 	var format struct {
 		Format string `json:"format"`
 	}
 	json.Unmarshal(state, &format)
-	mod, err := moduleOf(chunk)
+	if format.Format != wasmrt.FreezeFormat {
+		return a.onTheVM().Thaw(prog, state)
+	}
+	mod, err := wasmrt.ModuleOf(prog)
 	if err != nil {
 		return vm.NewNull(), fmt.Errorf("wasm: %w", err)
 	}
-	if format.Format != wasmrt.FreezeFormat || mod == nil {
-		return a.onTheVM().Thaw(chunk, state)
-	}
-	w, err := wasmrt.Thaw(context.Background(), mod, a.config(), state)
+	w, err := wasmrt.Thaw(context.Background(), mod, a.config(prog), state)
 	if err != nil {
 		return vm.NewNull(), err
 	}

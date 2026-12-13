@@ -11,6 +11,8 @@ import (
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
 	"github.com/qoqiflow/qoqi/internal/flows"
+	"github.com/qoqiflow/qoqi/internal/ir"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/project"
 	"github.com/qoqiflow/qoqi/internal/vm"
 )
@@ -25,18 +27,16 @@ import (
 // Package is a program as it is deployed: compiled where it is written,
 // served by a daemon that may run elsewhere.
 type Package struct {
-	Name       string             `json:"name"`
-	Bytecode   []byte             `json:"bytecode"`
+	Name string `json:"name"`
+	// Program is the program, as program.Encode writes it: its IR, which
+	// the daemon compiles for the machine it runs
+	Program    json.RawMessage    `json:"program"`
 	Flows      []string           `json:"flows"`
 	Migrations []flowrt.Migration `json:"migrations,omitempty"`
 	Schema     *Schema            `json:"schema,omitempty"`
 
 	// Sources are the files it was compiled from, for the pages
 	Sources map[string]string `json:"sources,omitempty"`
-
-	// Wasm is the program compiled for the WebAssembly backend as well,
-	// when it was asked for (internal/wasmrt.Pack)
-	Wasm json.RawMessage `json:"wasm,omitempty"`
 
 	// Queues are the queues its project declares, as qoqi.json writes
 	// them: "env:BILLING_URL" is read from the daemon's environment
@@ -86,12 +86,16 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	d.deploying.Lock()
 	defer d.deploying.Unlock()
 
-	chunk, err := vm.DeserializeChunk(pkg.Bytecode)
+	chunk, err := program.Decode(pkg.Program)
 	if err != nil {
-		return nil, &Refused{Program: pkg.Name, Why: []string{"the bytecode cannot be read: " + err.Error()}}
+		return nil, &Refused{Program: pkg.Name, Why: []string{"the program cannot be read: " + err.Error()}}
 	}
-	if len(pkg.Wasm) > 0 && flowrt.Shipped != nil {
-		flowrt.Shipped(chunk, pkg.Wasm)
+	// Compiled here, for the machine this daemon runs: a program it cannot
+	// run is refused now, rather than at its first instance
+	if flowrt.Prepare != nil {
+		if err := flowrt.Prepare(chunk); err != nil {
+			return nil, &Refused{Program: pkg.Name, Why: []string{"the program cannot be compiled here: " + err.Error()}}
+		}
 	}
 	if pkg.Name == "" || len(pkg.Flows) == 0 {
 		return nil, &Refused{Program: pkg.Name, Why: []string{"a program deployed has a name and a flow"}}
@@ -102,7 +106,7 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	if other := d.sharingTables(pkg.Name, !d.restoring); other != "" {
 		return nil, &Refused{Program: pkg.Name, Why: []string{fmt.Sprintf("%s would keep its instances in the tables of %s, deployed here already: their names differ by case or by a sign only. Deploy it under another name", pkg.Name, other)}}
 	}
-	version := vm.Fingerprint(chunk)
+	version := chunk.Fingerprint()
 	report := &Report{Program: pkg.Name, Version: version}
 
 	programs, _, _ := d.snapshot()
@@ -129,7 +133,7 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	var store flowrt.Store
 	if served != nil {
 		store = served.Runtime.Store
-		report.Before = vm.Fingerprint(served.Runtime.Newest())
+		report.Before = served.Runtime.Newest().Fingerprint()
 		report.Same = report.Before == version
 	} else {
 		if held := d.heldOf(pkg.Name); held != nil {
@@ -403,7 +407,7 @@ func (d *Daemon) Restore() error {
 			fmt.Fprintf(d.Log, "qoqi: %s is not served: its tables are those of %s, served already; deploy it under another name\n", pkg.Name, other)
 			continue
 		}
-		if _, err := vm.DeserializeChunk(pkg.Bytecode); err != nil {
+		if _, err := program.Decode(pkg.Program); err != nil {
 			d.hold(&pkg, dep.Version, err)
 			continue
 		}
@@ -415,7 +419,7 @@ func (d *Daemon) Restore() error {
 }
 
 // Held is a program deployed to the store that the daemon does not serve:
-// its bytecode is of a format this qoqi does not read. Its instances are
+// its IR is of a format this qoqi does not read. Its instances are
 // set aside, neither run nor failed, and nothing of theirs is lost; a
 // deploy of it takes them up, each that its new version does as it did.
 type Held struct {
@@ -426,12 +430,16 @@ type Held struct {
 	Why     string // why it is not served, and what to do
 }
 
-// hold keeps a program whose bytecode this qoqi cannot read, unserved,
-// and says so.
+// hold keeps a program whose IR this qoqi cannot read, unserved, and says
+// so.
 func (d *Daemon) hold(pkg *Package, version string, unread error) {
-	why := fmt.Sprintf("%s was deployed with a bytecode this qoqi cannot read (%v): deploy it again (qoqi deploy)", pkg.Name, unread)
-	if format, ok := vm.FormatOf(pkg.Bytecode); ok && format != vm.Format {
-		why = fmt.Sprintf("%s was deployed with bytecode format %d, which this qoqi does not read: deploy it again (qoqi deploy)", pkg.Name, format)
+	why := fmt.Sprintf("%s was deployed as a program this qoqi cannot read (%v): deploy it again (qoqi deploy)", pkg.Name, unread)
+	format := program.FormatOf(pkg.Program)
+	if len(pkg.Program) == 0 {
+		format = "bytecode" // deployed by a qoqi of before the IR
+	}
+	if format != "" && format != ir.Format {
+		why = fmt.Sprintf("%s was deployed as %s, which this qoqi does not read: deploy it again (qoqi deploy)", pkg.Name, format)
 	}
 	if d.Open == nil {
 		fmt.Fprintf(d.Log, "qoqi: %s\n", why)
@@ -569,9 +577,9 @@ func shortVersion(version string) string {
 }
 
 // PackageOf is what is deployed of a program compiled: its flows, its
-// bytecode, its migrations, what the pages know of it, and its files.
-func PackageOf(name, file string, prog *ast.Program, chunk *vm.Chunk, sources map[string]string) (*Package, error) {
-	bytecode, err := vm.SerializeChunk(chunk)
+// IR, its migrations, what the pages know of it, and its files.
+func PackageOf(name, file string, prog *ast.Program, compiled *program.Program, sources map[string]string) (*Package, error) {
+	code, err := compiled.Encode()
 	if err != nil {
 		return nil, err
 	}
@@ -586,7 +594,7 @@ func PackageOf(name, file string, prog *ast.Program, chunk *vm.Chunk, sources ma
 	}
 	return &Package{
 		Name:       name,
-		Bytecode:   bytecode,
+		Program:    code,
 		Flows:      served,
 		Migrations: flows.MigrationsOf(prog),
 		Schema:     SchemaOf(file, prog, files),
@@ -696,7 +704,7 @@ func (d *Daemon) Follow() error {
 	}
 	served := map[string]string{}
 	for _, p := range d.programs() {
-		served[p.Name] = vm.Fingerprint(p.Runtime.Newest())
+		served[p.Name] = p.Runtime.Newest().Fingerprint()
 	}
 	for _, name := range names {
 		dep := last[name]
