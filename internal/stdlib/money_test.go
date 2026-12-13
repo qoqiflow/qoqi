@@ -33,7 +33,12 @@ func TestMoneyIsMadeAndWritten(t *testing.T) {
 		println(Usd { amount: -1999 }.decimal(), 500.xaf().decimal(), Usd { amount: 5 }.decimal());
 		println(money.parse("1,250.50", money.USD), money.parse("  -0.05 ", money.GBP), money.parse("1 250", money.XAF), money.parse(".5", money.EUR), money.parse("+7", money.CHF));
 		println(money.parse("19.999", money.USD), money.parse("12.5", money.XAF), money.parse("abc", money.USD), money.parse("", money.USD), money.parse("1.2.3", money.USD), money.parse("-", money.USD), money.parse(".", money.USD));
-		println(money.EUR.isZero(), price.isPositive(), price.negated().isNegative(), price.negated().abs() == price);`,
+		println(money.EUR.isZero(), price.isPositive(), price.negated().isNegative(), price.negated().abs() == price);
+
+		// A comma is a separator of thousands only between groups of three:
+		// 12,50 is not 1250
+		println(money.parse("12,50", money.EUR), money.parse("1 250 000", money.XAF), money.parse("1_000", money.USD), money.parse(",250", money.USD), money.parse("1234,567", money.USD));
+		println(money.scale(0), money.scale(2), money.scale(6));`,
 		"500 XAF 19.00 USD 19.99 USD 37.99 USD 0.00 EUR true",
 		"20.00 EUR 3.00 GBP 1000 JPY 7.00 CHF 12.00 CAD 2500 XOF",
 		"2 0 0 0 3 4 2",
@@ -44,6 +49,8 @@ func TestMoneyIsMadeAndWritten(t *testing.T) {
 		"1250.50 USD -0.05 GBP 1250 XAF 0.50 EUR 7.00 CHF",
 		"null null null null null null null",
 		"true true true true",
+		"null 1250000 XAF 1000.00 USD null null",
+		"1 100 1000000",
 	)
 }
 
@@ -53,6 +60,8 @@ func TestMoneyArithmetic(t *testing.T) {
 	expect(t, moneyImports, `
 		let total = 19.usd().times(3) + Usd { amount: 99 };
 		println(total, total.multiply(0.1925, Rounding.HalfUp), total.multiply(1.5, Rounding.HalfEven));
+		// A factor's small fraction counts, however small
+		println(Usd { amount: 100 }.multiply(1.0000001, Rounding.Up), Usd { amount: 1000 }.multiply(1.0 / 3.0, Rounding.HalfEven));
 		println(money.total([1.eur(), 2.eur(), Eur { amount: 50 }], money.EUR), money.total([], money.XAF));
 
 		let modes = [Rounding.HalfEven, Rounding.HalfUp, Rounding.HalfDown, Rounding.Up, Rounding.Down, Rounding.Ceiling, Rounding.Floor];
@@ -74,6 +83,7 @@ func TestMoneyArithmetic(t *testing.T) {
 		println(5.usd() < 6.usd(), 5.usd() == 5.usd(), 5.usd() != 6.usd());
 		println(ops.sorted([3.usd(), 1.usd(), 2.usd()]), ops.largest([3.xaf(), 10.xaf()]));`,
 		"57.99 USD 11.16 USD 86.98 USD",
+		"1.01 USD 3.33 USD",
 		"3.50 EUR 0 XAF",
 		`25 ["2", "3", "2", "3", "2", "3", "2"]`,
 		`35 ["4", "4", "3", "4", "3", "4", "3"]`,

@@ -250,13 +250,19 @@ pub const fn digits(currency: String) -> Int {
 // How many of the smallest unit make one of a currency with so many
 // digits: 100 for 2, 1 for 0.
 pub const fn scale(digits: Int) -> Int {
-    return match digits {
-        case 0: 1;
-        case 1: 10;
-        case 3: 1000;
-        case 4: 10000;
-        default: 100;
-    };
+    if digits < 0 || digits > 12 {
+        panic("a currency cannot have ${digits} digits after its point");
+    }
+
+    let size = 1;
+    let left = digits;
+
+    while left > 0 {
+        size *= 10;
+        left -= 1;
+    }
+
+    return size;
 }
 
 // The sign the currency is written with, or its code when it has none
@@ -770,12 +776,25 @@ pub fn total<M: Money>(items: [M], currency: M) -> M {
 // over; more digits after the point than the currency has, or anything
 // else that is not a number, is null.
 pub fn parse<M: Money>(text: String, currency: M) -> M? {
-    let clean = text.trim().replace(",", "").replace(" ", "").replace("_", "");
+    let clean = text.trim();
     let negative = clean.startsWith("-");
 
     if negative || clean.startsWith("+") {
         clean = clean.substring(1, clean.len());
     }
+
+    // 1,250 or 1 250: groups of three after the first, so that 12,50 is
+    // not read as 1250
+    let point = clean.indexOf(".") ?? clean.len();
+    let groups = clean.substring(0, point).replace(" ", ",").replace("_", ",").split(",");
+
+    for i, group in groups {
+        if groups.len() > 1 && (group.len() > 3 || i > 0 && group.len() != 3 || group == "") {
+            return null;
+        }
+    }
+
+    clean = groups.join("") + clean.substring(point, clean.len());
 
     let parts = clean.split(".");
     let places = currency.digits();
@@ -848,7 +867,10 @@ fn fraction(factor: Float) -> (Int, Int) {
     for _ in 0..9 {
         let scaled = factor * denominator.toFloat();
 
-        if (scaled - scaled.round().toFloat()).abs() < 0.000001 {
+        // What a Float holds of a decimal is off by far less than this
+        if (scaled - scaled.round().toFloat()).abs()
+            <= scaled.abs() * 0.0000000000001 + 0.000000001
+        {
             break;
         }
 
@@ -882,7 +904,7 @@ fn mulDiv(a: Int, b: Int, c: Int, rounding: Rounding) -> Int {
     let r = 0;
     let bit = 1;
 
-    while bit * 2 <= y {
+    while bit <= y / 2 {
         bit *= 2;
     }
 

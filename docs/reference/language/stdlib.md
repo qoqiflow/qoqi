@@ -965,7 +965,7 @@ Each currency struct has one field, `amount: Int`, counted in the smallest unit:
 | `n.usd()`, `eur()`, `gbp()`, `jpy()`, `chf()`, `cad()`, `xaf()`, `xof()` | `n` whole units of the currency: `20.eur()` is 20.00 EUR, `500.xaf()` is 500 FCFA. They are const fns on an `Int`. On a `Float`, `usd()`, `eur()`, `gbp()`, `chf()` and `cad()` round to the nearest cent: `19.99.usd()` |
 | `money.USD`, `EUR`, `GBP`, `JPY`, `CHF`, `CAD`, `XAF`, `XOF` | Zero in each currency. Use them where a function needs to be told the currency: `money.total(lines, money.XAF)` |
 | `money.total(items, currency)` | The sum of amounts of one currency, and zero for none |
-| `money.parse(text, currency)` | An amount as a person writes it: `money.parse("1,250.50", money.USD)` gives a `Usd?`. It reads `"-5"` and `"1 250"`. It gives `null` for more digits after the point than the currency has, and for text that is not a number |
+| `money.parse(text, currency)` | An amount as a person writes it: `money.parse("1,250.50", money.USD)` gives a `Usd?`. It reads `"-5"` and `"1 250"`. Separators of thousands go between groups of three, so `"12,50"` is `null` rather than 1250. It also gives `null` for more digits after the point than the currency has, and for text that is not a number |
 | `money.digits(code)`, `money.scale(digits)` | `digits` is the number of digits after the point under ISO 4217: 2 for USD, 0 for JPY, XAF and XOF, 3 for KWD and BHD, 4 for CLF, and 2 for a code it does not list. `scale` is the number of smallest units in one: 100, or 1. Both are const fns |
 | `money.symbol(code)` | `$`, `€`, `£`, `¥`, `CA$`, `FCFA`, `CFA`, or the code itself |
 
