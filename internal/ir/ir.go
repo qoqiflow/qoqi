@@ -140,6 +140,10 @@ type Program struct {
 	Types  map[string]*TypeDecl
 	Held   map[string]*HeldDecl
 	Traits map[string]string
+
+	// Hosts are the functions of the host the program may call: the
+	// builtins, the intrinsics and the externs of the library
+	Hosts []string
 }
 
 // Method says that a function is the method Name of the struct or enum Type.

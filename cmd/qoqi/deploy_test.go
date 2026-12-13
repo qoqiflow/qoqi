@@ -124,7 +124,7 @@ fn main() {}
 		})
 		file := filepath.Join(dir, "main.qi")
 		result := compileSource(file)
-		shapes, err := stepShapes(flowd.SchemaOf(file, result.AST, nil), result.Chunk)
+		shapes, err := stepShapes(flowd.SchemaOf(file, result.AST, nil), result.Program.Manifest)
 		if err != nil {
 			t.Fatal(err)
 		}
