@@ -325,6 +325,7 @@ func structOf(t types.Type) string {
 //	    if !(arguments[0] is Int) { return [false, 0]; }
 //	    return [true, (target as Box<Int>).put(arguments[0] as Int)];
 //	}
+//
 // readerOf writes, for a type that implements std.json.Decode, the
 // function that reads a value of it, as json.decode calls it through
 // std.reflect: its static fn fromJson, given the document.
