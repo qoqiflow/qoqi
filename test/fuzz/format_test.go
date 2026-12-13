@@ -1,13 +1,12 @@
 package fuzz
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qoqiflow/qoqi/internal/sandbox"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // marker ends each program in what formatAll prints. No program made
@@ -30,20 +29,17 @@ func formatAll(t *testing.T, programs []string) []string {
 	src.WriteString("            case Result.Err(problem): { print(\"refused: \" + problem.describe()); }\n")
 	fmt.Fprintf(&src, "        }\n        print(\"%s\");\n    }\n}\n", quote.Replace(marker))
 
-	chunk := compile(src.String())
-	if chunk == nil {
+	prog := compile(src.String())
+	if prog == nil {
 		t.Fatal("the program that formats the others does not compile")
 	}
-	var out bytes.Buffer
-	machine := vm.NewVM()
-	machine.SetOutput(&out)
 	// Bounded like everything here: formatting a few hundred small
 	// programs is some tens of millions of steps
-	machine.SetStepLimit(2_000_000_000)
-	if _, err := machine.Exec(chunk); err != nil {
+	out, err := sandbox.Run(prog, sandbox.Limits{HeapBytes: 1 << 30, Steps: 2_000_000_000, Output: 64 << 20, Time: 5 * time.Minute})
+	if err != nil {
 		t.Fatalf("the formatter failed: %v", err)
 	}
-	formatted := strings.Split(out.String(), marker)
+	formatted := strings.Split(out, marker)
 	if len(formatted) != len(programs)+1 {
 		t.Fatalf("expected %d formatted programs, got %d", len(programs), len(formatted)-1)
 	}
@@ -78,11 +74,11 @@ func TestRandomProgramsMeanTheSameFormatted(t *testing.T) {
 		if text != sources[i] {
 			changed++
 		}
-		chunk := compile(text)
-		if chunk == nil {
+		prog := compile(text)
+		if prog == nil {
 			t.Fatalf("seed %d: formatted, the program does not compile:\n%s", seeds[i], text)
 		}
-		got, err := sandbox.Run(chunk, sandbox.Limits{Steps: 5_000_000, Output: 1 << 20})
+		got, err := sandbox.Run(prog, sandbox.Limits{Steps: 5_000_000, Output: 1 << 20})
 		if err != nil || got != wants[i] {
 			t.Fatalf("seed %d: formatted, the program printed\n%s(%v)\nand means\n%s\n%s", seeds[i], got, err, wants[i], text)
 		}

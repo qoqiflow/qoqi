@@ -1,8 +1,10 @@
 package wasmrt
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -134,12 +136,18 @@ func (c *StepCall) RunIn(prog *program.Program) bool {
 }
 
 // ModuleOf is the module of a program for this runtime: made once, and
-// kept with the program. The modules made last are kept too, by the
-// fingerprint of their program, for the same version read again (a
-// deploy of it again, a restart of the daemon).
+// kept with the program. The modules made last are kept too, by the hash
+// of their program, places included, for the same version read again (a
+// deploy of it again, a restart of the daemon). Not by its fingerprint:
+// a module knows where its code was written, which the fingerprint of a
+// version leaves out.
 func ModuleOf(prog *program.Program) (*wasmgen.Result, error) {
 	made, err := prog.Cached("wasm/"+RuntimeID(), func() (any, error) {
-		key := prog.Fingerprint()
+		key := ""
+		if data, err := prog.Encode(); err == nil {
+			sum := sha256.Sum256(data)
+			key = hex.EncodeToString(sum[:])
+		}
 		if mod, ok := recent.get(key); ok {
 			return mod, nil
 		}

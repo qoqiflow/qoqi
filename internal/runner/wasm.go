@@ -33,17 +33,22 @@ func Run(prog *program.Program, limits Limits, args []string, file string, exit 
 		return vm.NewNull(), fmt.Errorf("the wasm backend: %w", err)
 	}
 	defer m.Close()
-	stopWasmOnInterrupt(m, nat, exit)
+	defer stopWasmOnInterrupt(m, nat, exit)()
 	return m.Run("main")
 }
 
 // stopWasmOnInterrupt is stopOnInterrupt for a machine of the WebAssembly
-// backend.
-func stopWasmOnInterrupt(m *wasmrt.Machine, nat *natives.Context, exit func(int)) {
+// backend, until the function it gives is called: the machine is done.
+func stopWasmOnInterrupt(m *wasmrt.Machine, nat *natives.Context, exit func(int)) func() {
 	signals := make(chan os.Signal, 2)
+	done := make(chan struct{})
 	signal.Notify(signals, os.Interrupt)
 	go func() {
-		<-signals
+		select {
+		case <-signals:
+		case <-done:
+			return
+		}
 		if nat.Deliver("interrupt") {
 			<-signals
 		}
@@ -54,4 +59,8 @@ func stopWasmOnInterrupt(m *wasmrt.Machine, nat *natives.Context, exit func(int)
 		}
 		exit(InterruptedStatus)
 	}()
+	return func() {
+		signal.Stop(signals)
+		close(done)
+	}
 }

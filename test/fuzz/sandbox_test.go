@@ -22,7 +22,7 @@ func TestSandboxPermitsChangingArrays(t *testing.T) {
 		}
 	}
 
-	chunk := compile(`
+	prog := compile(`
 		import std.arrays;
 		import std.list;
 
@@ -39,10 +39,10 @@ func TestSandboxPermitsChangingArrays(t *testing.T) {
 			return 0;
 		}
 	`)
-	if chunk == nil {
+	if prog == nil {
 		t.Fatal("the program does not compile")
 	}
-	out, err := run(t, chunk)
+	out, err := run(t, prog)
 	if err != nil {
 		t.Fatalf("runtime error: %v", err)
 	}

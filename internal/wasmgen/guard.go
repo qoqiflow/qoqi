@@ -1,6 +1,10 @@
 package wasmgen
 
-import "github.com/qoqiflow/qoqi/internal/token"
+import (
+	"strings"
+
+	"github.com/qoqiflow/qoqi/internal/token"
+)
 
 // The guards of a function: how deep calls nest, and how long the program
 // runs. A function that calls another, or that loops, counts itself in
@@ -126,6 +130,13 @@ func (e *emitter) leave() {
 	b.byte(opI32Sub)
 	b.byte(opI32Store)
 	b.memarg(2, addrDepth)
+}
+
+// burns says whether the function burns fuel: a guarded one of the
+// program's. A helper ($text, $call1, ...) is the runtime's work, which
+// the steps of a program do not count; what it calls of the program does.
+func (e *emitter) burns() bool {
+	return e.guarded && !strings.HasPrefix(e.f.name, "$")
 }
 
 // burn takes a unit of fuel. Fuel comes in slices: once one is used up,

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/flowwasm"
 	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/runner"
@@ -17,7 +18,7 @@ var useWasm bool
 // onWasm says whether programs run on the WebAssembly backend; flows
 // then do too, those served and those deployed (internal/flowwasm).
 func onWasm() bool {
-	if useWasm || os.Getenv("QOQI_BACKEND") == "wasm" {
+	if useWasm || os.Getenv("QOQI_BACKEND") != "vm" {
 		flowwasm.Use()
 		return true
 	}
@@ -39,4 +40,15 @@ func cmdRunWasm(inputFile string) {
 		}
 	}
 	runner.Finish(value, err, exit)
+}
+
+// execute runs the main of a program compiled, with its arguments, on the
+// backend programs run on: what it returned, or how it failed.
+func execute(result *compiler.Result, args []string) (vm.Value, error) {
+	if !onWasm() {
+		machine := newVM()
+		machine.SetArgs(args)
+		return machine.Exec(result.Chunk)
+	}
+	return runner.Run(result.Program, runner.Limits{HeapMB: heapMB, MaxDepth: maxDepth}, args, programFile, exit)
 }

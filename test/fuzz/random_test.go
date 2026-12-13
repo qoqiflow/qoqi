@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/sandbox"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // Programs made at random, each run twice: by Qoqi, and by the few lines
@@ -537,12 +537,12 @@ func TestRandomProgramsMeanWhatTheySay(t *testing.T) {
 		printed += strings.Count(want, "\n")
 		src := qoqiSource(funcs, main)
 
-		chunk := compile(src)
-		if chunk == nil {
+		prog := compile(src)
+		if prog == nil {
 			t.Fatalf("seed %d: the program does not compile:\n%s", seed, src)
 		}
 		generous := sandbox.Limits{Steps: 5_000_000, Output: 1 << 20}
-		got, err := sandbox.Run(chunk, generous)
+		got, err := sandbox.Run(prog, generous)
 		if err != nil {
 			t.Fatalf("seed %d: the program failed: %v\n%s", seed, err, src)
 		}
@@ -551,11 +551,11 @@ func TestRandomProgramsMeanWhatTheySay(t *testing.T) {
 		}
 
 		// Written to a file and read back, it is the same program
-		data, err := vm.SerializeChunk(chunk)
+		data, err := prog.Encode()
 		if err != nil {
 			t.Fatalf("seed %d: cannot be written: %v", seed, err)
 		}
-		loaded, err := vm.DeserializeChunk(data)
+		loaded, err := program.Decode(data)
 		if err != nil {
 			t.Fatalf("seed %d: cannot be read back: %v", seed, err)
 		}
