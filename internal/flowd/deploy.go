@@ -57,9 +57,13 @@ type Report struct {
 	Changes []string `json:"changes,omitempty"`
 	Said    []string `json:"said,omitempty"`
 
-	// Moving is how many instances alive run another version: they move
-	// to this one at their next stage
-	Moving int `json:"moving"`
+	// Moved is how many instances alive on another version moved to this
+	// one while they waited, Passing which; Moving, how many did not, and
+	// move at their next stage, Staying saying why. Dry, those that would
+	Moved   int           `json:"moved"`
+	Passing []string      `json:"passing,omitempty"`
+	Moving  int           `json:"moving"`
+	Staying []flowrt.Move `json:"staying,omitempty"`
 
 	// Lock is what the version leaves, to be kept with its source
 	Lock *flowrt.Lock `json:"lock"`
@@ -128,10 +132,12 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 		report.Before = vm.Fingerprint(served.Runtime.Newest())
 		report.Same = report.Before == version
 	} else {
-		if d.Open == nil {
+		if held := d.heldOf(pkg.Name); held != nil {
+			// Its instances, set aside, are taken up by this version
+			store = held.Store
+		} else if d.Open == nil {
 			return nil, &Refused{Program: pkg.Name, Why: []string{"this daemon serves the programs it was made with, and no other"}}
-		}
-		if store, err = d.Open(pkg.Name); err != nil {
+		} else if store, err = d.Open(pkg.Name); err != nil {
 			return nil, err
 		}
 		report.New = true
@@ -184,6 +190,9 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 		return nil, &Refused{Program: pkg.Name, Why: []string{err.Error()}}
 	}
 	if dry {
+		if !report.Same {
+			report.moves(flowrt.WouldMove(chunk, store, d.shapesOf(pkg.Name)))
+		}
 		return report, nil
 	}
 
@@ -199,6 +208,7 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	} else {
 		rt := flowrt.New(chunk, store, d.Out)
 		rt.Workers = d.Workers
+		rt.Shapes = d.shapesOf(pkg.Name)
 		rt.Queues, rt.Boundary = sends, boundary
 		d.observe(rt)
 		rt.Finished = d.poke
@@ -209,6 +219,10 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 		}
 		served = &Program{Name: pkg.Name, Runtime: rt}
 	}
+
+	// The instances that wait on another version move to this one now,
+	// when it does what they did since their stage
+	report.moves(served.Runtime.MoveAll(false))
 
 	d.pmu.Lock()
 	served.Flows = append([]string(nil), pkg.Flows...)
@@ -222,6 +236,7 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	if !kept {
 		d.Programs = append(d.Programs, *served)
 	}
+	delete(d.held, pkg.Name)
 	if d.schemas == nil {
 		d.schemas, d.sources = map[string]*Schema{}, map[string]map[string]string{}
 	}
@@ -267,15 +282,44 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	// The pages ask again what the program is, and its versions
 	d.hub.send(Event{Kind: "deploy", At: stamp(), Text: pkg.Name})
 	switch {
+	case report.New && report.Moved+report.Moving > 0:
+		// Held before: its instances set aside move to it, or stay aside
+		fmt.Fprintf(d.Log, "qoqi: %s deployed, version %s: %s; %d instances moved to it, %d did not\n", pkg.Name, shortVersion(version), strings.Join(pkg.Flows, ", "), report.Moved, report.Moving)
+		for _, m := range report.Staying {
+			fmt.Fprintf(d.Log, "qoqi: %s: %s stays on version %s: %s\n", pkg.Name, m.ID, shortVersion(m.From), m.Why)
+		}
 	case report.New:
 		fmt.Fprintf(d.Log, "qoqi: %s deployed, version %s: %s\n", pkg.Name, shortVersion(version), strings.Join(pkg.Flows, ", "))
 	case report.Same:
 		fmt.Fprintf(d.Log, "qoqi: %s is version %s already\n", pkg.Name, shortVersion(version))
 	default:
-		fmt.Fprintf(d.Log, "qoqi: %s deployed, version %s; %d instances move to it at their next stage\n", pkg.Name, shortVersion(version), report.Moving)
+		fmt.Fprintf(d.Log, "qoqi: %s deployed, version %s; %d instances moved to it, %d move at their next stage\n", pkg.Name, shortVersion(version), report.Moved, report.Moving)
 	}
 	d.poke()
 	return report, nil
+}
+
+// maxStaying is how many instances that move a report names, and how many
+// that stay it says why of.
+const maxStaying = 500
+
+// moves counts what became of the instances on another version.
+func (r *Report) moves(moves []flowrt.Move) {
+	r.Moved, r.Passing, r.Moving, r.Staying = 0, nil, 0, nil
+	for _, m := range moves {
+		if m.Moved {
+			r.Moved++
+			if len(r.Passing) < maxStaying {
+				r.Passing = append(r.Passing, m.ID)
+			}
+			continue
+		}
+		r.Moving++
+		// Why, for the first: the report is kept with the deploy
+		if len(r.Staying) < maxStaying {
+			r.Staying = append(r.Staying, m)
+		}
+	}
 }
 
 // lastDeployed is the last deploy of a program the store keeps, or nil.
@@ -306,8 +350,37 @@ func (d *Daemon) lastLock(name string) *flowrt.Lock {
 	return nil
 }
 
+// shapesOf gives the stages of each version of a program, as the lock of
+// its deploy keeps them: for the instances on a version whose bytecode
+// this qoqi cannot read.
+func (d *Daemon) shapesOf(name string) func(version string) (flowrt.Shapes, bool) {
+	return func(version string) (flowrt.Shapes, bool) {
+		if d.Deployments == nil {
+			return nil, false
+		}
+		history, err := d.Deployments.History(name, false)
+		if err != nil {
+			return nil, false
+		}
+		for i := len(history) - 1; i >= 0; i-- {
+			if history[i].Version != version {
+				continue
+			}
+			var lock flowrt.Lock
+			if json.Unmarshal(history[i].Lock, &lock) == nil && lock.Flows != nil {
+				return lock.Flows, true
+			}
+		}
+		return nil, false
+	}
+}
+
 // Restore serves again what was deployed to the store, when the daemon
-// starts: a daemon started with no program serves what it served.
+// starts: a daemon started with no program serves what it served. A
+// program it cannot serve is said, with what to do, and the others are
+// served. One whose bytecode is of a format this qoqi does not read is
+// held: its instances are set aside, neither run nor failed, until it is
+// deployed again.
 func (d *Daemon) Restore() error {
 	if d.Deployments == nil {
 		return nil
@@ -323,17 +396,87 @@ func (d *Daemon) Restore() error {
 	for _, dep := range deployed {
 		var pkg Package
 		if err := json.Unmarshal(dep.Package, &pkg); err != nil {
-			return fmt.Errorf("what was deployed of %s cannot be read: %v", dep.Name, err)
+			fmt.Fprintf(d.Log, "qoqi: %s is not served: what was deployed of it cannot be read: %v\n  deploy it again: qoqi deploy\n", dep.Name, err)
+			continue
 		}
 		if other := d.sharingTables(pkg.Name, false); other != "" {
 			fmt.Fprintf(d.Log, "qoqi: %s is not served: its tables are those of %s, served already; deploy it under another name\n", pkg.Name, other)
 			continue
 		}
+		if _, err := vm.DeserializeChunk(pkg.Bytecode); err != nil {
+			d.hold(&pkg, dep.Version, err)
+			continue
+		}
 		if _, err := d.Deploy(&pkg, false); err != nil {
-			return err
+			fmt.Fprintf(d.Log, "qoqi: %s is not served: %v\n  deploy it again: qoqi deploy\n", pkg.Name, err)
 		}
 	}
 	return nil
+}
+
+// Held is a program deployed to the store that the daemon does not serve:
+// its bytecode is of a format this qoqi does not read. Its instances are
+// set aside, neither run nor failed, and nothing of theirs is lost; a
+// deploy of it takes them up, each that its new version does as it did.
+type Held struct {
+	Name    string
+	Version string // the version deployed last, which this qoqi does not read
+	Flows   []string
+	Store   flowrt.Store
+	Why     string // why it is not served, and what to do
+}
+
+// hold keeps a program whose bytecode this qoqi cannot read, unserved,
+// and says so.
+func (d *Daemon) hold(pkg *Package, version string, unread error) {
+	why := fmt.Sprintf("%s was deployed with a bytecode this qoqi cannot read (%v): deploy it again (qoqi deploy)", pkg.Name, unread)
+	if format, ok := vm.FormatOf(pkg.Bytecode); ok && format != vm.Format {
+		why = fmt.Sprintf("%s was deployed with bytecode format %d, which this qoqi does not read: deploy it again (qoqi deploy)", pkg.Name, format)
+	}
+	if d.Open == nil {
+		fmt.Fprintf(d.Log, "qoqi: %s\n", why)
+		return
+	}
+	store, err := d.Open(pkg.Name)
+	if err != nil {
+		fmt.Fprintf(d.Log, "qoqi: %s is not served: %v\n", pkg.Name, err)
+		return
+	}
+	alive := 0
+	for _, inst := range store.List("", "") {
+		if inst.Status != flowrt.Done && inst.Status != flowrt.Failed {
+			alive++
+		}
+	}
+	fmt.Fprintf(d.Log, "qoqi: %s; its %d instances alive wait until then, and nothing of theirs is lost\n", why, alive)
+	d.pmu.Lock()
+	if d.held == nil {
+		d.held = map[string]*Held{}
+	}
+	d.held[pkg.Name] = &Held{Name: pkg.Name, Version: version, Flows: pkg.Flows, Store: store, Why: why}
+	d.pmu.Unlock()
+}
+
+// heldOf is the program held of that name, or nil.
+func (d *Daemon) heldOf(name string) *Held {
+	d.pmu.RLock()
+	defer d.pmu.RUnlock()
+	return d.held[name]
+}
+
+// Held are the programs held, by name.
+func (d *Daemon) Held() []*Held { return d.helds() }
+
+// helds are the programs held, by name.
+func (d *Daemon) helds() []*Held {
+	d.pmu.RLock()
+	defer d.pmu.RUnlock()
+	var out []*Held
+	for _, h := range d.held {
+		out = append(out, h)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // queuesOf are where the queues of a package are served, read from the
@@ -530,13 +673,16 @@ func (d *Daemon) Follow() error {
 	if d.Deployments == nil || d.Open == nil {
 		return nil
 	}
+	d.mu.Lock()
+	seen := d.followed
+	d.mu.Unlock()
+	if newest, err := d.Deployments.LastDeploy(); err != nil || newest <= seen {
+		return err
+	}
 	history, err := d.Deployments.History("", false)
 	if err != nil || len(history) == 0 {
 		return err
 	}
-	d.mu.Lock()
-	seen := d.followed
-	d.mu.Unlock()
 	if history[len(history)-1].Seq <= seen {
 		return nil
 	}
@@ -561,6 +707,10 @@ func (d *Daemon) Follow() error {
 			d.forget(name)
 			d.deploying.Unlock()
 		case dep.Version != "" && dep.Version != version:
+			if held := d.heldOf(name); held != nil && held.Version == dep.Version {
+				// Held already, for a bytecode this qoqi does not read
+				continue
+			}
 			full, ok := d.Deployments.Deploy(dep.Seq)
 			if !ok {
 				continue

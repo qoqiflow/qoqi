@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 )
 
@@ -156,6 +157,22 @@ func TestDeserializeInvalidVersion(t *testing.T) {
 	_, err := DeserializeChunk(data)
 	if err == nil {
 		t.Fatal("expected error for invalid version")
+	}
+}
+
+// The header says the format a bytecode is in, read or not: the daemon
+// names it when it cannot read a program.
+func TestTheFormatOfABytecodeIsReadFromItsHeader(t *testing.T) {
+	data, _ := SerializeChunk(NewChunk())
+	if format, ok := FormatOf(data); !ok || format != Format {
+		t.Errorf("got format %d %v, want %d", format, ok, Format)
+	}
+	binary.LittleEndian.PutUint32(data[4:], 11)
+	if format, ok := FormatOf(data); !ok || format != 11 {
+		t.Errorf("got format %d %v, want 11", format, ok)
+	}
+	if _, ok := FormatOf([]byte("not a bytecode")); ok {
+		t.Error("a text is said to be a bytecode")
 	}
 }
 

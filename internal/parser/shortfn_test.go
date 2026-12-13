@@ -32,6 +32,14 @@ func TestParseShortFunctions(t *testing.T) {
 		// Where a value goes, it is a value
 		{`let f: fn(Int) -> Int = n -> n * 2;`, `let f: fn(Int) -> Int = fn(n) { return (n * 2); };`},
 		{`return x -> x;`, `return fn(x) { return x; };`},
+		// Parameters may state their types; the result is still worked out
+		{`let q = (s: String) -> s.trim();`, `let q = fn(s: String) { return s.trim(); };`},
+		{`f((a: Int, b: Int) -> a + b);`, `f(fn(a: Int, b: Int) { return (a + b); });`},
+		{`f((total, item: Item) -> total + item.price);`, `f(fn(total, item: Item) { return (total + item.price); });`},
+		{`f((xs: [Int], d: Dict<String>) -> { return xs; });`, `f(fn(xs: [Int], d: Dict<String>) { return xs; });`},
+		{`f((s: String?) -> s ?? "");`, `f(fn(s: String?) { return (s ?? ""); });`},
+		{`let p = (a, b) -> a;`, `let p = fn(a, b) { return a; };`},
+		{`let c = ok ? (a) : b;`, `let c = (if ok a else b);`},
 		// The arrow of a function written out is not one of these
 		{`let g = fn(n: Int) -> Int { return n; };`, `let g = fn(n: Int) -> Int { return n; };`},
 		{`let p = (a, b);`, `let p = __Tuple2.Of(a, b);`},
@@ -64,6 +72,9 @@ func TestParseShortFunctions(t *testing.T) {
 		{`f((a, 1) -> a);`, "the parameters of a function written with '->' are names", "(first, second) -> ..."},
 		{`f((a.b) -> a);`, "the parameters of a function written with '->' are names", ""},
 		{`f(x -> );`, "expected expression", ""},
+		{`f((s: String));`, "expected '->' after the parameters of a function", "(name: Type) -> expression"},
+		{`f((s: ) -> s);`, "expected type", ""},
+		{`f((s: Int = 1) -> s);`, "has no value of its own", ""},
 	}
 	for _, tt := range failures {
 		errs := errors.NewHandler()

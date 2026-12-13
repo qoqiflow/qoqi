@@ -421,11 +421,12 @@ func TestEnumCastDescriptors(t *testing.T) {
 		got = append(got, descriptor)
 	}
 	joined := strings.Join(got, " ")
-	// A value of an enum carries the name of its variant
+	// A value of an enum carries the name of its variant, and of a generic
+	// one the code of its type, which the test compares
 	for _, want := range []string{
 		"{Shape.Circle|Shape.Rect|Shape.Empty}",
 		"{Color.Red|Color.Green|Color.Blue}",
-		"{Option.Some|Option.None}",
+		"{Option.Some|Option.None#Option<Int>}",
 		"[{Color.Red|Color.Green|Color.Blue}]",
 	} {
 		if !strings.Contains(joined, want) {
@@ -706,5 +707,37 @@ func TestPanicEndsControlFlow(t *testing.T) {
 	diags := checkSourceDiagnostics(t, `fn f() -> Int { panic("stop"); return 1; }`)
 	if len(diags) != 1 || diags[0].Code != ErrUnreachableCode {
 		t.Errorf("expected an unreachable-code warning, got %v", diags)
+	}
+}
+
+// TestCastDescriptorsStaySmall checks that the test of a value of enums
+// made of ever larger ones of each other ends soon, and small.
+func TestCastDescriptorsStaySmall(t *testing.T) {
+	_, info, _ := checkSource(t, `
+		enum N<T> { L(T), A(N<[T]>, M<T>), B(M<[T]>, N<T?>), C(O<T>) }
+		enum M<T> { X(N<[T]>), Y(O<[T]>), Z(M<T?>) }
+		enum O<T> { P(N<T?>, M<[T]>), Q(O<[T]>), R(T) }
+		fn main() -> Int {
+			let a: Any = N<Int>.L(1);
+			let b = a is N<Int>;
+			return 0;
+		}`)
+	for _, descriptor := range info.Tests {
+		if descriptor != "{N.L|N.A|N.B|N.C#N<Int>}" {
+			t.Errorf("expected the test to compare the type the value carries, got %.200s", descriptor)
+		}
+	}
+	if len(info.Tests) == 0 {
+		t.Fatal("expected a test")
+	}
+	// What the values hold is told once per declaration, with its type
+	// parameters: the runtime derives it for each type, as deep as a
+	// value goes
+	if len(info.Declared) != 0 || len(info.Held) != 3 {
+		t.Errorf("expected the three declarations to be told, and no type, got %d and %d", len(info.Held), len(info.Declared))
+	}
+	n := info.Held["N"]
+	if n == nil || !n.Enum || n.Params != 1 || len(n.Variants) != 4 || n.Variants[0].Values[0].Code != "$0" || n.Variants[1].Values[0].Code != "N<[$0]>" {
+		t.Errorf("expected what N holds to be told, got %+v", n)
 	}
 }

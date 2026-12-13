@@ -1,6 +1,7 @@
 package irgen
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 
@@ -28,6 +29,12 @@ const CastIntrinsic = "__cast"
 // TypeTestIntrinsic is the host function that implements `value is Type`.
 // It takes the value and a description of the type and returns a Bool.
 const TypeTestIntrinsic = "__is"
+
+// CarryIntrinsic is the host function that gives a value made in a method
+// compiled for any type the type it is of, read from the type arguments
+// of self (see ast.StructInitExpr.SelfMade). It takes the value, the
+// description and self, and returns the value.
+const CarryIntrinsic = "__carry"
 
 // method describes one impl method of a struct.
 type method struct {
@@ -70,6 +77,11 @@ type IRGenerator struct {
 	structMethods map[string][]method
 	methodOwners  map[string][]string
 	structNames   map[string]bool // Every struct the program declares
+
+	// The methods made again for the values of some type arguments, by
+	// type and by the name they are called by (see monomorph/methods.go):
+	// which of them a call reaches is found on the value
+	perType map[string]map[string]bool
 }
 
 // NewIRGenerator creates a new IR generator
@@ -93,6 +105,7 @@ func NewIRGenerator(
 		structMethods: make(map[string][]method),
 		methodOwners:  make(map[string][]string),
 		structNames:   make(map[string]bool),
+		perType:       make(map[string]map[string]bool),
 	}
 }
 
@@ -166,6 +179,17 @@ func (g *IRGenerator) collectDecls() {
 		case *ast.ImplDecl:
 			for _, m := range d.Methods {
 				if m.Body == nil {
+					continue
+				}
+				if len(m.For) > 0 {
+					// Not a method of a name of its own: the one its
+					// template is for the values of its types
+					g.checkMadeFor(d, m)
+					if g.perType[d.StructName] == nil {
+						g.perType[d.StructName] = make(map[string]bool)
+					}
+					g.perType[d.StructName][m.Template] = true
+					g.irProg.Methods = append(g.irProg.Methods, ir.Method{Type: d.StructName, Name: m.Template, Func: methodIRName(d.StructName, m.Name)})
 					continue
 				}
 				g.methodOwners[m.Name] = append(g.methodOwners[m.Name], d.StructName)
@@ -275,9 +299,32 @@ const (
 	dispatchDynamic                 // Only a trait is known: look the method up on the value
 )
 
+// checkMadeFor verifies that a method made for the values of some type
+// arguments has the name the machine looks for on such a value: that of
+// its template, and the code the values carry (vm.CopyMark).
+func (g *IRGenerator) checkMadeFor(d *ast.ImplDecl, m *ast.FnDecl) {
+	code := ""
+	if g.typeInfo.CodeOf != nil {
+		code = g.typeInfo.CodeOf(&ast.Type{Kind: ast.TypeBasic, Name: d.StructName, Generics: m.For})
+	}
+	if code == "" || m.Name != ast.CopyName(m.Template, code) {
+		g.errorAt(m, ErrUnsupportedConstruct, fmt.Sprintf("the method %s.%s, made for %s, would not be found on its values", d.StructName, m.Name, code), "")
+	}
+}
+
 // resolveMethod decides how `receiver.name(...)` is called, from the static
-// type of the receiver. For a static call it also returns the struct.
+// type of the receiver. For a static call it also returns the struct. A
+// method made again for the values of some type arguments is looked up on
+// the value, which carries them.
 func (g *IRGenerator) resolveMethod(receiver ast.Expr, name string) (dispatch, string) {
+	how, owner := g.resolveStatically(receiver, name)
+	if how == dispatchStatic && g.perType[owner][name] {
+		return dispatchDynamic, ""
+	}
+	return how, owner
+}
+
+func (g *IRGenerator) resolveStatically(receiver ast.Expr, name string) (dispatch, string) {
 	recvType := g.typeInfo.Types[receiver]
 	if types.IsOptional(recvType) && g.hasMethod(ast.OptionalImpl, name) {
 		// A method every optional has: impl<T> T? { ... }

@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -70,7 +69,7 @@ func TestDeployingToADaemonThatRuns(t *testing.T) {
 	out := &lockedWriter{}
 	daemon := serveIn(t, dir, out)
 	defer func() {
-		daemon.Process.Signal(syscall.SIGTERM)
+		terminate(daemon)
 		daemon.Wait()
 	}()
 	waitOut(t, out, "qoqi: no program yet: qoqi deploy <program> gives it one")
@@ -95,7 +94,7 @@ func TestDeployingToADaemonThatRuns(t *testing.T) {
 
 	// A second, said first, then sent: the instance greets with it
 	os.WriteFile(program, []byte(greeter("Bonjour")), 0o644)
-	if got, code := flowCommand(t, dir, "deploy", "greeter.qi", "--dry"); code != 0 || !strings.Contains(got, "would be deployed") || !strings.Contains(got, "1 instances move") {
+	if got, code := flowCommand(t, dir, "deploy", "greeter.qi", "--dry"); code != 0 || !strings.Contains(got, "would be deployed") || !strings.Contains(got, "1 instances would move to it") {
 		t.Fatalf("dry: %d %s", code, got)
 	}
 	flowCommand(t, dir, "send", "g", "names", `"lin"`, "--key", "2")
@@ -128,7 +127,7 @@ func TestDeployingToADaemonThatRuns(t *testing.T) {
 	waitOut(t, out, "Bonjour cy")
 
 	// Started again on its store, with no program: what it served
-	daemon.Process.Signal(syscall.SIGTERM)
+	terminate(daemon)
 	daemon.Wait()
 	again := &lockedWriter{}
 	daemon = serveIn(t, dir, again)
@@ -158,7 +157,7 @@ func TestWatching(t *testing.T) {
 	out := &lockedWriter{}
 	daemon := serveIn(t, dir, out)
 	defer func() {
-		daemon.Process.Signal(syscall.SIGTERM)
+		terminate(daemon)
 		daemon.Wait()
 	}()
 
@@ -172,7 +171,7 @@ func TestWatching(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		watch.Process.Signal(syscall.SIGTERM)
+		terminate(watch)
 		watch.Wait()
 	}()
 	waitOut(t, watched, "greeter deployed, version")
@@ -189,7 +188,7 @@ func TestWatching(t *testing.T) {
 
 	// Fixed, and greeting otherwise: deployed as it is saved
 	os.WriteFile(program, []byte(greeter("Hi")), 0o644)
-	waitOut(t, watched, "instances move to it at their next stage")
+	waitOut(t, watched, "instances moved to it")
 	flowCommand(t, dir, "send", "g", "names", `"bo"`, "--key", "3")
 	waitOut(t, out, "Hi bo")
 }

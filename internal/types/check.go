@@ -1,5 +1,7 @@
 package types
 
+import "sort"
+
 // ImplRegistry stores explicit implementations of behaviors for structs.
 type ImplRegistry struct {
 	impls map[string]map[string]bool // structName -> behaviorName -> true
@@ -25,6 +27,18 @@ func (r *ImplRegistry) Implements(structName string, behaviorName string) bool {
 		return behaviors[behaviorName]
 	}
 	return false
+}
+
+// Implementors are the names of the types that implement a behavior.
+func (r *ImplRegistry) Implementors(behaviorName string) []string {
+	var names []string
+	for name, behaviors := range r.impls {
+		if behaviors[behaviorName] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // IsAssignable checks if source type can be assigned to target type.

@@ -36,7 +36,7 @@ One daemon runs from a home at a time: a second is refused while the first lives
 ### `qoqi serve`
 
 ```console
-$ qoqi serve [--listen 127.0.0.1:7070] [--hosts name,...] [--store address] [--workers N]
+$ qoqi serve [--listen 127.0.0.1:7070] [--hosts name,...] [--store address] [--workers N] [--public-url url]
 ```
 
 Runs the daemon, with the flows deployed to its store, until it is stopped (`Ctrl-C`, `SIGTERM`). It takes no program: `qoqi deploy` gives it them, and it serves them again each time it starts.
@@ -47,6 +47,7 @@ Runs the daemon, with the flows deployed to its store, until it is stopped (`Ctr
 | `--hosts` | The names it is reached by from elsewhere, besides its own address and `localhost`: `--hosts flows.example.com` |
 | `--store` | A SQLite file, or a server: `postgres://user:pass@host/db`, `mysql://user:pass@host/db`. Also `QOQI_STORE`; `$QOQI_PATH/flows.db` by default |
 | `--workers` | How many instances run side by side; the number of processors by default |
+| `--public-url` | Where providers reach the daemon from outside, behind a proxy: `--public-url https://flows.example.com`. The addresses inboxes give with `url()` start there. Also `QOQI_PUBLIC_URL`; the daemon's own address by default |
 
 The first time, the console has one user: `admin`, password `admin`, which is changed at the first sign in.
 
@@ -56,7 +57,7 @@ The first time, the console has one user: `admin`, password `admin`, which is ch
 $ qoqi deploy <program or folder> [--dry] [--watch]
 ```
 
-A new version to the daemon, served at once: what runs ends its turn, and each instance moves at its next [stage](../concepts/versioning.md). The program is compiled here, and sent. `--dry` says what it would do; `--watch` deploys again each time a file of the program is saved, the modules it imports with it, and says what does not compile or is refused while the version before goes on. Writes `flow.lock` next to the program.
+A new version to the daemon, served at once: what runs ends its turn, an instance that waits moves to it at once when the new version would have done what it did, and the others at their next [stage](../concepts/versioning.md); it says which stay, and why. The program is compiled here, and sent. `--dry` says what it would do; `--watch` deploys again each time a file of the program is saved, the modules it imports with it, and says what does not compile or is refused while the version before goes on. Writes `flow.lock` next to the program.
 
 A program is a file with a `main`, and the modules it imports. Its flows are those of its file and of those modules, each started by its name: `qoqi start Easy` for a flow `Easy` of the module `easy`, which `qoqi ls` and the console show as `easy.Easy`. Two modules of one program with a flow of one name are refused. A module that has a `main` of its own is a program, and its flows are served when it is deployed, not by a program that imports it to try them.
 

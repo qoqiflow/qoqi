@@ -244,8 +244,9 @@ function. The VM registers these by default:
 | `println`  | any number       | null    | Same, followed by a newline                   |
 | `toString` | 1                | String  | The text `print` would write for the value    |
 | `push`     | array, value     | null    | Appends the value to the array                |
-| `__is`     | value, descriptor | Bool | Implements `value is Type`: whether the value matches the descriptor |
-| `__cast`   | value, descriptor | the value | Implements `value as Type`: fails unless the value matches the descriptor (`int`, `[int]`, `?string`, `{Circle|Square}`, `{Box:value=int}`, ...; the grammar is at the top of `internal/vm/cast.go`). Arrays are checked element by element. Emitted by the compiler; not callable from Qoqi source |
+| `__is`     | value, descriptor[, self] | Bool | Implements `value is Type`: whether the value matches the descriptor. In a method compiled for any type, a test of an impl parameter has the descriptor `#T=<code>` and is given `self`, whose carried type arguments say what `T` is (`Any` when it carries none) |
+| `__carry`  | value, code, self | the value | Gives a struct made in a method compiled for any type the type its code says, with the impl parameters (`$0`, `$1`, ...) read from `self` |
+| `__cast`   | value, descriptor[, self] | the value | Implements `value as Type`: fails unless the value matches the descriptor (`int`, `[int]`, `?string`, `<int|string>` for a union, `{Circle|Square}`, `{Box#Box<Int>}` for a generic struct or enum by the code of its type, ...; the grammar and the rules are at the top of `internal/vm/cast.go`). Arrays are checked element by element. Emitted by the compiler; not callable from Qoqi source |
 
 ### Values of an enum
 
@@ -265,6 +266,39 @@ The mark changes two things:
 Testing for a variant is `__is` with the descriptor `{Enum.Variant}`, the
 same check of the object's name as for a struct. A test or cast to the enum
 type lists all its variants: `{Shape.Circle|Shape.Rect|Shape.Empty}`.
+
+### Values of a generic type
+
+A value of a generic struct or enum carries, besides its name, the code of
+the type it was made of, with its type arguments: `Box<Int>`,
+`std.result.Result<Int, String>` (`Shape.of`; `NEWOBJ` takes it from its
+name operand, `Box<Int>`). The code is in the grammar of
+`internal/types/reflect.go`: `Int`, `[X]`, `?X`, `(A|B)`, `trait:Name`,
+`fn(A,B):R`, `Name<args>`. What a value of each instantiation holds is not
+written per instantiation: `Chunk.Held` keeps, per generic declaration, its
+fields or the values of its variants as codes in which `$0`, `$1`, ... stand
+for its type parameters, and the machine puts the arguments in when it first
+needs them, however deep.
+
+A test or cast `{Box#Box<Int>}` of a struct that carries its type compares
+the codes, which must be equal: a struct can be written, and a `Box<Int>`
+taken for a `Box<Any>` could be given a `String` through it. A variant of
+an enum, which nothing changes, and a value that carries no arguments
+(made of data: a flow state written before values carried them, a `$type`
+JSON object, `make` given what does not fit) are checked by what they hold
+instead. In a method compiled for any type called on a value that carries
+no arguments, `T` reads as `Any` and the structs a test names are told by
+what they hold (`VM.selfType`, a "loose" type). A value made from the type of
+`self` while the program runs (`__carry`) whose type arguments would be
+nested more than 64 deep stops the program: every type a value carries is
+kept, by a code that grows with its depth. Union members are written in one
+order in a code (Null last), so `Int | String` and `String | Int` are one
+type. Two values of one
+variant are equal by what they hold, whatever type arguments they carry. A shape's
+`typeName` is the declaration's name whatever its arguments, so methods,
+fields and a flow's persisted state are found by it as before; a method
+made again for an instantiation is found under `Box.get$Box<Int>`, and
+`Box.get` serves a value that carries none.
 
 ### Runtime errors and protected calls
 
@@ -327,15 +361,51 @@ Each function prototype carries a `Signature`: the function's type as a cast
 descriptor, e.g. `fn(int,string)->bool`. The compiler fills it in. It is the
 only type information kept at
 runtime, and exists so that `value as fn(Int) -> Int` and
-`value is fn(Int) -> Int` can be answered.
+`value is fn(Int) -> Int` can be answered. Inside it an enum is told by
+the names of its variants alone, and a union of more than a type and null
+not at all: the shape of a step is made from its signature, and stays the
+same however the descriptors of other values grow.
 
 ### Bytecode file version
 
-Serialized bytecode starts with a format version, currently **6** (1 predates the
+Serialized bytecode starts with a format version, currently **13** (1 predates the
 48-bit value payload, 2 the tag of null, 3 had one-byte operands, 4 wrote
 debug information once per instruction;
 5 did not list the `priv` fields of each struct, which `std.reflect` leaves
-out).
+out; 11 and before did not carry the declarations of types described below;
+12 described the fields of each instantiation as casts, before `Chunk.Held`).
+
+### Types the program looks at
+
+After the `priv` fields comes `Chunk.Types`: the structs and enums a program
+reaches through `std.reflect` (`reflect.typeOf<T>()`, `json.decode<T>`), and
+the types these are made of, by the code of their type (`Point`,
+`std.dict.Dict<Int>`; see `internal/types/reflect.go`). Each says its name,
+its type arguments, whether it is an enum, its fields (name, code of the
+type, `priv`, default) or its variants (name, codes of the values), and its
+annotations. A default value or an annotation is the name of a function the
+compiler wrote for it, `__reflect.N`, which takes nothing and is kept in the
+bytecode though nothing calls it; `std.reflect` calls it when the value is
+asked for. A program that looks at no type writes an empty table.
+After the types come `Chunk.Held`, the templates of generic declarations
+described in [Values of a generic type](#values-of-a-generic-type), and
+`Chunk.Traits`, the descriptor of each trait a code names (`trait:Show`).
+
+Each then lists its methods and the traits it implements, which are written
+only when the program asks for them (`reflect.Type.methods()`): for each
+method its name, its parameters (name and code), the code of its result,
+whether it is `static`, `pub` and generic, its trait, and the function that
+calls it, `__reflect.N(target: Any, arguments: [Any]) -> [Any]`, "" for one
+not called through reflection. The machine counts the arguments; that
+function tests each, and the value it is called on, against its type as
+`is` does, and answers `[true, result]` or `[false, which]`: the position
+of the argument that is not of its type, or their number for the value.
+The functions of the runtime that need these are declared with
+`@Needs { what: Need.X }` in `std.reflect`, which the compiler reads.
+
+A call of an extern function with type parameters, `codeOf<T>()`, is given
+the codes of the types as texts before its arguments: this is the one way
+a type reaches the machine.
 The same chunk is always written as the same bytes. A file of
 another version
 is refused with `unsupported bytecode version` rather than misread; rebuild it

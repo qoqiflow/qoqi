@@ -23,6 +23,18 @@ func (m *Monomorphizer) rewriteDeclCallSites(decl ast.Decl) {
 				m.rewriteStmtCallSites(method.Body)
 			}
 		}
+	case *ast.StructDecl:
+		if len(d.TypeParams) == 0 {
+			for _, field := range d.Fields {
+				if field.Default != nil {
+					m.rewriteExprCallSites(field.Default)
+				}
+			}
+		}
+	case *ast.ConstDecl:
+		if d.Value != nil {
+			m.rewriteExprCallSites(d.Value)
+		}
 	}
 }
 
@@ -118,10 +130,8 @@ func (m *Monomorphizer) rewriteExprCallSites(expr ast.Expr) {
 		}
 		// A literal of a generic struct keeps its name and type arguments.
 		// Type annotations refer to the struct the same way (`Box<Int>`),
-		// and its methods belong to `Box`; renaming only the literal would
-		// make the value a different type from every place it is used.
-		// Values carry no type arguments at runtime, so one struct serves
-		// all instantiations.
+		// and its methods belong to `Box`: one struct serves every type it
+		// is used with, and a value carries which (see vm.Shape).
 	default:
 		exprs, stmts := insideExpr(expr)
 		for _, inner := range exprs {
@@ -131,4 +141,69 @@ func (m *Monomorphizer) rewriteExprCallSites(expr ast.Expr) {
 			m.rewriteStmtCallSites(inner)
 		}
 	}
+}
+
+// giveDefaults writes, into the literals of generic structs whose types
+// are known, the default values of the fields they leave out (see
+// giveGenericDefaults). It says whether it gave any.
+func (m *Monomorphizer) giveDefaults() bool {
+	given := false
+	m.eachBody(func(body ast.Node, _ map[string]bool) {
+		given = m.giveDefaultsIn(body) || given
+	})
+	return given
+}
+
+func (m *Monomorphizer) giveDefaultsIn(node ast.Node) bool {
+	given := false
+	ast.Walk(node, func(e ast.Expr) {
+		if literal, ok := e.(*ast.StructInitExpr); ok {
+			given = m.giveGenericDefaults(literal) || given
+		}
+	}, func(ast.Stmt) {})
+	return given
+}
+
+// giveGenericDefaults writes into a literal of a generic struct, once its
+// types are known, the default values of the fields it leaves out, as
+// they read for those types: `name: String = nameOf<T>()` of H<Int> { v: 1 }
+// calls the nameOf made for Int. Left to the struct, they would be its
+// own, where what T is is not known. The types are those written, or
+// those the checker found (StructInitExpr.Made): H { v: 1 } is an H<Int>.
+//
+// A default value never leads back to its own field, written into
+// itself forever: the checker refuses that (checkEndlessDefaults).
+func (m *Monomorphizer) giveGenericDefaults(e *ast.StructInitExpr) bool {
+	decl, isGeneric := m.generics[e.Name].(*ast.StructDecl)
+	if !isGeneric {
+		return false
+	}
+	args := e.TypeArgs
+	if len(args) == 0 && e.Made != nil {
+		args = e.Made.Generics
+	}
+	if len(args) != len(decl.TypeParams) {
+		return false
+	}
+	subst := make(map[string]*ast.Type, len(args))
+	for i, t := range args {
+		if m.typeInfo.CodeOf == nil || m.typeInfo.CodeOf(t) == "" {
+			return false // In a generic function: given in each copy of it
+		}
+		subst[decl.TypeParams[i]] = t
+	}
+	cloner := &ast.Cloner{Types: subst}
+	given := false
+	for _, field := range decl.Fields {
+		if _, written := e.Fields[field.Name]; written || field.Default == nil {
+			continue
+		}
+		value := cloner.Expr(field.Default)
+		if e.Fields == nil {
+			e.Fields = map[string]ast.Expr{}
+		}
+		e.Fields[field.Name] = value
+		given = true
+	}
+	return given
 }

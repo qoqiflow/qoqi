@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -44,11 +45,13 @@ type SQL struct {
 	// was taken as. A lease lost is kept until it is let go of, so that
 	// the store's saves of that instance are refused meanwhile
 	holds map[string]string
+	// prepared are the statements of the queries asked at every tick,
+	// shared by the stores of one database
+	prepared *prepared
 
-	mu        sync.Mutex
-	writes    int
-	FailAt    int
-	ResultLog []string
+	mu     sync.Mutex
+	writes int
+	FailAt int
 }
 
 // OpenSQLite opens a store in a file, made if it is not there.
@@ -68,7 +71,7 @@ func OpenStore(address string) (*SQL, error) {
 		db.SetMaxOpenConns(32)
 		db.SetMaxIdleConns(8)
 	}
-	s := &SQL{db: db, kind: kind, owner: true}
+	s := &SQL{db: db, kind: kind, owner: true, prepared: &prepared{}}
 	if err := s.makeTables(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("cannot make the store in %s: %v", sqldb.Redacted(address), err)
@@ -83,7 +86,7 @@ func (s *SQL) Kind() sqldb.Kind { return s.kind }
 // tables, named after it, in the same database, made if they are not
 // there.
 func (s *SQL) Program(name string) (*SQL, error) {
-	program := &SQL{db: s.db, kind: s.kind, prefix: s.prefix + TablesOf(name) + "_", holder: s.holder}
+	program := &SQL{db: s.db, kind: s.kind, prefix: s.prefix + TablesOf(name) + "_", holder: s.holder, prepared: s.prepared}
 	if err := program.makeTables(); err != nil {
 		return nil, fmt.Errorf("cannot make the tables of %s: %v", name, err)
 	}
@@ -263,7 +266,54 @@ func (s *SQL) Close() error {
 	if !s.owner {
 		return nil
 	}
+	s.prepared.close()
 	return s.db.Close()
+}
+
+// prepared are the statements of the queries a daemon asks at every tick
+// (Due, ChangedSince), by program, prepared at their first call. Parsed
+// again at each call, they were a third of what an idle daemon did. The
+// same program opened again finds its statements: they are as many as
+// the programs, and closed with the database.
+type prepared struct {
+	mu    sync.Mutex
+	stmts map[string]*sql.Stmt
+}
+
+// query asks a query on the store's own tables by its prepared statement.
+func (s *SQL) query(query string, args ...any) (*sql.Rows, error) {
+	p := s.prepared
+	if p == nil {
+		return s.db.Query(s.q(query), args...)
+	}
+	key := s.prefix + "\x00" + query
+	p.mu.Lock()
+	stmt, ok := p.stmts[key]
+	if !ok {
+		var err error
+		if stmt, err = s.db.Prepare(s.q(query)); err != nil {
+			p.mu.Unlock()
+			return nil, err
+		}
+		if p.stmts == nil {
+			p.stmts = map[string]*sql.Stmt{}
+		}
+		p.stmts[key] = stmt
+	}
+	p.mu.Unlock()
+	return stmt.Query(args...)
+}
+
+func (p *prepared) close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, stmt := range p.stmts {
+		stmt.Close()
+	}
+	p.stmts = nil
 }
 
 // tx runs a write in one transaction. On a server, it is serializable,
@@ -344,6 +394,7 @@ type row struct {
 	Pass     int              `json:"pass,omitempty"`
 	Version  string           `json:"version,omitempty"`
 	Taken    bool             `json:"cancelTaken,omitempty"`
+	Found    []string         `json:"found,omitempty"`
 	Replay   bool             `json:"replaying,omitempty"`
 	Ended    string           `json:"ended,omitempty"`
 	AtStage  *AtStage         `json:"atStage,omitempty"`
@@ -354,7 +405,7 @@ type row struct {
 }
 
 func rowOf(inst *Instance) (string, error) {
-	r := row{Birth: inst.Birth, Fields: inst.Fields, State: inst.State, Counts: inst.Counts, Tries: inst.Tries, Retried: inst.Retried, Working: inst.Working, Result: inst.Result, Stopped: inst.Stopped, Phase: inst.Phase, Undos: inst.Undos, Parent: inst.Parent, Children: inst.Children, Awaits: inst.Awaits, Pass: inst.Pass, AtStage: inst.AtStage, Version: inst.Version, Replay: inst.Replaying, Ended: inst.Ended, Taken: inst.CancelTaken, Drawn: inst.Drawn, Giving: inst.Giving}
+	r := row{Birth: inst.Birth, Fields: inst.Fields, State: inst.State, Counts: inst.Counts, Tries: inst.Tries, Retried: inst.Retried, Working: inst.Working, Result: inst.Result, Stopped: inst.Stopped, Phase: inst.Phase, Undos: inst.Undos, Parent: inst.Parent, Children: inst.Children, Awaits: inst.Awaits, Pass: inst.Pass, AtStage: inst.AtStage, Version: inst.Version, Replay: inst.Replaying, Found: inst.Found, Ended: inst.Ended, Taken: inst.CancelTaken, Drawn: inst.Drawn, Giving: inst.Giving}
 	data, err := json.Marshal(r)
 	return string(data), err
 }
@@ -367,7 +418,7 @@ func instanceOf(id, flow, status string, wakeAt int64, data, cancel string) (*In
 	return &Instance{
 		ID: id, Birth: r.Birth, Flow: flow, Status: Status(status), WakeAt: wakeAt,
 		Fields: r.Fields, State: r.State, Counts: r.Counts, Tries: r.Tries, Retried: r.Retried, Working: r.Working,
-		Result: r.Result, Stopped: r.Stopped, Phase: r.Phase, Undos: r.Undos, Cancel: cancel, Parent: r.Parent, Children: r.Children, Awaits: r.Awaits, Pass: r.Pass, AtStage: r.AtStage, Version: r.Version, Replaying: r.Replay, Ended: r.Ended, CancelTaken: r.Taken, Drawn: r.Drawn, Giving: r.Giving,
+		Result: r.Result, Stopped: r.Stopped, Phase: r.Phase, Undos: r.Undos, Cancel: cancel, Parent: r.Parent, Children: r.Children, Awaits: r.Awaits, Pass: r.Pass, AtStage: r.AtStage, Version: r.Version, Replaying: r.Replay, Found: r.Found, Ended: r.Ended, CancelTaken: r.Taken, Drawn: r.Drawn, Giving: r.Giving,
 	}, nil
 }
 
@@ -426,6 +477,12 @@ func (s *SQL) Save(inst *Instance) error {
 		// The instances it started since its last write: made with this one
 		for _, child := range inst.Starting {
 			if err := s.makeStarted(tx, inst.ID, child); err != nil {
+				return err
+			}
+		}
+		if inst.untake {
+			// Taken back to its stage: what it took since, it takes again
+			if _, err := tx.Exec(s.q(`UPDATE messages SET taken = 0 WHERE instance = ? AND taken = 1 AND pass >= ?`), inst.ID, inst.Pass); err != nil {
 				return err
 			}
 		}
@@ -560,10 +617,10 @@ func (s *SQL) Get(id string) (*Instance, bool, error) {
 // On a store several daemons share, an instance another holds is not
 // due to this one, until its lease runs out.
 func (s *SQL) Due(now int64) []string {
-	rows, err := s.db.Query(s.q(`SELECT id FROM instances
+	rows, err := s.query(`SELECT id FROM instances
 		WHERE (status = 'running' OR (status = 'waiting' AND wake_at <= ?))
 		AND (held_by = '' OR held_by = ? OR held_until <= ?)
-		ORDER BY id`), now, s.holder, now)
+		ORDER BY id`, now, s.holder, now)
 	if err != nil {
 		return nil
 	}
@@ -620,16 +677,8 @@ func (s *SQL) PutResult(key string, kept Kept) error {
 		}
 		undo = string(encoded)
 	}
-	n, err := s.exec(s.q(`INSERT INTO steps (key, result, undo, asked) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING`), key, string(kept.Data), undo, string(kept.Asked))
-	if err != nil {
-		return err
-	}
-	if n == 1 {
-		s.mu.Lock()
-		s.ResultLog = append(s.ResultLog, key)
-		s.mu.Unlock()
-	}
-	return nil
+	_, err := s.exec(s.q(`INSERT INTO steps (key, result, undo, asked) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING`), key, string(kept.Data), undo, string(kept.Asked))
+	return err
 }
 
 func (s *SQL) Result(key string) (Kept, bool, error) {
@@ -693,13 +742,22 @@ func (s *SQL) List(flow string, status Status) []*Instance {
 
 // ChangedSince gives the instances written since a moment, by the index
 // on changed: what a daemon that looked at them all then has not seen.
+// They come in the order of their ids, as List gives them.
 func (s *SQL) ChangedSince(since int64) []*Instance {
-	rows, err := s.db.Query(s.q(`SELECT id, flow, status, wake_at, row, cancel FROM instances WHERE changed >= ? ORDER BY id`), since)
+	rows, err := s.query(changedSince, since)
 	if err != nil {
 		return nil
 	}
-	return instancesOf(rows)
+	out := instancesOf(rows)
+	slices.SortFunc(out, func(a, b *Instance) int { return strings.Compare(a.ID, b.ID) })
+	return out
 }
+
+// changedSince asks the index on changed, and orders nothing: ordered by
+// id, SQLite walks the key instead, every row, and reads each row's state
+// to find its stamp, the last column; twenty times a second, a daemon
+// with nothing to do read all its instances' states, megabytes each time
+const changedSince = `SELECT id, flow, status, wake_at, row, cancel FROM instances WHERE changed >= ?`
 
 // instancesOf reads the instances of a query of List or ChangedSince.
 func instancesOf(rows *sql.Rows) []*Instance {
@@ -733,8 +791,18 @@ func (s *SQL) Version(fingerprint string) ([]byte, bool) {
 
 func (s *SQL) Send(id, inbox, key string, data []byte, capacity int) (bool, error) {
 	already := false
-	err := s.tx(func(tx *sql.Tx) error {
-		already = false
+	err := s.tx(func(tx *sql.Tx) (err error) {
+		already, err = s.send(tx, id, inbox, key, data, capacity, nil)
+		return err
+	})
+	return already, err
+}
+
+// send keeps a message in a write, unless its key came before; allowed,
+// when set, may refuse it before it is kept.
+func (s *SQL) send(tx *sql.Tx, id, inbox, key string, data []byte, capacity int, allowed func() error) (bool, error) {
+	already := false
+	err := func() error {
 		var status string
 		if err := tx.QueryRow(s.q(`SELECT status FROM instances WHERE id = ?`), id).Scan(&status); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -755,6 +823,11 @@ func (s *SQL) Send(id, inbox, key string, data []byte, capacity int) (bool, erro
 				return nil
 			}
 		}
+		if allowed != nil {
+			if err := allowed(); err != nil {
+				return err
+			}
+		}
 		var waiting int
 		if err := tx.QueryRow(s.q(`SELECT COUNT(*) FROM messages WHERE instance = ? AND inbox = ? AND taken = 0`), id, inbox).Scan(&waiting); err != nil {
 			return err
@@ -767,12 +840,91 @@ func (s *SQL) Send(id, inbox, key string, data []byte, capacity int) (bool, erro
 		}
 		_, err := tx.Exec(s.q(`UPDATE instances SET wake_at = 0, changed = ? WHERE id = ? AND status = 'waiting'`), changeStamp(), id)
 		return err
+	}()
+	return already, err
+}
+
+func (s *SQL) Hook(h Hook) (Hook, error) {
+	var kept Hook
+	err := s.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(s.q(`INSERT INTO hooks (token, instance, inbox, calls, ends, came) VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT (instance, inbox) DO NOTHING`), h.Token, h.Instance, h.Inbox, h.Calls, h.Ends); err != nil {
+			return err
+		}
+		kept = Hook{Instance: h.Instance, Inbox: h.Inbox}
+		return tx.QueryRow(s.q(`SELECT token, calls, ends, came FROM hooks WHERE instance = ? AND inbox = ?`), h.Instance, h.Inbox).Scan(&kept.Token, &kept.Calls, &kept.Ends, &kept.Came)
+	})
+	return kept, err
+}
+
+func (s *SQL) HookOf(token string) (Hook, bool, error) {
+	h := Hook{Token: token}
+	err := s.db.QueryRow(s.q(`SELECT instance, inbox, calls, ends, came FROM hooks WHERE token = ?`), token).Scan(&h.Instance, &h.Inbox, &h.Calls, &h.Ends, &h.Came)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Hook{}, false, nil
+	}
+	if err != nil {
+		return Hook{}, false, err
+	}
+	return h, true, nil
+}
+
+func (s *SQL) Hooks(id string) []Hook {
+	rows, err := s.db.Query(s.q(`SELECT token, inbox, calls, ends, came FROM hooks WHERE instance = ? ORDER BY inbox`), id)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []Hook
+	for rows.Next() {
+		h := Hook{Instance: id}
+		if rows.Scan(&h.Token, &h.Inbox, &h.Calls, &h.Ends, &h.Came) == nil {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func (s *SQL) Call(token, key string, data []byte, capacity int, now int64) (bool, error) {
+	already := false
+	err := s.tx(func(tx *sql.Tx) error {
+		h := Hook{Token: token}
+		err := tx.QueryRow(s.q(`SELECT instance, inbox, calls, ends, came FROM hooks WHERE token = ?`), token).Scan(&h.Instance, &h.Inbox, &h.Calls, &h.Ends, &h.Came)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoHook
+		}
+		if err != nil {
+			return err
+		}
+		if key != "" {
+			// A call sent again, its answer lost on the way: taken, even
+			// once the instance has ended
+			var n int
+			if err := tx.QueryRow(s.q(`SELECT COUNT(*) FROM messages WHERE instance = ? AND inbox = ? AND key = ?`), h.Instance, h.Inbox, key).Scan(&n); err != nil {
+				return err
+			}
+			if already = n > 0; already {
+				return nil
+			}
+		}
+		if already, err = s.send(tx, h.Instance, h.Inbox, key, data, capacity, func() error { return h.open(now) }); err != nil || already {
+			return err
+		}
+		_, err = tx.Exec(s.q(`UPDATE hooks SET came = came + 1 WHERE token = ?`), token)
+		return err
 	})
 	return already, err
 }
 
 func (s *SQL) Messages(id, inbox string) []Message {
-	rows, err := s.db.Query(s.q(`SELECT seq, data FROM messages WHERE instance = ? AND inbox = ? AND taken = 0 ORDER BY seq`), id, inbox)
+	return s.messages(`SELECT seq, inbox, data FROM messages WHERE instance = ? AND inbox = ? AND taken = 0 ORDER BY seq`, id, inbox)
+}
+
+func (s *SQL) Taken(id string, fromPass int) []Message {
+	return s.messages(`SELECT seq, inbox, data FROM messages WHERE instance = ? AND taken = 1 AND pass >= ? ORDER BY seq`, id, fromPass)
+}
+
+func (s *SQL) messages(query string, args ...any) []Message {
+	rows, err := s.db.Query(s.q(query), args...)
 	if err != nil {
 		return nil
 	}
@@ -781,17 +933,12 @@ func (s *SQL) Messages(id, inbox string) []Message {
 	for rows.Next() {
 		var msg Message
 		var data string
-		if rows.Scan(&msg.Seq, &data) == nil {
+		if rows.Scan(&msg.Seq, &msg.Inbox, &data) == nil {
 			msg.Data = []byte(data)
 			out = append(out, msg)
 		}
 	}
 	return out
-}
-
-func (s *SQL) Untake(id string, fromPass int) error {
-	_, err := s.exec(s.q(`UPDATE messages SET taken = 0 WHERE instance = ? AND taken = 1 AND pass >= ?`), id, fromPass)
-	return err
 }
 
 // untilTaken is what makes an instance due for its cancellation: its
@@ -842,6 +989,14 @@ func (s *SQL) History(name string, packages bool) ([]Deployed, error) {
 		return s.deploys(`SELECT ` + columns + ` FROM deploys ORDER BY seq`)
 	}
 	return s.deploys(`SELECT `+columns+` FROM deploys WHERE name = ? ORDER BY seq`, name)
+}
+
+// LastDeploy reads the key alone: a row's lock and report come after its
+// package, and reading them, every second, read every package deployed
+func (s *SQL) LastDeploy() (int64, error) {
+	var seq sql.NullInt64
+	err := s.db.QueryRow(s.q(`SELECT MAX(seq) FROM deploys`)).Scan(&seq)
+	return seq.Int64, err
 }
 
 // Deploy is one deploy, with what was deployed.
@@ -900,11 +1055,5 @@ func (s *SQL) KeepIn(tx *sql.Tx, key string, kept Kept) error {
 	if n, _ := result.RowsAffected(); n == 0 {
 		return nil
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.ResultLog = append(s.ResultLog, key)
-	s.mu.Unlock()
-	return nil
+	return tx.Commit()
 }

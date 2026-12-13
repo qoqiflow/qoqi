@@ -26,6 +26,21 @@ func (m *Monomorphizer) visitDeclForDiscovery(decl ast.Decl) {
 				m.visitStmtForDiscovery(method.Body)
 			}
 		}
+	case *ast.StructDecl:
+		// The default values of the fields are run where a value is made,
+		// with what they call made for the types they say; those of a
+		// generic struct, in each copy made for its types
+		if len(d.TypeParams) == 0 {
+			for _, field := range d.Fields {
+				if field.Default != nil {
+					m.visitExprForDiscovery(field.Default)
+				}
+			}
+		}
+	case *ast.ConstDecl:
+		if d.Value != nil {
+			m.visitExprForDiscovery(d.Value)
+		}
 	}
 }
 
@@ -260,6 +275,8 @@ func (m *Monomorphizer) astTypeToType(astType *ast.Type) types.Type {
 			return types.Void
 		case "Any", "any":
 			return types.Any
+		case "Null", "null":
+			return types.Null
 		default:
 			// It's a named type (struct, enum, etc.)
 			// Look it up in the type environment first
@@ -298,6 +315,8 @@ func (m *Monomorphizer) astTypeToType(astType *ast.Type) types.Type {
 		return &types.ArrayType{ElementType: elemType}
 	case ast.TypeOption:
 		return types.NewUnion(m.astTypeToType(astType.ElemType), types.Null)
+	case ast.TypeUnion:
+		return types.NewUnion(m.convertASTTypesToTypes(astType.UnionTypes)...)
 	case ast.TypeFunction:
 		params := m.convertASTTypesToTypes(astType.ParamTypes)
 		returnType := m.astTypeToType(astType.ReturnType)

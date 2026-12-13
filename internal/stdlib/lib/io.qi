@@ -141,6 +141,19 @@ pub fn readFileLines(path: String) -> Result<[String], Error> {
     return readFile(path).map(text -> text.lines());
 }
 
+// The bytes of a file written in base64, or why it cannot be read: a
+// file of any kind put in a text, as an image sent to a model is. The
+// bytes go from the file to their base64 without being read as a text.
+pub fn readBase64(path: String) -> Result<String, Error> {
+    let encoded = readEncoded(path);
+
+    if encoded == null {
+        return Err(failure("read", path));
+    }
+
+    return Ok(encoded);
+}
+
 // The error for the operation on a file that just failed. For the modules
 // of the library that work with files (std.fs, std.os): called by the
 // function the program calls, so that the trace starts at the program.
@@ -173,6 +186,7 @@ fn kindOf(name: String) -> ErrorKind {
 // Provided by the runtime: the operations themselves, which only say
 // whether they worked, and what is known about the last one that did not.
 extern fn readText(path: String) -> String?;
+extern fn readEncoded(path: String) -> String?;
 extern fn writeText(path: String, text: String) -> Bool;
 extern fn appendText(path: String, text: String) -> Bool;
 extern fn removeFile(path: String) -> Bool;

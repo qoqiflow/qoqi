@@ -15,7 +15,7 @@ import (
 // std.task is how tasks take turns.
 var computing = []string{
 	"std.arrays.", "std.csv.", "std.dict.", "std.encoding.", "std.format.",
-	"std.hash.", "std.json.", "std.math.", "std.regex.", "std.result.",
+	"std.hash.", "std.json.", "std.math.", "std.reflect.", "std.regex.", "std.result.",
 	"std.strings.", "std.url.", "std.task.", "std.formatter.", "std.layout.", "std.flow.",
 }
 

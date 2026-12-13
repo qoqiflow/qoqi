@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -199,8 +200,9 @@ func TestTheAddressFile(t *testing.T) {
 	if err := flowd.WriteAddress(store, want); err != nil {
 		t.Fatal(err)
 	}
+	// Windows has no mode for that: the rights of the user's folders keep it
 	info, err := os.Stat(flowd.AddressFile(store))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Errorf("expected the file readable by its user alone, got %v %v", info.Mode(), err)
 	}
 	got, err := flowd.ReadAddress(store)

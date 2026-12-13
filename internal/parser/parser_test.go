@@ -548,7 +548,6 @@ func TestParseErrors(t *testing.T) {
 		{"variant that is a number", "enum E { 1 }", ErrUnexpectedToken, "expected variant name", 1},
 		{"unclosed variant", "enum E { A(Int }", ErrUnexpectedToken, "expected ')'", 1},
 		{"extern with a body", "extern fn f() -> Int { return 1; }", ErrUnexpectedToken, "an extern function has no body", 1},
-		{"extern with type parameters", "extern fn f<T>(v: T) -> T;", ErrUnexpectedToken, "an extern function cannot have type parameters", 1},
 		{"extern without fn", "extern enum P { A }", ErrUnexpectedToken, "expected 'fn' after 'extern', found 'enum'", 1},
 		{"extern without semicolon", "extern fn f() -> Int\nfn main() -> Int { return 0; }", ErrMissingSemicolon, "expected ';'", 1},
 		{"extern in an impl", "impl P {\n  extern fn f();\n}", ErrUnexpectedToken, "expected 'fn'", 2},

@@ -140,7 +140,7 @@ export function InstanceList({ only }: { only?: string }) {
                   </TableCell>
                   <TableCell className="text-muted-foreground">{v.flow}</TableCell>
                   <TableCell>
-                    <StatusBadge status={v.status} />
+                    <StatusBadge status={v.status} aside={!!v.aside} />
                   </TableCell>
                   <TableCell className="whitespace-nowrap">
                     {v.stage && (

@@ -23,6 +23,20 @@ pub extern fn crc32(text: String) -> Int;
 // a text. 64 hexadecimal digits.
 pub extern fn hmacSha256(key: String, text: String) -> String;
 
+// The 32 bytes of sha256 themselves, not written in hexadecimal: what
+// encoding.toBase64 takes for a sum given in base64.
+pub extern fn sha256Raw(text: String) -> String;
+
+// The 32 bytes of hmacSha256 themselves: the key of the next signature
+// when one is made of another (AWS), or what encoding.toBase64 takes for
+// a signature given in base64 (the webhooks of many services).
+pub extern fn hmacSha256Raw(key: String, text: String) -> String;
+
+// Whether two secrets are the same, in a time that does not depend on
+// where they differ: how a signature received is checked against the one
+// worked out, so that nobody learns it a character at a time.
+pub extern fn equal(a: String, b: String) -> Bool;
+
 // Whether a text has that sha256.
 pub fn matches(text: String, sha256Sum: String) -> Bool {
     return sha256(text) == sha256Sum;

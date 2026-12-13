@@ -302,9 +302,17 @@ func (c *Checker) inferTypeArgs(sig genericSignature, args []ast.Expr, expected 
 			if !ok || len(want.Params) != len(fn.Params) {
 				continue
 			}
+			stated, _ := c.statedTypes(fn)
 			known := make([]Type, len(want.Params))
 			complete := true
 			for j, param := range want.Params {
+				if stated[j] != nil {
+					// (s: String) -> ...: the type written says what the
+					// parameter is, and what T is if it is one
+					c.unify(param, stated[j], isParam, found)
+					known[j] = stated[j]
+					continue
+				}
 				// Asked of the parameter as declared: what was found for
 				// T may itself be a type parameter called T, the caller's
 				if mentionsOpen(param, isParam, found) {
@@ -462,6 +470,8 @@ func typeToAST(t Type, at ast.BaseNode) *ast.Type {
 			return basic("Any")
 		case PrimitiveVoid:
 			return basic("Void")
+		case PrimitiveNull:
+			return basic("Null")
 		}
 
 	case *TypeParam:
@@ -496,15 +506,22 @@ func typeToAST(t Type, at ast.BaseNode) *ast.Type {
 
 	case *UnionType:
 		value := withoutNull(t)
-		if !hasNull(t) || value == nil {
+		if _, nested := value.(*UnionType); hasNull(t) && value != nil && !nested {
+			if elem := typeToAST(value, at); elem != nil {
+				return &ast.Type{BaseNode: at, Kind: ast.TypeOption, ElemType: elem}
+			}
 			return nil
 		}
-		if _, nested := value.(*UnionType); nested {
-			return nil
+		// Any other union, A | B, members and all
+		result := &ast.Type{BaseNode: at, Kind: ast.TypeUnion}
+		for _, member := range t.Types {
+			written := typeToAST(member, at)
+			if written == nil {
+				return nil
+			}
+			result.UnionTypes = append(result.UnionTypes, written)
 		}
-		if elem := typeToAST(value, at); elem != nil {
-			return &ast.Type{BaseNode: at, Kind: ast.TypeOption, ElemType: elem}
-		}
+		return result
 
 	case *FunctionType:
 		if t.IsVariadic {

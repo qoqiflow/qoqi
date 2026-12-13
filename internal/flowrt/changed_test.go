@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -157,6 +158,78 @@ func TestChangedIndexOfAProgram(t *testing.T) {
 		if err := db.QueryRow(`SELECT tbl_name FROM sqlite_master WHERE type = 'index' AND name = ?`, index).Scan(&table); err != nil {
 			t.Errorf("no index %s: %v", index, err)
 		}
+	}
+}
+
+// The index on changed gives the rows in the order they were written; a
+// look gives them in the order of their ids all the same, as List does.
+func TestChangedSinceInTheOrderOfIds(t *testing.T) {
+	root, err := flowrt.OpenSQLite(filepath.Join(t.TempDir(), "flows.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	store, err := root.Program("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 49; i >= 0; i-- {
+		tickedOn()
+		if _, _, err := store.Create(&flowrt.Instance{ID: fmt.Sprintf("i%02d", i), Birth: "1", Flow: "F", Status: flowrt.Waiting, WakeAt: 1 << 50}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := store.ChangedSince(0)
+	if len(got) != 50 {
+		t.Fatalf("50 instances changed since 0: got %d", len(got))
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i-1].ID >= got[i].ID {
+			t.Fatalf("in the order of their ids: %s before %s", got[i-1].ID, got[i].ID)
+		}
+	}
+}
+
+// The same program opened again, as a deployment does, finds the store's
+// statements, and a store closed closes them: no store is the worse for it.
+func TestPreparedAcrossPrograms(t *testing.T) {
+	at := filepath.Join(t.TempDir(), "flows.db")
+	root, err := flowrt.OpenSQLite(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"shop", "approvals", "shop"} {
+		store, err := root.Program(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		since := tickedOn()
+		id := fmt.Sprintf("%s-%d", name, since)
+		if _, _, err := store.Create(&flowrt.Instance{ID: id, Birth: "1", Flow: "F", Status: flowrt.Waiting}); err != nil {
+			t.Fatal(err)
+		}
+		if got := idsOf(store.ChangedSince(since)); len(got) != 1 || !got[id] {
+			t.Errorf("%s: only %s changed since: got %v", name, id, got)
+		}
+		if due := store.Due(time.Now().UnixMilli()); !slices.Contains(due, id) {
+			t.Errorf("%s: %s is due: got %v", name, id, due)
+		}
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := flowrt.OpenSQLite(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	shop, err := again.Program("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := shop.ChangedSince(0); len(got) != 2 {
+		t.Errorf("shop has its two instances, opened again: got %d", len(got))
 	}
 }
 

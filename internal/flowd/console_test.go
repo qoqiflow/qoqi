@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -488,8 +489,9 @@ func TestTheTokenOfAHome(t *testing.T) {
 	if err != nil || len(first) < 32 {
 		t.Fatalf("expected a token drawn, got %q %v", first, err)
 	}
+	// Windows has no mode for that: the rights of the user's folders keep it
 	info, err := os.Stat(flowd.TokenFile(store))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Errorf("expected the file readable by its user alone, got %v %v", info, err)
 	}
 	again, err := flowd.HomeToken(store)

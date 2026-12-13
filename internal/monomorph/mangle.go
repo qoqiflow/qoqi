@@ -2,25 +2,40 @@ package monomorph
 
 import (
 	"fmt"
+	"github.com/qoqiflow/qoqi/internal/ast"
 	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/types"
 )
 
-// mangleName generates a unique mangled name for a monomorphized instance.
-// Format: {base_name}_{type1}_{type2}_..._typeN}
+// mangleName generates a unique mangled name for a monomorphized instance:
+// {base_name}${type1}_{type2}_..._{typeN}. A source program cannot write
+// a $ in a name, so no name it declares, of a function, a type or a
+// variable, is ever that of a copy.
 func (m *Monomorphizer) mangleName(key InstantiationKey) string {
 	inst := m.instantiations[key]
 	if inst == nil || len(inst.TypeArgs) == 0 {
 		return string(key)
 	}
 
-	parts := []string{inst.BaseName}
-	for _, t := range inst.TypeArgs {
-		parts = append(parts, m.mangleType(t))
+	if name, ok := m.mangled[key]; ok {
+		return name
 	}
-
-	return strings.Join(parts, "_")
+	parts := make([]string, len(inst.TypeArgs))
+	for i, t := range inst.TypeArgs {
+		parts[i] = m.mangleType(t)
+	}
+	// Two keys may still write the same, f<A_B> and f<A, B>
+	written := ast.CopyName(inst.BaseName, strings.Join(parts, "_"))
+	name := written
+	for n := 2; m.mangledBy[name] != "" && m.mangledBy[name] != key; n++ {
+		name = fmt.Sprintf("%s_%d", written, n)
+	}
+	if m.mangled == nil {
+		m.mangled, m.mangledBy = map[InstantiationKey]string{}, map[string]InstantiationKey{}
+	}
+	m.mangled[key], m.mangledBy[name] = name, key
+	return name
 }
 
 // mangleType converts a type to its mangled string representation.

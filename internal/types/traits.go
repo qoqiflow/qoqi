@@ -55,13 +55,13 @@ var Operators = map[string]OperatorMethod{
 	"/":  {TraitDivide, "dividedBy"},
 }
 
-// typeKey names a type the way an impl does: the name of a struct or an
-// enum, or of a builtin type. It is "" for a type nothing can be
-// implemented for.
 // ImplKey is the name impls are kept under for a type: that of its struct
 // or enum, of the builtin type, "[]" for an array; "" for anything else.
 func ImplKey(t Type) string { return typeKey(t) }
 
+// typeKey names a type the way an impl does: the name of a struct or an
+// enum, or of a builtin type. It is "" for a type nothing can be
+// implemented for.
 func typeKey(t Type) string {
 	switch t := t.(type) {
 	case *StructType:
@@ -500,6 +500,8 @@ func (c *Checker) methodValue(e *ast.MemberExpr, recv *StructType, decl *ast.FnD
 		return Unknown
 	}
 	c.info.MethodValues[e] = ft
+	// It may be one made again for each type (see checkMethodCall)
+	e.Receiver = TypeToAST(recv, e.BaseNode)
 	return ft
 }
 

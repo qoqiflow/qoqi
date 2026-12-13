@@ -18,6 +18,10 @@
 //   - what the machine calls of itself, the show, equals and compare of a
 //     type, when it formats, compares or sorts a value that holds one, is
 //     reached from every flow;
+//   - a native of std.reflect calls the functions the compiler wrote for
+//     the types the program looks at as values that it is for: every
+//     default value of their fields, every annotation, or every function
+//     that calls one of their methods;
 //   - a function written inside another is part of it;
 //   - a step is where the walk stops.
 //
@@ -119,12 +123,18 @@ type checker struct {
 	// global are the functions whose value is kept in a variable outside
 	// any function, where any code may have put it
 	global []*fn
+	// reflected are the functions written for the types the program looks
+	// at as values (see compiler/reflect.go), which std.reflect calls
+	reflected []*fn
 }
 
 func (c *checker) add(decl *ast.FnDecl, owner string) {
 	f := &fn{decl: decl, owner: owner}
 	c.fns[decl] = f
 	c.order = append(c.order, f)
+	if owner == "" && decl.Reflects != "" {
+		c.reflected = append(c.reflected, f)
+	}
 	if owner != "" {
 		if c.methods[owner] == nil {
 			c.methods[owner] = map[string][]*fn{}
@@ -375,6 +385,13 @@ func (c *checker) scanCall(f *fn, e *ast.CallExpr) {
 			if reachesWorld(decl) {
 				f.world = append(f.world, call{at: at, native: decl.Name})
 			}
+			if needs := types.NeedsOf(decl); len(needs) > 0 {
+				for _, made := range c.reflected {
+					if needs[made.decl.Reflects] {
+						f.calls = append(f.calls, call{at: at, target: made})
+					}
+				}
+			}
 			if suspends(decl) {
 				f.suspends = true
 			}
@@ -571,6 +588,9 @@ func (c *checker) linesOf(at token.Token) map[int]string {
 
 // name is a function as the program writes it: Refund.run, notify.
 func name(f *fn) string {
+	if f.decl.Reflects != "" && f.decl.CopyOf != "" {
+		return f.decl.CopyOf // What it makes: "the default value of Settings.count"
+	}
 	short := lastPart(f.decl.Name)
 	if f.decl.CopyOf != "" {
 		short = lastPart(f.decl.CopyOf)
@@ -589,7 +609,7 @@ func lastPart(name string) string {
 }
 
 func isLibrary(decl *ast.FnDecl) bool {
-	return decl.Module == "std" || strings.HasPrefix(decl.Module, "std.")
+	return ast.InLibrary(decl.Module)
 }
 
 // callSite is where a call is written, for the message: the start of

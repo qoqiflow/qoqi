@@ -92,8 +92,8 @@ func TestFolders(t *testing.T) {
 		let about = fs.info(path.inside(deep, "a.txt")).expect("facts");
 		println(about.name, about.size, about.kind == Kind.File, about.modified > 0);
 
-		// Every file, however deep
-		let relative = fn(file: String) -> String { return file.from(root.len() + 1); };
+		// Every file, however deep, written below with / whatever the system's separator
+		let relative = fn(file: String) -> String { return file.from(root.len() + 1).replace(path.separator(), "/"); };
 		println(fs.walk(root).expect("a walk").map(relative));
 		println(fs.find(root, "*.txt").expect("a search").map(relative), fs.find(root, "*.go").expect("a search").len());
 

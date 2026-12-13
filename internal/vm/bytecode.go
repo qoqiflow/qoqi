@@ -17,7 +17,10 @@ const (
 	// 5: debug information is written as tables, each text once
 	// 6: the priv fields of each struct
 	// 7: prototypes say whether they are steps of a flow
-	bytecodeVersion uint32 = 11
+	// 11: what the releases up to v0.2.6 write
+	// 12: the declarations of the types std.reflect is asked of, what
+	// generic types hold, and the traits their codes name
+	bytecodeVersion uint32 = 12
 
 	// Bytes per instruction in a file: opcode, then three 16-bit operands
 	instrSize = 1 + 3*2
@@ -50,6 +53,8 @@ func (w *byteWriter) string(s string) {
 //	strings:    count, then a text each
 //	private:    count, then for each struct by name, its name, a count
 //	            and the names of its priv fields
+//	types:      see writeTypes
+//	held:       see writeHeld
 //	debug info: see writeDebugInfo
 //
 // A text is its length in bytes followed by the bytes. The same chunk is
@@ -169,7 +174,260 @@ func writeCode(chunk *Chunk) (*byteWriter, error) {
 		}
 	}
 
+	writeTypes(w, chunk.Types)
+	writeHeld(w, chunk)
 	return w, nil
+}
+
+// writeHeld writes what the generic types the program tests values
+// against hold, by name, then the descriptors of the traits their codes
+// name, by name: each in the order of the names.
+func writeHeld(w *byteWriter, chunk *Chunk) {
+	values := func(list []HeldValue) {
+		w.uint32(len(list))
+		for _, v := range list {
+			w.string(v.Name)
+			w.string(v.Code)
+		}
+	}
+	names := make([]string, 0, len(chunk.Held))
+	for name := range chunk.Held {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	w.uint32(len(names))
+	for _, name := range names {
+		d := chunk.Held[name]
+		w.string(d.Name)
+		w.uint32(d.Params)
+		if d.Enum {
+			w.uint32(1)
+		} else {
+			w.uint32(0)
+		}
+		values(d.Fields)
+		w.uint32(len(d.Variants))
+		for _, v := range d.Variants {
+			w.string(v.Name)
+			values(v.Values)
+		}
+	}
+
+	names = names[:0]
+	for name := range chunk.Traits {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	w.uint32(len(names))
+	for _, name := range names {
+		w.string(name)
+		w.string(chunk.Traits[name])
+	}
+}
+
+func readHeld(r *byteReader, chunk *Chunk) error {
+	var err error
+	text := func(what string) string {
+		if err != nil {
+			return ""
+		}
+		var s string
+		s, err = r.string(what)
+		return s
+	}
+	count := func(what string, size int) int {
+		if err != nil {
+			return 0
+		}
+		var n int
+		n, err = r.count(what, size)
+		return n
+	}
+	values := func() []HeldValue {
+		n := count("held values", 8)
+		var list []HeldValue
+		for i := 0; i < n && err == nil; i++ {
+			list = append(list, HeldValue{Name: text("held name"), Code: text("held code")})
+		}
+		return list
+	}
+	n := count("held types", 16)
+	for i := 0; i < n && err == nil; i++ {
+		d := &HeldDecl{Name: text("held type")}
+		var params, enum uint32
+		if err == nil {
+			params, err = r.uint32("type parameters")
+		}
+		if err == nil {
+			enum, err = r.uint32("enum")
+		}
+		d.Params, d.Enum = int(params), enum != 0
+		d.Fields = values()
+		variants := count("held variants", 8)
+		for j := 0; j < variants && err == nil; j++ {
+			d.Variants = append(d.Variants, HeldVariant{Name: text("variant name"), Values: values()})
+		}
+		if err == nil {
+			if chunk.Held == nil {
+				chunk.Held = make(map[string]*HeldDecl)
+			}
+			chunk.Held[d.Name] = d
+		}
+	}
+	n = count("traits", 8)
+	for i := 0; i < n && err == nil; i++ {
+		name, descriptor := text("trait"), text("trait test")
+		if err == nil {
+			if chunk.Traits == nil {
+				chunk.Traits = make(map[string]string)
+			}
+			chunk.Traits[name] = descriptor
+		}
+	}
+	return err
+}
+
+// The structs and enums the program tells the runtime of, in the order of
+// their codes.
+func writeTypes(w *byteWriter, decls map[string]*TypeDecl) {
+	codes := make([]string, 0, len(decls))
+	for code := range decls {
+		codes = append(codes, code)
+	}
+	sort.Strings(codes)
+	strings := func(list []string) {
+		w.uint32(len(list))
+		for _, s := range list {
+			w.string(s)
+		}
+	}
+	flag := func(b bool) {
+		if b {
+			w.uint32(1)
+		} else {
+			w.uint32(0)
+		}
+	}
+	w.uint32(len(codes))
+	for _, code := range codes {
+		d := decls[code]
+		w.string(d.Code)
+		w.string(d.Name)
+		strings(d.Args)
+		flag(d.Enum)
+		flag(d.Looked)
+		strings(d.Annotations)
+		w.uint32(len(d.Fields))
+		for _, f := range d.Fields {
+			w.string(f.Name)
+			w.string(f.Code)
+			flag(f.Private)
+			w.string(f.Default)
+			strings(f.Annotations)
+		}
+		w.uint32(len(d.Variants))
+		for _, v := range d.Variants {
+			w.string(v.Name)
+			strings(v.Values)
+		}
+		w.uint32(len(d.Methods))
+		for _, m := range d.Methods {
+			w.string(m.Name)
+			w.uint32(len(m.Params))
+			for _, p := range m.Params {
+				w.string(p.Name)
+				w.string(p.Code)
+			}
+			w.string(m.Returns)
+			flag(m.Static)
+			flag(m.Public)
+			flag(m.Generic)
+			w.string(m.Trait)
+			w.string(m.Call)
+		}
+		strings(d.Traits)
+	}
+}
+
+func readTypes(r *byteReader, chunk *Chunk) error {
+	var err error
+	text := func(what string) string {
+		if err != nil {
+			return ""
+		}
+		var s string
+		s, err = r.string(what)
+		return s
+	}
+	count := func(what string, size int) int {
+		if err != nil {
+			return 0
+		}
+		var n int
+		n, err = r.count(what, size)
+		return n
+	}
+	texts := func(what string) []string {
+		n := count(what, 4)
+		var list []string
+		for i := 0; i < n && err == nil; i++ {
+			list = append(list, text(what))
+		}
+		return list
+	}
+	flag := func(what string) bool {
+		if err != nil {
+			return false
+		}
+		var n uint32
+		n, err = r.uint32(what)
+		return n != 0
+	}
+	n := count("types", 32)
+	for i := 0; i < n && err == nil; i++ {
+		d := &TypeDecl{Code: text("type code"), Name: text("type name")}
+		d.Args = texts("type arguments")
+		d.Enum = flag("enum")
+		d.Looked = flag("looked at")
+		d.Annotations = texts("annotations")
+		fields := count("fields", 20)
+		for j := 0; j < fields && err == nil; j++ {
+			f := FieldDecl{Name: text("field name"), Code: text("field type")}
+			f.Private = flag("priv")
+			f.Default = text("default")
+			f.Annotations = texts("annotations")
+			d.Fields = append(d.Fields, f)
+		}
+		variants := count("variants", 8)
+		for j := 0; j < variants && err == nil; j++ {
+			v := VariantDecl{Name: text("variant name")}
+			v.Values = texts("variant values")
+			d.Variants = append(d.Variants, v)
+		}
+		methods := count("methods", 32)
+		for j := 0; j < methods && err == nil; j++ {
+			m := MethodDecl{Name: text("method name")}
+			params := count("parameters", 8)
+			for k := 0; k < params && err == nil; k++ {
+				m.Params = append(m.Params, ParamDecl{Name: text("parameter name"), Code: text("parameter type")})
+			}
+			m.Returns = text("method result")
+			m.Static = flag("static")
+			m.Public = flag("pub")
+			m.Generic = flag("generic")
+			m.Trait = text("trait")
+			m.Call = text("method call")
+			d.Methods = append(d.Methods, m)
+		}
+		d.Traits = texts("traits")
+		if err == nil {
+			if chunk.Types == nil {
+				chunk.Types = make(map[string]*TypeDecl)
+			}
+			chunk.Types[d.Code] = d
+		}
+	}
+	return err
 }
 
 // Debug information says, for an instruction, where in the source it comes
@@ -359,6 +617,19 @@ func (r *byteReader) string(what string) (string, error) {
 	s := string(r.data[r.offset : r.offset+int(n)])
 	r.offset += int(n)
 	return s, nil
+}
+
+// Format is the version of the bytecode format this qoqi writes, and the
+// one it reads: a bytecode of another is refused.
+const Format = bytecodeVersion
+
+// FormatOf is the version of the format a bytecode says it is written in,
+// and whether it has the header of a bytecode.
+func FormatOf(data []byte) (uint32, bool) {
+	if len(data) < 8 || binary.LittleEndian.Uint32(data) != bytecodeFileMagic {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint32(data[4:]), true
 }
 
 // DeserializeChunk converts binary bytecode to a Chunk.
@@ -572,6 +843,13 @@ func DeserializeChunk(data []byte) (*Chunk, error) {
 			}
 			chunk.Private[owner] = append(chunk.Private[owner], field)
 		}
+	}
+
+	if err := readTypes(r, chunk); err != nil {
+		return nil, err
+	}
+	if err := readHeld(r, chunk); err != nil {
+		return nil, err
 	}
 
 	if err := readDebugInfo(r, chunk); err != nil {

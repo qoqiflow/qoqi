@@ -37,15 +37,19 @@ var flowCommands = []string{
 
 const flowUsage = `Usage:
   qoqi serve [--listen 127.0.0.1:7070] [--hosts name,...] [--store address] [--workers N]
+             [--public-url https://flows.example.com]
                               The daemon: it runs the flows deployed to it, and keeps
                               its files in QOQI_PATH (~/.qoqi): its store flows.db,
                               daemon.json, its token, logs/. The store may be a server
                               instead (--store or QOQI_STORE): postgres://user:pass@host/db,
                               mysql://user:pass@host/db. --hosts are the names it is
-                              reached by from elsewhere. Its console is at its address
+                              reached by from elsewhere. --public-url (or QOQI_PUBLIC_URL)
+                              is where providers reach it, behind a proxy: the addresses
+                              inboxes give with url start there. Its console is at its address
   qoqi deploy <program or folder> [--dry] [--watch]
                               A new version to the daemon, served at once: what runs ends
-                              its turn, and each instance moves at its next stage; --watch
+                              its turn, an instance that waits moves to it at once when it
+                              may, the others at their next stage; --watch
                               deploys again each change saved. A folder is each file of it
                               with a main and flows, and its qoqi.json's entry: a file
                               without a main is a module of the program that imports it
@@ -421,6 +425,20 @@ func flowServe(options map[string]string) {
 		// hold together, rather than let it grow until the machine says no
 		debug.SetMemoryLimit(int64(max(workers, 1))*2*int64(vm.DefaultHeapSize) + 512<<20)
 	}
+	listener, err := net.Listen("tcp", options["listen"])
+	if err != nil {
+		fatal(fmt.Errorf("cannot listen on %s: %v", options["listen"], err))
+	}
+	// Where a provider calls the addresses inboxes give: the daemon's
+	// own, unless it is reached from outside by another, through a proxy,
+	// --public-url https://flows.example.com
+	daemon.PublicURL = options["public-url"]
+	if daemon.PublicURL == "" {
+		daemon.PublicURL = os.Getenv("QOQI_PUBLIC_URL")
+	}
+	if daemon.PublicURL == "" {
+		daemon.PublicURL = "http://" + listener.Addr().String()
+	}
 	if err := daemon.Restore(); err != nil {
 		fatal(err)
 	}
@@ -432,10 +450,6 @@ func flowServe(options map[string]string) {
 		fatal(err)
 	}
 
-	listener, err := net.Listen("tcp", options["listen"])
-	if err != nil {
-		fatal(fmt.Errorf("cannot listen on %s: %v", options["listen"], err))
-	}
 	host, _, _ := net.SplitHostPort(listener.Addr().String())
 	address := flowd.Address{URL: "http://" + listener.Addr().String(), Token: daemon.Token, PID: os.Getpid(), Store: shown}
 	if err := flowd.WriteAddress(home, address); err != nil {
@@ -470,7 +484,7 @@ func flowServe(options map[string]string) {
 	sayf("serving from %s, store %s, at %s", home, shown, address.URL)
 	if flows := daemon.Flows; len(flows) > 0 {
 		sayf("flows: %s", strings.Join(flows, ", "))
-	} else {
+	} else if len(daemon.Held()) == 0 {
 		sayf("no program yet: qoqi deploy <program> gives it one")
 	}
 	if madeAdmin {
@@ -629,9 +643,21 @@ func flowList(path string, raw bool) {
 		if v.Replaying {
 			stage += " (replaying)"
 		}
-		rows = append(rows, []string{v.ID, v.Flow, v.Status, stage, flowd.Doing(v, now)})
+		if v.Behind {
+			stage += " (version " + shortVersion(v.Version) + ")"
+		}
+		rows = append(rows, []string{v.ID, v.Flow, statusOf(v), stage, flowd.Doing(v, now)})
 	}
 	printColumns(rows)
+}
+
+// statusOf is the status of an instance as a person reads it: one set
+// aside, its version unread, is aside rather than waiting.
+func statusOf(v flowd.View) string {
+	if v.Aside != "" {
+		return "aside"
+	}
+	return v.Status
 }
 
 // printColumns prints rows with their columns lined up; the last is as
@@ -671,13 +697,20 @@ func flowShow(id string) {
 	}
 	head := []string{detail.Flow, detail.ID}
 	if detail.Version != "" {
-		head = append(head, "version "+shortVersion(detail.Version))
+		version := "version " + shortVersion(detail.Version)
+		if detail.Behind {
+			version += ", an older one"
+		}
+		head = append(head, version)
 	}
 	fmt.Println(strings.Join(head, "   "))
 
 	var rows [][]string
 	row := func(name, value string) { rows = append(rows, []string{"  " + name, value}) }
-	row(detail.Status, flowd.Doing(detail.View, time.Now()))
+	row(statusOf(detail.View), flowd.Doing(detail.View, time.Now()))
+	if detail.Stays != "" {
+		row("stays", detail.Stays)
+	}
 	if detail.Stage != "" {
 		stage := fmt.Sprintf("%s, pass %d", detail.Stage, detail.Pass)
 		if detail.Replaying {
@@ -780,18 +813,6 @@ func shortVersion(version string) string {
 		return version[:8]
 	}
 	return version
-}
-
-// alive reports whether a process is running.
-func alive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	process, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	return process.Signal(syscall.Signal(0)) == nil
 }
 
 // lockedOut is the output of a daemon's workers: one line at a time.
