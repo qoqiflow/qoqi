@@ -48,6 +48,10 @@ func composite(d *Desugarer, value ast.Expr) bool {
 	switch e := value.(type) {
 	case *ast.StructInitExpr, *ast.ArrayLiteralExpr:
 		return true
+	case *ast.BinaryExpr:
+		// price + fee: the call of a const fn behind an operator on structs
+		_, method := d.typeInfo.OperatorMethods[e]
+		return method
 	case *ast.MemberExpr:
 		_, variant := d.variantOf(e)
 		return variant != nil

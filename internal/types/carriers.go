@@ -84,6 +84,15 @@ func (c *Checker) checkConstFn(d *ast.FnDecl) {
 		return
 	}
 	ast.Walk(d.Body, func(n ast.Expr) {
+		if binary, ok := n.(*ast.BinaryExpr); ok {
+			if c.operatorConstFn(binary) == nil {
+				method := c.info.OperatorMethods[binary]
+				c.errorfWithSuggestion(binary.Token(), ErrConstFn,
+					"Call only const fns from it, or remove `const` from "+d.Name,
+					"%s is a const fn, and %s calls %s, which is not one", d.Name, binary.Op, method)
+			}
+			return
+		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return
@@ -98,6 +107,26 @@ func (c *Checker) checkConstFn(d *ast.FnDecl) {
 			"Call only const fns from it, or remove `const` from "+d.Name,
 			"%s is a const fn, and calls %s, which is not one", d.Name, call.Func.String())
 	}, func(ast.Stmt) {})
+}
+
+// operatorConstFn is what an operator calls, given that it is a const
+// fn: the operator itself (a stand-in, never nil) when it calls nothing,
+// on numbers and texts; the method when it is a const fn; nil when the
+// operator calls a method that is not one.
+func (c *Checker) operatorConstFn(e *ast.BinaryExpr) any {
+	method, ok := c.info.OperatorMethods[e]
+	if !ok {
+		return e
+	}
+	left := c.info.Types[e.Left]
+	if left == nil {
+		return e
+	}
+	decl := c.methodDecl(left, method)
+	if decl == nil || !decl.Const {
+		return nil
+	}
+	return decl
 }
 
 // constCallee is the const fn a call calls, if it calls one.

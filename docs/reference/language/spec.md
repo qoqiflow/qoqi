@@ -143,7 +143,7 @@ Full description: [enums.md](enums.md).
 
 ### Const fns
 - `const fn` before a function or a method says it may make a constant: `const opus = Model.Anthropic("claude-opus-5-5"); const writer = opus.short(800);`.
-- Its body calls nothing but other `const fn`s, the variants of enums, `panic` and `toString` (`E2051`), so that it reaches nothing outside the program.
+- Its body calls nothing but other `const fn`s, the variants of enums, `panic` and `toString` (`E2051`), so that it reaches nothing outside the program. An operator on structs calls the method of its trait (`a + b` is `a.plus(b)`): it may be used there, and in a constant, when that method is a `const fn` (`E2051`, `E2032`): `const total = price + fee;`.
 - Called in a constant, with constant arguments, its value is the constant's: made once, the first time the constant is used. Called anywhere else, it is an ordinary call.
 
 ### Methods

@@ -1067,6 +1067,17 @@ func (c *Checker) checkConstantExpr(expr ast.Expr) {
 		c.checkConstantExpr(e.Expr)
 		return
 	case *ast.BinaryExpr:
+		// price + fee on structs: the call of a method, which has to be
+		// a const fn
+		if c.operatorConstFn(e) == nil && !c.annotating {
+			c.errorfWithSuggestion(e.Token(), ErrNotConstant,
+				"Declare "+c.info.OperatorMethods[e]+" a const fn, or write a function that returns the value",
+				"the value of a constant has to be known when the program is compiled: %s calls %s, which is not a const fn", e.Op, c.info.OperatorMethods[e])
+			return
+		}
+		if c.operatorConstFn(e) == nil {
+			break
+		}
 		if !ast.IsAssignment(e.Op) {
 			c.checkConstantExpr(e.Left)
 			c.checkConstantExpr(e.Right)
