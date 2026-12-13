@@ -326,6 +326,9 @@ func (e *emitter) writeRegions() {
 	e.cur.byte(opLoop)
 	e.cur.byte(blockVoid)
 	e.push(lDispatch, -1)
+	if e.guarded {
+		e.burn(e.g.place(e.f, e.firstPos()))
+	}
 	for i := n - 1; i >= 1; i-- {
 		e.cur.byte(opBlock)
 		e.cur.byte(blockVoid)
@@ -366,6 +369,9 @@ func (e *emitter) doTree(x int) {
 		e.cur.byte(opLoop)
 		e.cur.byte(blockVoid)
 		e.push(lLoop, x)
+		if e.guarded {
+			e.burn(e.g.place(e.f, e.loopPos(x)))
+		}
 		e.nodeWithin(x, merges)
 		e.pop()
 		e.cur.end()

@@ -247,6 +247,7 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 	}
 	m.rtCall("rt_memory_grown")
 	m.rtCall("rt_set_limit", cfg.HeapLimit)
+	m.setGuards()
 
 	s := &scheduler{tasks: map[int64]*task{}, lastID: f.LastID, nextSlot: f.Next, slots: f.Slots, mainDone: f.Done, result: f.Result}
 	for _, ft := range f.Tasks {

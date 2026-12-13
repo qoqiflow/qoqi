@@ -76,6 +76,8 @@ var intrinsics = map[string]intrinsic{
 	"rt_once_set":  {"ili", "l", cPure},
 
 	"rt_overflow": {"", "l", cThrow},
+	"rt_too_deep": {"", "l", cThrow},
+	"rt_no_fuel":  {"", "l", cThrow},
 	"rt_div_zero": {"", "l", cThrow},
 	"rt_rethrow":  {"", "l", cThrow},
 	"rt_trace":    {"i", "", cPure},
