@@ -28,7 +28,7 @@ When the new version would do otherwise, the instance stays on its version until
 
 A daemon also asks it of an instance on an older version as it takes it up, before it runs it: one that waited while the deploy ran, or that a daemon started again on a new version finds, does not wake into the code of the version before. `qoqi deploy --dry` says which instances would move, and which would stay.
 
-A version whose bytecode a newer qoqi cannot read, kept by a qoqi of another bytecode format, never runs again. Its instances are set aside until a version is deployed that they move to: played again from their last stage as above, against the stages the `flow.lock` of its deploy keeps. One that does not move stays aside, and says why ([upgrading qoqi](../guides/production.md#upgrading-qoqi-when-the-bytecode-format-changes)).
+A version a newer qoqi cannot read, kept in another format (the bytecode of before v0.4.0), never runs again. Its instances are set aside until a version is deployed that they move to: played again from their last stage as above, against the stages the `flow.lock` of its deploy keeps. One that does not move stays aside, and says why ([upgrading qoqi](../guides/production.md#upgrading-qoqi-when-the-format-of-programs-changes)).
 
 ### At a stage
 
