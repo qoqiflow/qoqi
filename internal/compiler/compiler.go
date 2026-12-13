@@ -20,6 +20,7 @@ import (
 	"github.com/qoqiflow/qoqi/internal/modules"
 	"github.com/qoqiflow/qoqi/internal/monomorph"
 	"github.com/qoqiflow/qoqi/internal/parser"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/resolve"
 	"github.com/qoqiflow/qoqi/internal/stdlib"
 	"github.com/qoqiflow/qoqi/internal/types"
@@ -48,6 +49,10 @@ type Result struct {
 	// Chunk is the executable bytecode. It is nil unless the whole
 	// pipeline succeeded.
 	Chunk *vm.Chunk
+
+	// Program is the program as it is deployed and run (its IR, its
+	// manifest, its lines), when the whole pipeline succeeded.
+	Program *program.Program
 }
 
 // CompileFile reads and compiles a Qoqi source file.
@@ -293,6 +298,7 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	if failed() {
 		return result
 	}
+	result.IR.Hosts = hostFunctions(prog)
 
 	// 8. Bytecode generation
 	backend := codegen.NewGenerator(result.IR, hostFunctions(prog), errs)
@@ -311,6 +317,14 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	chunk.Held, chunk.Traits = told.held, told.traits
 	result.IR.Held, result.IR.Traits = told.held, told.traits
 	result.Chunk = chunk
+	entry := file
+	result.Program = program.New(result.IR, func(file string, n int) (string, bool) {
+		if text, ok := errs.SourceLine(file, n); ok {
+			return text, true
+		}
+		text, ok := lines[n]
+		return text, ok && file == entry
+	})
 	if Compiled != nil {
 		Compiled(result)
 	}

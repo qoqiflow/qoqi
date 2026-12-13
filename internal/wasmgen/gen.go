@@ -178,77 +178,9 @@ func Generate(prog *ir.Program, opts Options) (*Result, error) {
 	return g.run()
 }
 
-// reachable keeps the functions the program can come to run, as codegen
-// does: main and the entries, what they name, the methods of every name
-// asked for on a value, and the shows and equalities the runtime calls.
-func reachable(prog *ir.Program) []*ir.Function {
-	byName := map[string]*ir.Function{}
-	for _, fn := range prog.Functions {
-		byName[fn.Name] = fn
-	}
-	if _, ok := byName["main"]; !ok {
-		return prog.Functions
-	}
-	methods := map[string][]*ir.Function{}
-	for _, m := range prog.Methods {
-		if fn, ok := byName[m.Func]; ok {
-			methods[m.Name] = append(methods[m.Name], fn)
-		}
-	}
-	seen := map[*ir.Function]bool{}
-	var work []*ir.Function
-	reach := func(fn *ir.Function) {
-		if fn != nil && !seen[fn] {
-			seen[fn] = true
-			work = append(work, fn)
-		}
-	}
-	reach(byName["main"])
-	for _, fn := range prog.Functions {
-		if fn.Entry {
-			reach(fn)
-		}
-	}
-	for _, fn := range methods["__shown"] {
-		reach(fn)
-	}
-	for _, fn := range methods["__equal"] {
-		reach(fn)
-	}
-	for len(work) > 0 {
-		fn := work[len(work)-1]
-		work = work[:len(work)-1]
-		for _, b := range fn.Blocks {
-			for _, in := range b.Instructions {
-				for _, op := range in.Operands {
-					if c, ok := op.(ir.Constant); ok {
-						if s, ok := c.Val.(string); ok {
-							reach(byName[s])
-						}
-					}
-				}
-				if in.Op == ir.OpGetMethod && len(in.Operands) == 2 {
-					if c, ok := in.Operands[1].(ir.Constant); ok {
-						name, _ := c.Val.(string)
-						for _, m := range methods[name] {
-							reach(m)
-						}
-					}
-				}
-			}
-		}
-	}
-	var kept []*ir.Function
-	for _, fn := range prog.Functions {
-		if seen[fn] {
-			kept = append(kept, fn)
-		}
-	}
-	return kept
-}
 
 func (g *gen) run() (*Result, error) {
-	g.prog = &ir.Program{Functions: reachable(g.prog), Methods: g.prog.Methods, Private: g.prog.Private, Types: g.prog.Types, Held: g.prog.Held, Traits: g.prog.Traits}
+	g.prog = &ir.Program{Functions: ir.Reachable(g.prog), Methods: g.prog.Methods, Private: g.prog.Private, Types: g.prog.Types, Held: g.prog.Held, Traits: g.prog.Traits}
 	for i, fn := range g.prog.Functions {
 		g.defined[fn.Name] = fn
 		g.funcIndex[fn.Name] = i
