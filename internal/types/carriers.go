@@ -91,13 +91,27 @@ func (c *Checker) checkConstFn(d *ast.FnDecl) {
 		if isInterpolation(call) || c.isVariantRef(variantCallee(call)) || c.constCallee(call) != nil {
 			return
 		}
-		if ident, ok := call.Func.(*ast.Ident); ok && (ident.Name == "panic" || ident.Name == "toString") {
+		if ident, ok := call.Func.(*ast.Ident); ok && constBuiltins[ident.Name] {
 			return
 		}
 		c.errorfWithSuggestion(call.Token(), ErrConstFn,
 			"Call only const fns from it, or remove `const` from "+d.Name,
 			"%s is a const fn, and calls %s, which is not one", d.Name, call.Func.String())
 	}, func(ast.Stmt) {})
+}
+
+// constBuiltins are the functions of the language a const fn may call:
+// they give the same answer for the same arguments, and touch nothing
+// else than an array the function holds. __len, __slice, __text and
+// __push are what len(), items[1..3], an interpolated value and
+// items.push(x) are made of.
+var constBuiltins = map[string]bool{
+	"panic":                true,
+	"toString":             true,
+	resolve.LengthFunction: true,
+	resolve.SliceFunction:  true,
+	resolve.PushFunction:   true,
+	"__text":               true,
 }
 
 // constCallee is the const fn a call calls, if it calls one.

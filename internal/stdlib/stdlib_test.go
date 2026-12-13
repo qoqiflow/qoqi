@@ -95,7 +95,7 @@ func TestModulesAreEmbedded(t *testing.T) {
 	}
 
 	src, err := stdlib.Read(stdlib.Root + "/math.qi")
-	if err != nil || !strings.Contains(src, "pub fn abs(") {
+	if err != nil || !strings.Contains(src, "pub const fn abs(") {
 		t.Errorf("expected the source of std.math, got %v", err)
 	}
 	if _, err := stdlib.Read(stdlib.Root + "/nothing.qi"); err == nil {

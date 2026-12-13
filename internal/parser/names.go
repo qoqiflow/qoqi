@@ -99,6 +99,9 @@ func softKeywordIsName(keyword, prev, next token.TokenType) bool {
 		return prev != token.IDENT && prev != token.RPAREN
 	}
 	switch {
+	case keyword == token.EXTERN && prev == token.CONST && next == token.FN:
+		// const extern fn upper(...): a function of the runtime, pure
+		return false
 	case declaresName[prev]:
 		return true
 	case next == token.SEMICOLON && (prev == token.EOF || prev == token.SEMICOLON || prev == token.LBRACE || prev == token.RBRACE):

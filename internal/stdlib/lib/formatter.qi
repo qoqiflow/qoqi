@@ -993,6 +993,11 @@ impl Parser {
 
         let word = self.textAt(at);
 
+        if word == "const" && self.textAt(at + 1) == "extern" {
+            // const extern fn upper(...): among the externs
+            return "extern";
+        }
+
         if word == "import"
             || (word == "const" && self.textAt(at + 1) != "fn")
             || (word == "extern" && self.textAt(at + 1) != "struct")
@@ -1019,6 +1024,13 @@ impl Parser {
             case "const": {
                 if self.ahead(1).text == "fn" {
                     // const fn short(...): a function a constant may call
+                    parts.push(self.take());
+                    parts.push(space());
+                    parts.push(self.function());
+                } else if self.ahead(1).text == "extern" {
+                    // const extern fn upper(...): of the runtime, and pure
+                    parts.push(self.take());
+                    parts.push(space());
                     parts.push(self.take());
                     parts.push(space());
                     parts.push(self.function());

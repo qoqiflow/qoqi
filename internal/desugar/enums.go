@@ -48,6 +48,16 @@ func composite(d *Desugarer, value ast.Expr) bool {
 	switch e := value.(type) {
 	case *ast.StructInitExpr, *ast.ArrayLiteralExpr:
 		return true
+	case *ast.BinaryExpr:
+		// 90.minutes() + 30.seconds(): an operator a trait gives a
+		// meaning, or one between values that are made once, is made
+		// once too, so that it is lowered as it is in a function
+		if _, method := d.typeInfo.OperatorMethods[e]; method {
+			return true
+		}
+		return composite(d, e.Left) || composite(d, e.Right)
+	case *ast.UnaryExpr:
+		return composite(d, e.Expr)
 	case *ast.MemberExpr:
 		_, variant := d.variantOf(e)
 		return variant != nil

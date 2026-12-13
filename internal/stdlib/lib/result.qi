@@ -30,19 +30,19 @@ pub enum Result<T, E> {
 }
 
 impl<T, E> Result<T, E> {
-    pub fn isOk() -> Bool {
+    pub const fn isOk() -> Bool {
         return match self {
             case Ok(_): true;
             case Err(_): false;
         };
     }
 
-    pub fn isErr() -> Bool {
+    pub const fn isErr() -> Bool {
         return !self.isOk();
     }
 
     // The value, or null if there is none.
-    pub fn value() -> T? {
+    pub const fn value() -> T? {
         return match self {
             case Ok(value): value;
             case Err(_): null;
@@ -50,7 +50,7 @@ impl<T, E> Result<T, E> {
     }
 
     // The reason, or null if there was a value.
-    pub fn reason() -> E? {
+    pub const fn reason() -> E? {
         return match self {
             case Ok(_): null;
             case Err(reason): reason;
@@ -58,7 +58,7 @@ impl<T, E> Result<T, E> {
     }
 
     // The value, or `fallback` if there is none: io.readFile(path).or("").
-    pub fn or(fallback: T) -> T {
+    pub const fn or(fallback: T) -> T {
         return match self {
             case Ok(value): value;
             case Err(_): fallback;
@@ -103,7 +103,7 @@ impl<T, E> Result<T, E> {
 
     // The value. Stops the program with `message` if there is none: for
     // where a failure would be a mistake in the program.
-    pub fn expect(message: String) -> T {
+    pub const fn expect(message: String) -> T {
         match self {
             case Ok(value): {
                 return value;
@@ -120,7 +120,7 @@ impl<T, E> Result<T, E> {
 // among them:
 //
 //     let ports = result.collect(texts.map(parsePort))?;    // [Int], or the first bad one
-pub fn collect<T, E>(items: [Result<T, E>]) -> Result<[T], E> {
+pub const fn collect<T, E>(items: [Result<T, E>]) -> Result<[T], E> {
     let values: [T] = [];
 
     for item in items {
@@ -162,7 +162,7 @@ pub struct Location {
 
 impl Location {
     // On one line: main.qi:12:5 in function 'load'
-    pub fn describe() -> String {
+    pub const fn describe() -> String {
         return "${self.file}:${self.line}:${self.column} in function '${self.function}'";
     }
 }
@@ -185,7 +185,7 @@ pub fn stack(skip: Int) -> [Location] {
 
 // A trace over several lines: the message, where, and the calls that led
 // there. For an error type of your own that keeps a stack.
-pub fn trace(message: String, stack: [Location]) -> String {
+pub const fn trace(message: String, stack: [Location]) -> String {
     let lines = [message];
 
     for i, call in stack {
@@ -201,7 +201,7 @@ pub fn trace(message: String, stack: [Location]) -> String {
 
 // The places listed by the runtime, from the entry `from`: four entries
 // per call, function, file, line and column.
-fn locations(parts: [String], from: Int) -> [Location] {
+const fn locations(parts: [String], from: Int) -> [Location] {
     let out: [Location] = [];
     let i = from;
 
@@ -236,12 +236,12 @@ impl Show for Failure {
 
 impl Failure {
     // On one line: index out of bounds: 7 (length 3), at main.qi:12:5 in function 'load'
-    pub fn describe() -> String {
+    pub const fn describe() -> String {
         return "${self.message}, at ${self.at.describe()}";
     }
 
     // Over several lines, with the calls that led there.
-    pub fn trace() -> String {
+    pub const fn trace() -> String {
         return trace(self.message, self.stack);
     }
 }
@@ -282,7 +282,7 @@ fn caught() -> Failure {
 
 // A failure as the runtime lists one: its kind, its message, then four
 // entries per call: function, file, line, column. For the library.
-pub fn failureOf(parts: [String]) -> Failure {
+pub const fn failureOf(parts: [String]) -> Failure {
     let stack = locations(parts, 2);
     let at = Location { function: "", file: "", line: 0, column: 0 };
 
@@ -293,7 +293,7 @@ pub fn failureOf(parts: [String]) -> Failure {
     return Failure { kind: kindOf(parts[0]), message: parts[1], at: at, stack: stack };
 }
 
-fn kindOf(name: String) -> Kind {
+const fn kindOf(name: String) -> Kind {
     return match name {
         case "panic": Kind.Panic;
         case "bounds": Kind.Bounds;

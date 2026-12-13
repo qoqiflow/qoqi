@@ -53,7 +53,7 @@ pub fn mapOr<T, U>(value: T?, fallback: U, convert: fn(T) -> U) -> U {
 }
 
 // The first value if there is one, otherwise the second.
-pub fn or<T>(first: T?, second: T?) -> T? {
+pub const fn or<T>(first: T?, second: T?) -> T? {
     if first != null {
         return first;
     }
@@ -81,7 +81,7 @@ pub fn each<T>(value: T?, action: fn(T) -> Void) {
 // The value, or the program stops with the message when there is none.
 //
 //     let port = io.env("PORT").expect("PORT is not set");
-pub fn expect<T>(value: T?, message: String) -> T {
+pub const fn expect<T>(value: T?, message: String) -> T {
     if value == null {
         panic(message);
     }
@@ -93,7 +93,7 @@ pub fn expect<T>(value: T?, message: String) -> T {
 // when there is none.
 //
 //     let user = users.get(name).okOr("no user ${name}")?;
-pub fn okOr<T, E>(value: T?, failure: E) -> Result<T, E> {
+pub const fn okOr<T, E>(value: T?, failure: E) -> Result<T, E> {
     if value == null {
         return Err(failure);
     }
@@ -101,16 +101,16 @@ pub fn okOr<T, E>(value: T?, failure: E) -> Result<T, E> {
     return Ok(value);
 }
 
-pub fn isSome<T>(value: T?) -> Bool {
+pub const fn isSome<T>(value: T?) -> Bool {
     return value != null;
 }
 
-pub fn isNone<T>(value: T?) -> Bool {
+pub const fn isNone<T>(value: T?) -> Bool {
     return value == null;
 }
 
 // The values of an array that are not null.
-pub fn values<T>(items: [T?]) -> [T] {
+pub const fn values<T>(items: [T?]) -> [T] {
     let out: [T] = [];
 
     for item in items {
@@ -142,7 +142,7 @@ impl<T> T? {
         return mapOr(self, fallback, convert);
     }
 
-    pub fn or(second: T?) -> T? {
+    pub const fn or(second: T?) -> T? {
         return or(self, second);
     }
 
@@ -154,19 +154,19 @@ impl<T> T? {
         each(self, action);
     }
 
-    pub fn expect(message: String) -> T {
+    pub const fn expect(message: String) -> T {
         return expect(self, message);
     }
 
-    pub fn okOr<E>(failure: E) -> Result<T, E> {
+    pub const fn okOr<E>(failure: E) -> Result<T, E> {
         return okOr(self, failure);
     }
 
-    pub fn isSome() -> Bool {
+    pub const fn isSome() -> Bool {
         return isSome(self);
     }
 
-    pub fn isNone() -> Bool {
+    pub const fn isNone() -> Bool {
         return isNone(self);
     }
 }

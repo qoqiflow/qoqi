@@ -17,6 +17,8 @@ fn main() -> Int {
 
 Whole programs built on it: a [report on a web server's log](../../../examples/logs/main.qi), a [sales report](../../../examples/sales/main.qi) from a CSV file, a [report on issues](../../../examples/issues/main.qi) read from JSON into structs, [invoices](../../../examples/invoices/main.qi) from packages, and the [flows](../../../examples/flows) of a shop and of subscriptions.
 
+The helpers that only compute are `const fn`s: durations (`5.days()`), numbers, texts, encodings, options, results and arrays. A constant can be made of them: `const RETENTION = 5.days();`, `const SLUG = "Hello World".lower().replace(" ", "-");`. Those that read the clock or take a function are ordinary functions.
+
 | Module | For |
 |--------|-----|
 | [`std.math`](#stdmath) | Numbers, conversion between `Int` and `Float` |
