@@ -18,6 +18,7 @@ coverage.html
 *.out
 !examples/expected/*.out
 !test/e2e/cases/*.out
+!internal/wasmrt/testdata/asthevm/*.out
 
 # IDE and OS
 .vscode/
