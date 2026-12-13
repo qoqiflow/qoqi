@@ -111,13 +111,40 @@ void *gc_alloc(u32 type, u32 bytes) {
 // gc_room says whether bytes more may be allocated before a collection.
 // When not, the program is told to unwind for one.
 static u64 wanted; // what the allocation that asked for a collection wants
+static u64 collected = ~0ull; // what was in use as the last collection ended
+static int tight;              // and it left too little room
 
 int gc_room(u32 bytes) {
-	if (inhibited || used + bytes <= next_gc) {
+	if (inhibited) {
+		return 1;
+	}
+	if (tight && used == collected) {
+		// A collection has just run, and left too little: the allocation
+		// that asked for it fails, where it is, which attempt catches;
+		// the program unwinds for that, not for another collection
+		tight = 0;
+		failf(K_MEMORY, "out of memory: %u bytes in use, %u more requested, limit %u", (u32)used, bytes, (u32)limit);
+		return 0;
+	}
+	if (limit && used + bytes > limit) {
+		wanted = bytes;
+		return 0;
+	}
+	if (used + bytes <= next_gc) {
 		return 1;
 	}
 	wanted = bytes;
 	return 0;
+}
+
+// gc_fits says whether a value of bytes could ever be held: a text made
+// of others (a rope) holds few, but is as long as they are.
+int gc_fits(u64 bytes) {
+	if (limit && bytes > limit) {
+		failf(K_MEMORY, "out of memory: a text of %u bytes, limit %u", (u32)(bytes > 0xFFFFFFFFu ? 0xFFFFFFFFu : bytes), (u32)limit);
+		return 0;
+	}
+	return 1;
 }
 
 EXPORT(rt_inhibit) void rt_inhibit(u32 on) {
@@ -267,6 +294,18 @@ static void mark_ptr(u32 p) {
 		return;
 	}
 	h->flags |= F_MARK;
+	switch (h->type) {
+	case T_ARRAY:
+	case T_OBJECT:
+	case T_FUNC:
+	case T_CELL:
+	case T_ROPE:
+	case T_SHAPE:
+	case T_INDEX:
+		break;
+	default:
+		return; // it holds nothing: a text, a buffer (its array traces it)
+	}
 	if (msp < STACK_MAX) {
 		mark_stack[msp++] = p;
 	} else {
@@ -327,6 +366,8 @@ static void trace(Hdr *h) {
 	case T_SHAPE: {
 		Shape *s = (Shape *)h;
 		mark_ptr((u32)s->type);
+		mark_ptr((u32)s->of);
+		mark_ptr((u32)s->shown);
 		if (s->keys) {
 			mark_ptr((u32)s->keys - 8);
 			for (u32 i = 0; i < s->nkeys; i++) {
@@ -409,6 +450,7 @@ EXPORT(rt_collect) void rt_collect(void) {
 	drain();
 
 	// Sweep, joining free neighbours
+	positions_forget();
 	for (u32 i = 0; i < CLASSES; i++) {
 		free_lists[i] = 0;
 	}
@@ -444,15 +486,22 @@ EXPORT(rt_collect) void rt_collect(void) {
 	next_gc = used * 2 > MIN_GC ? used * 2 : MIN_GC;
 }
 
-// After a collection, whether the program may go on: fails it when what
-// is alive is past the limit.
+// After a collection, whether the program may go on. When what is alive
+// is past the limit, it goes on all the same: the allocation that asked
+// for the collection fails as it asks again (gc_room), nothing allocated
+// since, where attempt can catch it.
 EXPORT(rt_after_collect) u32 rt_after_collect(u32 more) {
 	if (more > wanted) {
 		wanted = more;
 	}
-	if (limit && used + wanted > limit) {
-		fail(K_MEMORY, "out of memory: the heap is past its limit");
-		return 0;
+	// Too little room is less than what was asked for and a sixteenth
+	// of the limit: past that, collections would follow one another and
+	// free next to nothing each, the program crawling to its end
+	collected = used;
+	tight = limit && used + wanted + limit / 16 > limit;
+	if (tight) {
+		wanted = 0;
+		return 1;
 	}
 	if (used + wanted > next_gc) {
 		next_gc = used + wanted + MIN_GC;

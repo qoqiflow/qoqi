@@ -3,7 +3,7 @@
 // and a clock that only moves when the test moves it (see flow.test in
 // std.flow, and docs/flow.md, "Testing a flow").
 //
-// The instance runs the program's own bytecode in another machine. A step
+// The instance runs the program again, in another machine. A step
 // the test replaced is called back in the test's machine; what crosses
 // between the two is data, as what a step is given and returns always is.
 package flowtest
@@ -13,23 +13,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/program"
 )
 
 // trial is one instance under test.
 type trial struct {
-	host   *vm.VM
-	chunk  *vm.Chunk
+	prog   *program.Program
+	out    io.Writer
 	flow   string
 	fields []byte
 
-	replaced map[string]vm.Value // step -> a function of the test's machine
+	replaced map[string]stepFn // step -> a function of the test's machine
 	store    *flowrt.Memory
 	rt       *flowrt.Runtime
 	now      int64
@@ -38,15 +40,24 @@ type trial struct {
 	onceRuns map[string]int // by key: the runs of steps never run twice
 }
 
+// stepFn is a function of the test's machine that stands for a step: it
+// is given the step's arguments as data, and gives what it returned as
+// data, and what it noted with flow.undo.
+type stepFn func(given [][]byte) ([]byte, []core.Undo, error)
+
 const trialID = "trial"
+
+// trialHooks is where the addresses of a trial's inboxes are.
+const trialHooks = "https://hooks.test"
 
 var (
 	mu     sync.Mutex
-	trials = map[*vm.VM]map[int64]*trial{}
+	trials = map[any]map[int64]*trial{}
 	last   int64
 )
 
-func register(host *vm.VM, t *trial) int64 {
+// register keeps a trial for the machine of the test (host).
+func register(host any, t *trial) int64 {
 	mu.Lock()
 	defer mu.Unlock()
 	last++
@@ -57,22 +68,23 @@ func register(host *vm.VM, t *trial) int64 {
 	return last
 }
 
-// Release forgets the trials of a machine done with: a process that runs
-// tests again and again, as the daemon does for its console, keeps none.
-func Release(host *vm.VM) {
+// Release forgets the trials of a machine done with (a *core.VM or a
+// *wasmrt.Machine): a process that runs tests again and again, as the
+// daemon does for its console, keeps none.
+func Release(host any) {
 	mu.Lock()
 	defer mu.Unlock()
 	delete(trials, host)
 }
 
-func find(host *vm.VM, args []vm.Value, i int) (*trial, error) {
-	id, err := vm.ArgInt(args, i)
+func find(c caller, i int) (*trial, error) {
+	id, err := c.int(i)
 	if err != nil {
 		return nil, err
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	t := trials[host][id]
+	t := trials[c.key()][id]
 	if t == nil {
 		return nil, fmt.Errorf("no trial %d", id)
 	}
@@ -81,28 +93,30 @@ func find(host *vm.VM, args []vm.Value, i int) (*trial, error) {
 
 // newTrial makes a trial and starts its instance, the store failing at
 // the write given (0 for none).
-func newTrial(host *vm.VM, chunk *vm.Chunk, flow string, fields []byte, replaced map[string]vm.Value, failAt int) (*trial, error) {
+func newTrial(prog *program.Program, out io.Writer, flow string, fields []byte, replaced map[string]stepFn, failAt int) (*trial, error) {
+	if out == nil {
+		out = io.Discard
+	}
 	t := &trial{
-		host: host, chunk: chunk, flow: flow, fields: fields,
-		replaced: map[string]vm.Value{}, store: flowrt.NewMemory(),
+		prog: prog, out: out, flow: flow, fields: fields,
+		replaced: map[string]stepFn{}, store: flowrt.NewMemory(),
 		now: time.Now().UnixMilli(), calls: map[string]int{}, onceRuns: map[string]int{},
 	}
 	for k, v := range replaced {
 		t.replaced[k] = v
 	}
-	out := host.Output()
-	if out == nil {
-		out = io.Discard
-	}
-	t.rt = flowrt.New(chunk, t.store, out)
+	t.rt = flowrt.New(prog, t.store, out)
 	t.rt.Now = func() int64 { return t.now }
+	// The address of an inbox, the same in every run of a scenario
+	t.rt.HookBase = trialHooks
+	t.rt.NewToken = func(instance, inbox string) string { return "trial-" + inbox }
 	t.rt.Ran = func(step, key string, once bool) {
 		t.calls[step]++
 		if once {
 			t.onceRuns[key]++
 		}
 	}
-	t.rt.Replace = map[string]func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error){}
+	t.rt.Replace = map[string]func(m flowrt.Machine, args []core.Value) (core.Value, []core.Undo, error){}
 	for name := range t.replaced {
 		t.replace(name)
 	}
@@ -124,30 +138,20 @@ func newTrial(host *vm.VM, chunk *vm.Chunk, flow string, fields []byte, replaced
 // in the test's machine, on the step's arguments made over as data there.
 // What it gives flow.undo is the step's.
 func (t *trial) replace(step string) {
-	t.rt.Replace[step] = func(m flowrt.Machine, args []vm.Value) (vm.Value, []vm.Undo, error) {
-		given := make([]vm.Value, len(args))
+	t.rt.Replace[step] = func(m flowrt.Machine, args []core.Value) (core.Value, []core.Undo, error) {
+		given := make([][]byte, len(args))
 		for i, arg := range args {
 			data, err := m.DataOf(arg)
 			if err != nil {
-				return vm.NewNull(), nil, err
+				return core.NewNull(), nil, err
 			}
-			v, err := t.host.ValueOfData(data)
-			if err != nil {
-				return vm.NewNull(), nil, err
-			}
-			given[i] = t.host.Pin(v)
+			given[i] = data
 		}
-		t.host.TakeUndos("")
-		result, err := t.host.CallValue(t.replaced[step], given)
-		undos := t.host.TakeUndos("")
+		result, undos, err := t.replaced[step](given)
 		if err != nil {
-			return vm.NewNull(), nil, err
+			return core.NewNull(), nil, err
 		}
-		data, err := t.host.DataOf(result)
-		if err != nil {
-			return vm.NewNull(), nil, fmt.Errorf("what the function standing for %s returned: %v", step, err)
-		}
-		v, err := m.ValueOfData(data)
+		v, err := m.ValueOfData(result)
 		return v, undos, err
 	}
 }
@@ -176,76 +180,106 @@ func (t *trial) instance() *flowrt.Instance {
 	return inst
 }
 
+// caller is the machine of the test that called a native of the trials,
+// with its arguments: the VM's, or the WebAssembly backend's (wasm.go).
+type caller interface {
+	key() any // what the machine's trials are kept under
+	program() (*program.Program, error)
+	output() io.Writer
+	int(i int) (int64, error)
+	string(i int) (string, error)
+	data(i int) ([]byte, error)
+	// function is the function of the program the i-th argument is,
+	// given by itself; standIn holds it as what stands for a step
+	function(i int) (string, bool)
+	standIn(i int) (stepFn, bool)
+}
+
+// data is what a native gives as data, made a value of the test's
+// machine: a native gives nil, an int64 or data.
+type data []byte
+
 // stepName is the name of the step a function value is.
-func stepName(v vm.Value) (string, error) {
-	name, ok := vm.FunctionName(v)
+func stepName(c caller, i int) (string, error) {
+	name, ok := c.function(i)
 	if !ok {
 		return "", fmt.Errorf("a step is given by itself, as in trial.replace(charge, ...)")
 	}
 	return name, nil
 }
 
-func init() {
-	vm.RegisterNative("std.flow.trialStart", 1, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		fields, err := host.DataOf(args[0])
+// trialNative is a native of the trials (std.flow.trial...).
+type trialNative struct {
+	arity int
+	fn    func(c caller) (any, error)
+}
+
+var trialNatives = map[string]trialNative{
+	"trialStart": {1, func(c caller) (any, error) {
+		fields, err := c.data(0)
 		if err != nil {
-			return vm.NewNull(), fmt.Errorf("the instance of a trial is data: %v", err)
+			return nil, fmt.Errorf("the instance of a trial is data: %v", err)
 		}
 		flow, err := typeOf(fields)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		t, err := newTrial(host, host.Chunk(), flow, fields, nil, 0)
+		prog, err := c.program()
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		return vm.NewInt(register(host, t)), nil
-	})
-	vm.RegisterNative("std.flow.trialReplace", 3, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		t, err := newTrial(prog, c.output(), flow, fields, nil, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		step, err := stepName(args[1])
+		return register(c.key(), t), nil
+	}},
+	"trialReplace": {3, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		if _, ok := vm.FunctionName(args[2]); !ok {
-			return vm.NewNull(), fmt.Errorf("what stands for %s is a function", step)
+		step, err := stepName(c, 1)
+		if err != nil {
+			return nil, err
 		}
-		t.replaced[step] = args[2]
+		fn, ok := c.standIn(2)
+		if !ok {
+			return nil, fmt.Errorf("what stands for %s is a function", step)
+		}
+		t.replaced[step] = fn
 		t.replace(step)
-		return vm.NewNull(), nil
-	})
-	vm.RegisterNative("std.flow.trialGo", 1, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		return nil, nil
+	}},
+	"trialGo": {1, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		return vm.NewNull(), t.run()
-	})
-	vm.RegisterNative("std.flow.trialAdvance", 2, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		return nil, t.run()
+	}},
+	"trialAdvance": {2, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		ms, err := vm.ArgInt(args, 1)
+		ms, err := c.int(1)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
 		if ms < 0 {
-			return vm.NewNull(), fmt.Errorf("a trial's clock goes forward, not by %d", ms)
+			return nil, fmt.Errorf("a trial's clock goes forward, not by %d", ms)
 		}
-		return vm.NewNull(), flowrt.Pass(t.store, &t.now, ms, t.run)
-	})
-	vm.RegisterNative("std.flow.trialCancel", 2, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		return nil, flowrt.Pass(t.store, &t.now, ms, t.run)
+	}},
+	"trialCancel": {2, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		reason, err := vm.ArgString(args, 1)
+		reason, err := c.string(1)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
 		err = t.rt.Cancel(trialID, reason)
 		if errors.Is(err, flowrt.ErrCrash) {
@@ -254,105 +288,144 @@ func init() {
 			err = t.rt.Cancel(trialID, reason)
 		}
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		return vm.NewNull(), t.run()
-	})
-	vm.RegisterNative("std.flow.trialSend", 3, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		return nil, t.run()
+	}},
+	"trialSend": {3, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		inbox, err := vm.ArgString(args, 1)
+		inbox, err := c.string(1)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		message, err := host.DataOf(args[2])
+		message, err := c.data(2)
 		if err != nil {
-			return vm.NewNull(), fmt.Errorf("a message is data: %v", err)
+			return nil, fmt.Errorf("a message is data: %v", err)
 		}
 		if _, err := t.rt.Send(trialID, inbox, "", message); err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		return vm.NewNull(), t.run()
-	})
-	vm.RegisterNative("std.flow.trialCalls", 2, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		return nil, t.run()
+	}},
+	"trialURL": {2, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		step, err := stepName(args[1])
+		inbox, err := c.string(1)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		return vm.NewInt(int64(t.calls[step])), nil
-	})
-	vm.RegisterNative("std.flow.trialResult", 1, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		url, ok := t.rt.Hooks(trialID)[inbox]
+		if !ok {
+			return nil, nil
+		}
+		return data(quoted(url)), nil
+	}},
+	"trialCall": {3, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
+		}
+		url, err := c.string(1)
+		if err != nil {
+			return nil, err
+		}
+		message, err := c.data(2)
+		if err != nil {
+			return nil, fmt.Errorf("a message is data: %v", err)
+		}
+		token, ok := strings.CutPrefix(url, trialHooks+flowrt.HookPath)
+		if !ok {
+			return int64(http.StatusNotFound), nil
+		}
+		_, err = t.rt.Call(token, "", message)
+		status := flowrt.CallStatus(err)
+		if status == http.StatusInternalServerError {
+			return nil, err
+		}
+		return int64(status), t.run()
+	}},
+	"trialCalls": {2, func(c caller) (any, error) {
+		t, err := find(c, 0)
+		if err != nil {
+			return nil, err
+		}
+		step, err := stepName(c, 1)
+		if err != nil {
+			return nil, err
+		}
+		return int64(t.calls[step]), nil
+	}},
+	"trialResult": {1, func(c caller) (any, error) {
+		t, err := find(c, 0)
+		if err != nil {
+			return nil, err
 		}
 		inst := t.instance()
 		if inst == nil || inst.Status != flowrt.Done {
-			return vm.NewNull(), nil
+			return nil, nil
 		}
-		return host.ValueOfData(inst.Result)
-	})
-	vm.RegisterNative("std.flow.trialStatus", 1, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		return data(inst.Result), nil
+	}},
+	"trialStatus": {1, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		return host.ValueOfData(quoted(string(t.instance().Status)))
-	})
-	vm.RegisterNative("std.flow.trialStopped", 1, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		return data(quoted(string(t.instance().Status))), nil
+	}},
+	"trialStopped": {1, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
 		inst := t.instance()
 		if inst.Status != flowrt.Stopped {
-			return vm.NewNull(), nil
+			return nil, nil
 		}
-		return host.ValueOfData(quoted(inst.Stopped))
-	})
-	vm.RegisterNative("std.flow.trialWrites", 1, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		return data(quoted(inst.Stopped)), nil
+	}},
+	"trialWrites": {1, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		return vm.NewInt(int64(t.store.Writes())), nil
-	})
-	vm.RegisterNative("std.flow.trialCopy", 2, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		t, err := find(host, args, 0)
+		return int64(t.store.Writes()), nil
+	}},
+	"trialCopy": {2, func(c caller) (any, error) {
+		t, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		failAt, err := vm.ArgInt(args, 1)
+		failAt, err := c.int(1)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		copied, err := newTrial(host, t.chunk, t.flow, t.fields, t.replaced, int(failAt))
+		copied, err := newTrial(t.prog, t.out, t.flow, t.fields, t.replaced, int(failAt))
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		return vm.NewInt(register(host, copied)), nil
-	})
-	vm.RegisterNative("std.flow.trialCompare", 3, func(host *vm.VM, args []vm.Value) (vm.Value, error) {
-		clean, err := find(host, args, 0)
+		return register(c.key(), copied), nil
+	}},
+	"trialCompare": {3, func(c caller) (any, error) {
+		clean, err := find(c, 0)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		other, err := find(host, args, 1)
+		other, err := find(c, 1)
 		if err != nil {
-			return vm.NewNull(), err
+			return nil, err
 		}
-		write, _ := vm.ArgInt(args, 2)
+		write, _ := c.int(2)
 		if wrong := compare(clean, other); wrong != "" {
-			return host.ValueOfData(quoted(fmt.Sprintf("stopped at write %d of %d: %s", write, clean.store.Writes(), wrong)))
+			return data(quoted(fmt.Sprintf("stopped at write %d of %d: %s", write, clean.store.Writes(), wrong))), nil
 		}
-		return vm.NewNull(), nil
-	})
+		return nil, nil
+	}},
 }
 
 // compare says how a trial stopped along the way ended otherwise than one

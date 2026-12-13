@@ -1,5 +1,5 @@
 // `value is Type` and `value as Type`, against the descriptor the type
-// checker wrote (see internal/vm/cast.go for the grammar). The runtime
+// checker wrote (see internal/wasmrt/cast.go for the grammar). The runtime
 // says yes or no; the host is asked only for what it cannot say (the type
 // of a function) and for the message of a cast that fails.
 #include "rt.h"
@@ -27,10 +27,17 @@ static const u8 *skip(const u8 *p, const u8 *end) {
 		p = skip(p + 1, end);
 		return p < end ? p + 1 : p; // ]
 	case '{': {
-		// names, then : and fields name=D separated by commas, then }
+		// names, then : and fields name=D separated by commas, then };
+		// or names, # and the code of a generic type, which holds no brace
 		p++;
-		while (p < end && *p != ':' && *p != '}') {
+		while (p < end && *p != ':' && *p != '}' && *p != '#') {
 			p++;
+		}
+		if (p < end && *p == '#') {
+			while (p < end && *p != '}') {
+				p++;
+			}
+			return p < end ? p + 1 : p;
 		}
 		if (p < end && *p == '}') {
 			return p + 1;
@@ -76,11 +83,20 @@ static int match(Value v, const u8 **pp, const u8 *end);
 static int match_struct(Value v, const u8 **pp, const u8 *end) {
 	const u8 *p = *pp + 1; // past {
 	const u8 *names = p;
-	while (p < end && *p != ':' && *p != '}') {
+	while (p < end && *p != ':' && *p != '}' && *p != '#') {
 		p++;
 	}
 	const u8 *names_end = p;
 	*pp = skip(*pp, end);
+	if (p < end && *p == '#') {
+		// Of a generic type: what the value carries, or holds, is the
+		// host's to tell
+		Object *o = object_of(v);
+		if (!o || !o->shape->type) {
+			return 0;
+		}
+		return -1;
+	}
 	Object *o = object_of(v);
 	if (!o || !o->shape->type) {
 		return 0;

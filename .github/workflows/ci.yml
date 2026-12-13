@@ -26,6 +26,24 @@ jobs:
       - name: Tests
         run: make test
 
+  runtime:
+    name: Runtime of the machine
+    # runtime.wasm is committed: it has to be what its sources build to,
+    # with the clang the repository builds it with (18, as Ubuntu 24.04 has)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and wasm-ld
+        run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18
+      - name: Build the runtime again
+        run: PATH="/usr/lib/llvm-18/bin:$PATH" make -B -C internal/wasmrt/runtime
+      - name: The committed runtime is what the sources build
+        run: |
+          if ! git diff --exit-code --stat internal/wasmrt/runtime/runtime.wasm; then
+            echo "runtime.wasm is not what its sources build to: run make in internal/wasmrt/runtime with clang 18, and commit it"
+            exit 1
+          fi
+
   sdk:
     name: SDKs
     runs-on: ubuntu-latest

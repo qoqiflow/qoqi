@@ -65,6 +65,7 @@ func (c *Cloner) Fn(fn *FnDecl) *FnDecl {
 	copy.Bounds = c.bounds(fn.Bounds)
 	copy.Params = c.params(fn.Params)
 	copy.ReturnType = c.Type(fn.ReturnType)
+	copy.For = c.types(fn.For)
 	copy.Body = c.Block(fn.Body)
 	return &copy
 }
@@ -235,11 +236,13 @@ func (c *Cloner) Expr(expr Expr) Expr {
 		copy := *e
 		copy.Expr = c.Expr(e.Expr)
 		copy.Type = c.Type(e.Type)
+		copy.Self = nil // Said again by the checker, for the copy
 		return &copy
 	case *TypeTestExpr:
 		copy := *e
 		copy.Expr = c.Expr(e.Expr)
 		copy.Type = c.Type(e.Type)
+		copy.Self = nil
 		return &copy
 	case *PatternTestExpr:
 		copy := *e
@@ -256,6 +259,7 @@ func (c *Cloner) Expr(expr Expr) Expr {
 		copy.Expr = c.Expr(e.Expr)
 		copy.TypeArgs = c.types(e.TypeArgs)
 		copy.Receiver = c.Type(e.Receiver)
+		copy.Made = c.Type(e.Made)
 		return &copy
 	case *IndexExpr:
 		copy := *e
@@ -265,6 +269,8 @@ func (c *Cloner) Expr(expr Expr) Expr {
 	case *StructInitExpr:
 		copy := *e
 		copy.TypeArgs = c.types(e.TypeArgs)
+		copy.Made = c.Type(e.Made)
+		copy.SelfMade, copy.Self = "", nil // Said again by the checker, for the copy
 		copy.Fields = make(map[string]Expr, len(e.Fields))
 		for name, value := range e.Fields {
 			copy.Fields[name] = c.Expr(value)

@@ -30,7 +30,7 @@ A step's result is written before the flow goes on, and a step that finished is 
 
 ## What happens when I upgrade qoqi itself?
 
-The bytecode of every version deployed is kept in the store, so an instance is always thawed on the code it was frozen with, whatever the compiler became. The format of a frozen instance is named, `qoqi.vm/2`, and a daemon refuses a state of another format rather than guess. Until 1.0 that format may change: read the release notes before upgrading a daemon that has instances in flight.
+The program of every version deployed (its IR, `qoqi.ir/1`) is kept in the store, so an instance is always thawed on the code it was frozen with, whatever the compiler became. The format of a frozen instance is named, `qoqi.vm/2`, and a daemon refuses a state of another format rather than guess. Until 1.0 that format may change: read the release notes before upgrading a daemon that has instances in flight.
 
 ## How fast is it? What does a waiting instance cost?
 
@@ -46,7 +46,7 @@ Yes, on PostgreSQL or MySQL. Daemons share one store; an instance is held by one
 
 ## Is it ready for production? Who uses it?
 
-It is at v0.2.3. The language, the runtime and the daemon work end to end, and they are tested by crashing them on purpose after every write (`everyCrash`). It does not have years of production behind it yet. Start with a flow that matters but does not hold the company up, and tell us how it goes.
+It is at v0.4.0. The language, the runtime and the daemon work end to end, and they are tested by crashing them on purpose after every write (`everyCrash`). It does not have years of production behind it yet. Start with a flow that matters but does not hold the company up, and tell us how it goes.
 
 ## How is it licensed? Is there hosting?
 

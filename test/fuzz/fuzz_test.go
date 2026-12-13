@@ -7,7 +7,7 @@
 // repository. To let the machine search for new inputs:
 //
 //	go test ./test/fuzz -run '^$' -fuzz FuzzSource -fuzztime 60s
-//	go test ./test/fuzz -run '^$' -fuzz FuzzBytecode -fuzztime 60s
+//	go test ./test/fuzz -run '^$' -fuzz FuzzProgram -fuzztime 60s
 //
 // An input that makes one fail is saved under testdata/fuzz, and is run
 // with the others from then on.
@@ -22,10 +22,11 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/memguard"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/sandbox"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // TestMain guards every process of a search, of which there are several
@@ -53,24 +54,24 @@ func noFiles(path string) (string, error) {
 
 // compile runs the whole compiler on a source text. A text that is not a
 // program gives diagnostics; that is the compiler working.
-func compile(src string) *vm.Chunk {
+func compile(src string) *program.Program {
 	errs := errors.NewHandler()
 	result := compiler.CompileWith(src, "fuzz.qi", noFiles, errs)
-	if errs.HasErrors() || result == nil || result.Chunk == nil {
+	if errs.HasErrors() || result == nil || result.Program == nil {
 		return nil
 	}
-	return result.Chunk
+	return result.Program
 }
 
-// run executes a chunk in the sandbox and fails the test if Qoqi itself
+// run runs a program in the sandbox and fails the test if Qoqi itself
 // went wrong. How the program ended otherwise is its own business.
-func run(t *testing.T, chunk *vm.Chunk) (string, error) {
+func run(t *testing.T, prog *program.Program) (string, error) {
 	t.Helper()
-	out, err := sandbox.Run(chunk, limits)
+	out, err := sandbox.Run(prog, limits)
 	if sandbox.Broke(err) {
-		t.Fatalf("the virtual machine failed:\n%v", err)
+		t.Fatalf("the machine failed:\n%v", err)
 	}
-	if vm.IsInterrupted(err) {
+	if core.IsInterrupted(err) {
 		// Steps bound what a program computes. One that had to be stopped
 		// by the clock was kept busy by something they do not count
 		t.Fatalf("the program was still running after %v, within its steps:\n%v", limits.Time, err)
@@ -128,25 +129,23 @@ func FuzzSource(f *testing.F) {
 		if len(src) > maxSource {
 			t.Skip()
 		}
-		if chunk := compile(src); chunk != nil {
-			run(t, chunk)
+		if prog := compile(src); prog != nil {
+			run(t, prog)
 		}
 	})
 }
 
-// FuzzBytecode gives the loader any bytes. A file that loads is verified
-// and run: whatever it holds, it is refused or runs within the sandbox.
-func FuzzBytecode(f *testing.F) {
+// FuzzProgram gives the reader of deployed programs any bytes. A program
+// that reads is run: whatever it holds, it is refused or runs within the
+// sandbox.
+func FuzzProgram(f *testing.F) {
 	added := 0
 	for _, src := range sources(f) {
-		chunk := compile(src)
-		if chunk == nil {
+		prog := compile(src)
+		if prog == nil {
 			continue
 		}
-		// Without what debug information adds: the instructions are what
-		// is worth changing
-		chunk.DebugInfo = map[int]*vm.DebugInfo{}
-		if data, err := vm.SerializeChunk(chunk); err == nil && len(data) <= 256<<10 {
+		if data, err := prog.Encode(); err == nil && len(data) <= 256<<10 {
 			f.Add(data)
 			added++
 		}
@@ -156,20 +155,18 @@ func FuzzBytecode(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		chunk, err := vm.DeserializeChunk(data)
+		prog, err := program.Decode(data)
 		if err != nil {
 			return
 		}
-		if _, err := run(t, chunk); err != nil && strings.Contains(err.Error(), "invalid bytecode") {
-			return
-		}
-		// What loads is written back as it was read
-		again, err := vm.SerializeChunk(chunk)
+		run(t, prog)
+		// What reads is written back as it was read
+		again, err := prog.Encode()
 		if err != nil {
-			t.Fatalf("a chunk that was read cannot be written: %v", err)
+			t.Fatalf("a program that was read cannot be written: %v", err)
 		}
-		if _, err := vm.DeserializeChunk(again); err != nil {
-			t.Fatalf("a chunk written back cannot be read: %v", err)
+		if _, err := program.Decode(again); err != nil {
+			t.Fatalf("a program written back cannot be read: %v", err)
 		}
 	})
 }
@@ -177,35 +174,36 @@ func FuzzBytecode(f *testing.F) {
 // TestSandboxHoldsAProgramIn checks what the runs above rely on: a program
 // in the sandbox ends, and reaches nothing outside itself.
 func TestSandboxHoldsAProgramIn(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "marker.txt")
+	// Written with /, which every system opens, to stand in a text of Qoqi
+	marker := filepath.ToSlash(filepath.Join(t.TempDir(), "marker.txt"))
 	if err := os.WriteFile(marker, []byte("still here"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
 	cases := []struct {
 		name, src string
-		kind      vm.ErrorKind
+		kind      core.ErrorKind
 		wrote     string
 	}{
-		{"a loop without end", `fn main() -> Int { let n = 0; while n >= 0 { n = (n + 1) % 10; } return n; }`, vm.KindBudget, ""},
-		{"calls without end", `fn f(n: Int) -> Int { return f(n + 1) + 1; } fn main() -> Int { return f(0); }`, vm.KindDepth, ""},
-		{"a loop of calls", `fn f(n: Int) -> Int { return n; } fn main() -> Int { let n = 0; while n >= 0 { n = f(n); } return n; }`, vm.KindBudget, ""},
+		{"a loop without end", `fn main() -> Int { let n = 0; while n >= 0 { n = (n + 1) % 10; } return n; }`, core.KindBudget, ""},
+		{"calls without end", `fn f(n: Int) -> Int { return f(n + 1) + 1; } fn main() -> Int { return f(0); }`, core.KindDepth, ""},
+		{"a loop of calls", `fn f(n: Int) -> Int { return n; } fn main() -> Int { let n = 0; while n >= 0 { n = f(n); } return n; }`, core.KindBudget, ""},
 		{"memory without end", `fn main() -> Int { let xs: [String] = []; let n = 0; while n >= 0 { xs.push("item " + toString(n)); n += 1; } return n; }`, "", ""},
 		{"output without end", `fn main() -> Int { for i in 0..100000 { println("line", i); } return 0; }`, "", "line 0\nline 1\n"},
-		{"removing a file", `import std.io; fn main() -> Int { println("before"); io.remove("` + marker + `"); println("after"); return 0; }`, vm.KindLibrary, "before\n"},
-		{"reading a file", `import std.io; fn main() -> Int { println(io.readFile("` + marker + `")); return 0; }`, vm.KindLibrary, ""},
-		{"running a program", `import std.os; fn main() -> Int { os.run("rm", ["` + marker + `"]); return 0; }`, vm.KindLibrary, ""},
-		{"sleeping", `import std.time; fn main() -> Int { wait time.after(600000.milliseconds()); return 0; }`, vm.KindLibrary, ""},
-		{"leaving", `import std.os; fn main() -> Int { os.exit(3); return 0; }`, vm.KindLibrary, ""},
+		{"removing a file", `import std.io; fn main() -> Int { println("before"); io.remove("` + marker + `"); println("after"); return 0; }`, core.KindLibrary, "before\n"},
+		{"reading a file", `import std.io; fn main() -> Int { println(io.readFile("` + marker + `")); return 0; }`, core.KindLibrary, ""},
+		{"running a program", `import std.os; fn main() -> Int { os.run("rm", ["` + marker + `"]); return 0; }`, core.KindLibrary, ""},
+		{"sleeping", `import std.time; fn main() -> Int { wait time.after(600000.milliseconds()); return 0; }`, core.KindLibrary, ""},
+		{"leaving", `import std.os; fn main() -> Int { os.exit(3); return 0; }`, core.KindLibrary, ""},
 		{"computing", `import std.strings; import std.math; fn main() -> Int { println("ok".upper(), 2.max(3)); return 0; }`, "", "OK 3\n"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			chunk := compile(c.src)
-			if chunk == nil {
+			prog := compile(c.src)
+			if prog == nil {
 				t.Fatal("does not compile")
 			}
-			out, err := run(t, chunk)
+			out, err := run(t, prog)
 			if c.wrote != "" && !strings.HasPrefix(out, c.wrote) {
 				t.Errorf("wrote %.60q, expected it to start with %q", out, c.wrote)
 			}
@@ -215,9 +213,9 @@ func TestSandboxHoldsAProgramIn(t *testing.T) {
 			if strings.Contains(out, "after") || strings.Contains(out, "still here") {
 				t.Errorf("the program got through: %q", out)
 			}
-			switch failure, _ := err.(*vm.RuntimeError); {
+			switch failure, _ := err.(*core.RuntimeError); {
 			case c.kind == "" && c.name == "memory without end":
-				if failure == nil || (failure.Kind != vm.KindMemory && failure.Kind != vm.KindBudget) {
+				if failure == nil || (failure.Kind != core.KindMemory && failure.Kind != core.KindBudget) {
 					t.Errorf("expected it to run out of memory or of steps, got %v", err)
 				}
 			case c.kind == "":

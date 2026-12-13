@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/pkg/flow"
 )
 
@@ -307,14 +307,14 @@ func (q *HTTPQueues) sign(queue Queue, method string, address *url.URL, name str
 // step's time is up. What never arrived is held, to be sent again as the
 // same attempt once the queue's wait is over; what may have arrived is
 // said so. Either is a failure of the queue, which backs off.
-func (q *HTTPQueues) Deliver(d vm.Delivery) vm.Answer {
+func (q *HTTPQueues) Deliver(d core.Delivery) core.Answer {
 	queue, ok := q.Queues[d.Queue]
 	if !ok {
-		return vm.Answer{Outcome: vm.Halt, Reason: fmt.Sprintf("no queue %s is served: qoqi.json declares the queues, and the environment says where", d.Queue)}
+		return core.Answer{Outcome: core.Halt, Reason: fmt.Sprintf("no queue %s is served: qoqi.json declares the queues, and the environment says where", d.Queue)}
 	}
 	address, err := url.Parse(queue.URL)
 	if err != nil || address.Host == "" {
-		return vm.Answer{Outcome: vm.Halt, Reason: fmt.Sprintf("the queue %s is served at %q, which is not an address", d.Queue, queue.URL)}
+		return core.Answer{Outcome: core.Halt, Reason: fmt.Sprintf("the queue %s is served at %q, which is not an address", d.Queue, queue.URL)}
 	}
 	if d.Token == "" {
 		d.Token, d.Until = drawToken(), q.Now()+d.Within
@@ -325,11 +325,11 @@ func (q *HTTPQueues) Deliver(d vm.Delivery) vm.Answer {
 		Keep: Keep.Milliseconds(), Step: d.Step, Shape: d.Shape, Args: d.Args, Reclaim: d.Reclaim,
 	})
 	if err != nil {
-		return vm.Answer{Outcome: vm.Halt, Reason: err.Error()}
+		return core.Answer{Outcome: core.Halt, Reason: err.Error()}
 	}
 
 	if wait, why := q.Ready(d.Queue); wait > 0 {
-		return vm.Answer{Outcome: vm.Held, Reason: why, After: wait}
+		return core.Answer{Outcome: core.Held, Reason: why, After: wait}
 	}
 	left := time.Duration(until-q.Now()) * time.Millisecond
 	if left <= 0 {
@@ -340,15 +340,15 @@ func (q *HTTPQueues) Deliver(d vm.Delivery) vm.Answer {
 	case !arrived:
 		q.failed(d.Queue, a.Reason, false)
 		wait, _ := q.Ready(d.Queue)
-		return vm.Answer{Outcome: vm.Held, Reason: a.Reason, After: wait}
+		return core.Answer{Outcome: core.Held, Reason: a.Reason, After: wait}
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		q.failed(d.Queue, a.Reason+": the secret is wrong on a side, which a person fixes", true)
-	case a.Outcome == vm.Uncertain:
+	case a.Outcome == core.Uncertain:
 		q.failed(d.Queue, a.Reason, false)
 	default:
 		q.answered(d.Queue)
 	}
-	if a.Outcome == vm.Uncertain {
+	if a.Outcome == core.Uncertain {
 		// Sent again once the queue's wait is over
 		if wait, _ := q.Ready(d.Queue); wait > a.After {
 			a.After = wait
@@ -360,7 +360,7 @@ func (q *HTTPQueues) Deliver(d vm.Delivery) vm.Answer {
 // send makes one request, and says whether it may have arrived, and the
 // status it was answered with: what did not arrive is sent again as it
 // is.
-func (q *HTTPQueues) send(queue Queue, address *url.URL, name string, body []byte, left time.Duration) (vm.Answer, bool, int) {
+func (q *HTTPQueues) send(queue Queue, address *url.URL, name string, body []byte, left time.Duration) (core.Answer, bool, int) {
 	ctx, cancel := context.WithTimeout(context.Background(), left)
 	defer cancel()
 	wrote := false
@@ -369,7 +369,7 @@ func (q *HTTPQueues) send(queue Queue, address *url.URL, name string, body []byt
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address.String(), bytes.NewReader(body))
 	if err != nil {
-		return vm.Answer{Outcome: vm.Halt, Reason: err.Error()}, true, 0
+		return core.Answer{Outcome: core.Halt, Reason: err.Error()}, true, 0
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(flow.SignatureHeader, q.sign(queue, http.MethodPost, address, name, body))
@@ -377,7 +377,7 @@ func (q *HTTPQueues) send(queue Queue, address *url.URL, name string, body []byt
 	if err != nil {
 		if !wrote {
 			// Refused, not resolved, not connected in time: it never left
-			return vm.Answer{Reason: fmt.Sprintf("the queue %s could not be reached: %v", name, err)}, false, 0
+			return core.Answer{Reason: fmt.Sprintf("the queue %s could not be reached: %v", name, err)}, false, 0
 		}
 		return q.uncertain("the connection was cut after the step was sent: %v", err), true, 0
 	}
@@ -388,7 +388,7 @@ func (q *HTTPQueues) send(queue Queue, address *url.URL, name string, body []byt
 	}
 
 	if resp.StatusCode == http.StatusAccepted {
-		return vm.Answer{Outcome: vm.Working}, true, resp.StatusCode
+		return core.Answer{Outcome: core.Working}, true, resp.StatusCode
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return q.uncertain("the queue %s answered %d: %s", name, resp.StatusCode, snippet(data)), true, resp.StatusCode
@@ -396,13 +396,13 @@ func (q *HTTPQueues) send(queue Queue, address *url.URL, name string, body []byt
 	var a flow.Answer
 	if json.Unmarshal(data, &a) == nil && a.UnknownShape != "" {
 		// The application has no handler for it, and did nothing
-		return vm.Answer{Reason: fmt.Sprintf("the queue %s has no handler for this step's shape", name)}, false, resp.StatusCode
+		return core.Answer{Reason: fmt.Sprintf("the queue %s has no handler for this step's shape", name)}, false, resp.StatusCode
 	}
 	if got, ok := readAnswer(data); ok {
-		if got.Outcome == vm.Working {
+		if got.Outcome == core.Working {
 			// An attempt before acts under the key still: asked again,
 			// after a while, spending nothing
-			return vm.Answer{Outcome: vm.Held, Reason: "an attempt before is under way", After: q.Backoff.Milliseconds()}, true, resp.StatusCode
+			return core.Answer{Outcome: core.Held, Reason: "an attempt before is under way", After: q.Backoff.Milliseconds()}, true, resp.StatusCode
 		}
 		return got, true, resp.StatusCode
 	}
@@ -416,28 +416,28 @@ const notAnAnswer = "answered none of value, retry, failed"
 
 // readAnswer reads what an application answers a step, on the response
 // to it or later: ok is false for what is none of the answers.
-func readAnswer(data []byte) (vm.Answer, bool) {
+func readAnswer(data []byte) (core.Answer, bool) {
 	var a flow.Answer
 	if json.Unmarshal(data, &a) != nil {
-		return vm.Answer{}, false
+		return core.Answer{}, false
 	}
 	switch {
 	case a.Failed != nil:
-		return vm.Answer{Outcome: vm.Failed, Reason: *a.Failed}, true
+		return core.Answer{Outcome: core.Failed, Reason: *a.Failed}, true
 	case a.Retry != nil:
 		after := a.Retry.After
 		if after <= 0 {
 			after = 1000
 		}
-		return vm.Answer{Outcome: vm.Again, Reason: a.Retry.Reason, After: after}, true
+		return core.Answer{Outcome: core.Again, Reason: a.Retry.Reason, After: after}, true
 	case a.Unknown:
-		return vm.Answer{Outcome: vm.Unknown, Reason: "the application says it acted, and cannot say how"}, true
+		return core.Answer{Outcome: core.Unknown, Reason: "the application says it acted, and cannot say how"}, true
 	case a.Value != nil:
-		return vm.Answer{Outcome: vm.Answered, Value: a.Value, Undo: a.Undo}, true
+		return core.Answer{Outcome: core.Answered, Value: a.Value, Undo: a.Undo}, true
 	case a.Working:
-		return vm.Answer{Outcome: vm.Working}, true
+		return core.Answer{Outcome: core.Working}, true
 	}
-	return vm.Answer{}, false
+	return core.Answer{}, false
 }
 
 // drawToken is a token for an attempt: unguessable, it answers for it.
@@ -462,14 +462,14 @@ type attempting struct {
 	fault error
 }
 
-func (a *attempting) Deliver(d vm.Delivery) vm.Answer {
+func (a *attempting) Deliver(d core.Delivery) core.Answer {
 	// A step that keeps failing, sent again and again without an answer,
 	// is a poison: it stops its instance, for a person to look at
 	if n, said := a.uncertainInARow(d.Key); n >= a.r.Poison {
-		return vm.Answer{Outcome: vm.Halt, Reason: fmt.Sprintf("%s may have arrived %d times in a row, never answered; the last: %s", d.Step, n, said)}
+		return core.Answer{Outcome: core.Halt, Reason: fmt.Sprintf("%s may have arrived %d times in a row, never answered; the last: %s", d.Step, n, said)}
 	}
 	if n, said := a.garbledInARow(d.Key); a.r.Garbled > 0 && n >= a.r.Garbled {
-		return vm.Answer{Outcome: vm.Halt, Reason: fmt.Sprintf("%s was answered %d times in a row with none of the answers a step has, which sending it again will not change: is the queue %s served by an application with the Qoqi library? The last: %s", d.Step, n, d.Queue, said)}
+		return core.Answer{Outcome: core.Halt, Reason: fmt.Sprintf("%s was answered %d times in a row with none of the answers a step has, which sending it again will not change: is the queue %s served by an application with the Qoqi library? The last: %s", d.Step, n, d.Queue, said)}
 	}
 
 	// It leaves once its queue is ready for it and has room: until then
@@ -481,10 +481,10 @@ func (a *attempting) Deliver(d vm.Delivery) vm.Answer {
 	})
 	if gated {
 		if wait, why := gate.Ready(d.Queue); wait > 0 {
-			return vm.Answer{Outcome: vm.Held, Reason: why, After: wait}
+			return core.Answer{Outcome: core.Held, Reason: why, After: wait}
 		}
 		if known, why := gate.Knows(d.Queue, d.Shape, d.Step); !known {
-			return vm.Answer{Outcome: vm.Held, Reason: why, After: 5000}
+			return core.Answer{Outcome: core.Held, Reason: why, After: 5000}
 		}
 	}
 	// A Settled step kept under started whose attempt before may have
@@ -492,7 +492,7 @@ func (a *attempting) Deliver(d vm.Delivery) vm.Answer {
 	// only once the application says it saw nothing
 	if prober, ok := a.r.Queues.(interface {
 		Kept(queue, shape string) (once, started bool)
-		Probe(d vm.Delivery, of Attempt) vm.Answer
+		Probe(d core.Delivery, of Attempt) core.Answer
 	}); ok && d.Settled {
 		if _, started := prober.Kept(d.Queue, d.Shape); started {
 			before, ok, err := a.r.Store.Attempt(d.Key)
@@ -501,9 +501,9 @@ func (a *attempting) Deliver(d vm.Delivery) vm.Answer {
 			}
 			if ok && before.State != Answered {
 				switch probed := prober.Probe(d, before); probed.Outcome {
-				case vm.Again:
+				case core.Again:
 					// Unseen: sent again
-				case vm.Answered:
+				case core.Answered:
 					if a.r.Boundary != nil {
 						probed = a.r.Boundary.Answer(d.Step, d.Undo, probed)
 					}
@@ -517,7 +517,7 @@ func (a *attempting) Deliver(d vm.Delivery) vm.Answer {
 	if a.r.Boundary != nil {
 		args, err := a.r.Boundary.Args(d.Step, d.Args)
 		if err != nil {
-			return vm.Answer{Outcome: vm.Halt, Reason: fmt.Sprintf("what %s is given: %v", d.Step, err)}
+			return core.Answer{Outcome: core.Halt, Reason: fmt.Sprintf("what %s is given: %v", d.Step, err)}
 		}
 		d.Args = args
 	}
@@ -532,7 +532,7 @@ func (a *attempting) Deliver(d vm.Delivery) vm.Answer {
 	a.r.gate.Lock()
 	if gated && a.r.Store.UnderWay(d.Queue, a.r.Now()) >= gate.Concurrency(d.Queue) {
 		a.r.gate.Unlock()
-		return vm.Answer{Outcome: vm.Held, Reason: fmt.Sprintf("the queue %s has %d steps under way, as many as it takes", d.Queue, gate.Concurrency(d.Queue)), After: 200}
+		return core.Answer{Outcome: core.Held, Reason: fmt.Sprintf("the queue %s has %d steps under way, as many as it takes", d.Queue, gate.Concurrency(d.Queue)), After: 200}
 	}
 	err = a.r.Store.PutAttempt(Attempt{
 		Key: d.Key, Attempt: d.Attempt, Instance: a.inst, Queue: d.Queue, Step: d.Step, Shape: d.Shape, Token: d.Token, Until: d.Until,
@@ -547,7 +547,7 @@ func (a *attempting) Deliver(d vm.Delivery) vm.Answer {
 	if a.r.Boundary != nil {
 		answer = a.r.Boundary.Answer(d.Step, d.Undo, answer)
 	}
-	if answer.Outcome == vm.Uncertain && d.Settled {
+	if answer.Outcome == core.Uncertain && d.Settled {
 		// A Settled step that may have arrived is not sent again blind:
 		// under once it may be, under started it is asked of first
 		if kept, ok := a.r.Queues.(interface {
@@ -555,19 +555,19 @@ func (a *attempting) Deliver(d vm.Delivery) vm.Answer {
 		}); ok {
 			switch once, started := kept.Kept(d.Queue, d.Shape); {
 			case once:
-				answer = vm.Answer{Outcome: vm.Again, Reason: answer.Reason, After: answer.After}
+				answer = core.Answer{Outcome: core.Again, Reason: answer.Reason, After: answer.After}
 			case started:
-				answer = vm.Answer{Outcome: vm.Held, Reason: "what became of it is asked: " + answer.Reason, After: answer.After}
+				answer = core.Answer{Outcome: core.Held, Reason: "what became of it is asked: " + answer.Reason, After: answer.After}
 			}
 		}
 	}
 	to, said := GivenUp, ""
 	switch answer.Outcome {
-	case vm.Answered:
+	case core.Answered:
 		to = Answered
-	case vm.Working:
+	case core.Working:
 		to, answer.Until = Working, d.Until
-	case vm.Uncertain:
+	case core.Uncertain:
 		said = answer.Reason
 	}
 	now, err := a.r.Store.Mark(d.Key, d.Attempt, to, said)
@@ -612,13 +612,13 @@ func (a *attempting) garbledInARow(key string) (int, string) {
 	return n, said
 }
 
-func (a *attempting) failed(err error) vm.Answer {
+func (a *attempting) failed(err error) core.Answer {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.fault == nil {
 		a.fault = err
 	}
-	return vm.Answer{Outcome: vm.Halt, Reason: err.Error()}
+	return core.Answer{Outcome: core.Halt, Reason: err.Error()}
 }
 
 // err is the write the store refused, if one was.
@@ -630,8 +630,8 @@ func (a *attempting) err() error {
 
 // uncertain is a step that may have arrived: a plain one is sent again
 // after the first wait of a backoff.
-func (q *HTTPQueues) uncertain(format string, args ...any) vm.Answer {
-	return vm.Answer{Outcome: vm.Uncertain, Reason: fmt.Sprintf(format, args...), After: q.Backoff.Milliseconds()}
+func (q *HTTPQueues) uncertain(format string, args ...any) core.Answer {
+	return core.Answer{Outcome: core.Uncertain, Reason: fmt.Sprintf(format, args...), After: q.Backoff.Milliseconds()}
 }
 
 // snippet is the start of a body, for a message.
@@ -673,18 +673,18 @@ func (r *Runtime) Answer(body []byte) (already bool, err error) {
 	// Read against the step's type, in the form of the boundary: what
 	// does not fit is a panic of the step, and the application is told
 	var misfit error
-	if r.Boundary != nil && got.Outcome == vm.Answered {
+	if r.Boundary != nil && got.Outcome == core.Answered {
 		for _, a := range r.Store.Attempts(said.Key) {
 			if a.Attempt == said.Attempt && a.Token == said.Token {
 				read := r.Boundary.Answer(a.Step, a.Undo, got)
-				if read.Outcome == vm.Failed {
+				if read.Outcome == core.Failed {
 					misfit = fmt.Errorf("%w: %s", ErrMisfit, read.Reason)
 				}
 				body = answerBody(read)
 			}
 		}
 	}
-	already, err = r.Store.AnswerAttempt(said.Key, said.Attempt, said.Token, body, got.Outcome == vm.Working, r.Now())
+	already, err = r.Store.AnswerAttempt(said.Key, said.Attempt, said.Token, body, got.Outcome == core.Working, r.Now())
 	if err == nil && !already && misfit != nil {
 		return false, misfit
 	}
@@ -696,19 +696,19 @@ func (r *Runtime) Answer(body []byte) (already bool, err error) {
 var ErrMisfit = errors.New("the answer does not fit its step")
 
 // answerBody is an answer as readAnswer reads it.
-func answerBody(a vm.Answer) []byte {
+func answerBody(a core.Answer) []byte {
 	var out map[string]any
 	switch a.Outcome {
-	case vm.Answered:
+	case core.Answered:
 		out = map[string]any{"value": a.Value}
 		if a.Undo != nil {
 			out["undo"] = a.Undo
 		}
-	case vm.Failed:
+	case core.Failed:
 		out = map[string]any{"failed": a.Reason}
-	case vm.Again:
+	case core.Again:
 		out = map[string]any{"retry": map[string]any{"reason": a.Reason, "after": a.After}}
-	case vm.Unknown:
+	case core.Unknown:
 		out = map[string]any{"unknown": true}
 	default:
 		out = map[string]any{"working": true}
@@ -722,32 +722,32 @@ func answerBody(a vm.Answer) []byte {
 // from it against the type the step returns.
 type Boundary interface {
 	Args(step string, args json.RawMessage) (json.RawMessage, error)
-	Answer(step, undo string, a vm.Answer) vm.Answer
+	Answer(step, undo string, a core.Answer) core.Answer
 }
 
 // Probe asks a queue what became of an attempt kept under started that
 // may have arrived: its answer; unseen, nothing done, to be sent again;
 // under way, or a probe that failed, to be asked again after a while; or
 // unknown, a process that died as it acted.
-func (q *HTTPQueues) Probe(d vm.Delivery, of Attempt) vm.Answer {
+func (q *HTTPQueues) Probe(d core.Delivery, of Attempt) core.Answer {
 	queue, ok := q.Queues[d.Queue]
 	address, err := url.Parse(queue.URL)
 	if !ok || err != nil {
-		return vm.Answer{Outcome: vm.Halt, Reason: fmt.Sprintf("no queue %s is served", d.Queue)}
+		return core.Answer{Outcome: core.Halt, Reason: fmt.Sprintf("no queue %s is served", d.Queue)}
 	}
 	body, err := json.Marshal(flow.Task{Key: of.Key, Attempt: of.Attempt, Token: of.Token, Until: of.Until, Step: d.Step, Shape: d.Shape, Probe: true})
 	if err != nil {
-		return vm.Answer{Outcome: vm.Halt, Reason: err.Error()}
+		return core.Answer{Outcome: core.Halt, Reason: err.Error()}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address.String(), bytes.NewReader(body))
 	if err != nil {
-		return vm.Answer{Outcome: vm.Halt, Reason: err.Error()}
+		return core.Answer{Outcome: core.Halt, Reason: err.Error()}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(flow.SignatureHeader, q.sign(queue, http.MethodPost, address, d.Queue, body))
-	again := vm.Answer{Outcome: vm.Held, Reason: "what became of " + d.Step + " is asked again", After: q.Backoff.Milliseconds()}
+	again := core.Answer{Outcome: core.Held, Reason: "what became of " + d.Step + " is asked again", After: q.Backoff.Milliseconds()}
 	resp, err := q.Client.Do(req)
 	if err != nil {
 		return again
@@ -763,17 +763,17 @@ func (q *HTTPQueues) Probe(d vm.Delivery, of Attempt) vm.Answer {
 	}
 	switch {
 	case said.Unseen:
-		return vm.Answer{Outcome: vm.Again, Reason: "the application saw nothing of it", After: 0}
+		return core.Answer{Outcome: core.Again, Reason: "the application saw nothing of it", After: 0}
 	case said.Unknown:
-		return vm.Answer{Outcome: vm.Unknown, Reason: "a process died as it acted"}
+		return core.Answer{Outcome: core.Unknown, Reason: "a process died as it acted"}
 	case said.Value != nil:
-		return vm.Answer{Outcome: vm.Answered, Value: said.Value, Undo: said.Undo}
+		return core.Answer{Outcome: core.Answered, Value: said.Value, Undo: said.Undo}
 	}
 	return again
 }
 
 // unread is a step that does not leave, the store not read: the same
 // attempt leaves a little later.
-func unread(err error) vm.Answer {
-	return vm.Answer{Outcome: vm.Held, Reason: fmt.Sprintf("the store could not be read: %v", err), After: 1000}
+func unread(err error) core.Answer {
+	return core.Answer{Outcome: core.Held, Reason: fmt.Sprintf("the store could not be read: %v", err), After: 1000}
 }

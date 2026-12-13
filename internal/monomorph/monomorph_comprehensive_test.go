@@ -79,11 +79,11 @@ func TestSingleTypeParameterInstantiation(t *testing.T) {
 		t.Fatalf("Unexpected errors: %v", errs.Diagnostics)
 	}
 
-	// Should have generated identity_Int
+	// Should have generated identity$Int
 	found := false
 	for _, decl := range result.Decls {
 		if fn, ok := decl.(*ast.FnDecl); ok {
-			if fn.Name == "identity_Int" {
+			if fn.Name == "identity$Int" {
 				found = true
 				if len(fn.TypeParams) != 0 {
 					t.Error("Monomorphized function should have no type params")
@@ -96,7 +96,7 @@ func TestSingleTypeParameterInstantiation(t *testing.T) {
 	}
 
 	if !found {
-		t.Error("identity_Int not generated")
+		t.Error("identity$Int not generated")
 	}
 
 	if len(info.Generated) != 1 {
@@ -157,7 +157,7 @@ func TestMultipleTypeParameters(t *testing.T) {
 	found := false
 	for _, decl := range result.Decls {
 		if fn, ok := decl.(*ast.FnDecl); ok {
-			if fn.Name == "pair_Int_String" {
+			if fn.Name == "pair$Int_String" {
 				found = true
 				if len(fn.Params) != 2 {
 					t.Errorf("Expected 2 params, got %d", len(fn.Params))
@@ -173,7 +173,7 @@ func TestMultipleTypeParameters(t *testing.T) {
 	}
 
 	if !found {
-		t.Error("pair_Int_String not generated")
+		t.Error("pair$Int_String not generated")
 	}
 }
 
@@ -247,11 +247,11 @@ func TestMultipleDifferentInstantiations(t *testing.T) {
 	for _, decl := range result.Decls {
 		if fn, ok := decl.(*ast.FnDecl); ok {
 			switch fn.Name {
-			case "identity_Int":
+			case "identity$Int":
 				foundInt = true
-			case "identity_String":
+			case "identity$String":
 				foundString = true
-			case "identity_Float":
+			case "identity$Float":
 				foundFloat = true
 			}
 		}
@@ -319,18 +319,18 @@ func TestDuplicateInstantiationsReuse(t *testing.T) {
 		t.Fatalf("Unexpected errors: %v", errs.Diagnostics)
 	}
 
-	// Count how many identity_Int functions were generated
+	// Count how many identity$Int functions were generated
 	count := 0
 	for _, decl := range result.Decls {
 		if fn, ok := decl.(*ast.FnDecl); ok {
-			if fn.Name == "identity_Int" {
+			if fn.Name == "identity$Int" {
 				count++
 			}
 		}
 	}
 
 	if count != 1 {
-		t.Errorf("Expected exactly 1 identity_Int, got %d (duplicates should be reused)", count)
+		t.Errorf("Expected exactly 1 identity$Int, got %d (duplicates should be reused)", count)
 	}
 
 	if len(info.Generated) != 1 {
@@ -445,7 +445,7 @@ func TestGenericStructInstantiation(t *testing.T) {
 	found := false
 	for _, decl := range result.Decls {
 		if s, ok := decl.(*ast.StructDecl); ok {
-			if s.Name == "Box_Int" {
+			if s.Name == "Box$Int" {
 				found = true
 				if len(s.TypeParams) != 0 {
 					t.Error("Monomorphized struct should have no type params")
@@ -461,7 +461,7 @@ func TestGenericStructInstantiation(t *testing.T) {
 	}
 
 	if !found {
-		t.Error("Box_Int not generated")
+		t.Error("Box$Int not generated")
 	}
 }
 
@@ -517,7 +517,7 @@ func TestArrayTypeGeneric(t *testing.T) {
 	found := false
 	for _, decl := range result.Decls {
 		if fn, ok := decl.(*ast.FnDecl); ok {
-			if fn.Name == "first_Int" {
+			if fn.Name == "first$Int" {
 				found = true
 				if fn.Params[0].Type.Kind != ast.TypeArray {
 					t.Error("Expected array type parameter")
@@ -530,7 +530,7 @@ func TestArrayTypeGeneric(t *testing.T) {
 	}
 
 	if !found {
-		t.Error("first_Int not generated")
+		t.Error("first$Int not generated")
 	}
 }
 
@@ -595,26 +595,26 @@ func TestTransitiveDependencies(t *testing.T) {
 		t.Fatalf("Unexpected errors: %v", errs.Diagnostics)
 	}
 
-	// Both inner_Int and outer_Int should be generated
+	// Both inner$Int and outer$Int should be generated
 	foundInner := false
 	foundOuter := false
 
 	for _, decl := range result.Decls {
 		if fn, ok := decl.(*ast.FnDecl); ok {
-			if fn.Name == "inner_Int" {
+			if fn.Name == "inner$Int" {
 				foundInner = true
 			}
-			if fn.Name == "outer_Int" {
+			if fn.Name == "outer$Int" {
 				foundOuter = true
 			}
 		}
 	}
 
 	if !foundInner {
-		t.Error("inner_Int not generated (transitive dependency)")
+		t.Error("inner$Int not generated (transitive dependency)")
 	}
 	if !foundOuter {
-		t.Error("outer_Int not generated")
+		t.Error("outer$Int not generated")
 	}
 
 	if len(info.Generated) < 2 {
@@ -681,15 +681,15 @@ func TestCallSiteRewriting(t *testing.T) {
 	// The rewriter may have changed the structure - check if it's a CallExpr or Ident
 	if callExpr, ok := returnStmt.Value.(*ast.CallExpr); ok {
 		ident := callExpr.Func.(*ast.Ident)
-		if ident.Name != "identity_Int" {
-			t.Errorf("Call site not rewritten: expected identity_Int, got %s", ident.Name)
+		if ident.Name != "identity$Int" {
+			t.Errorf("Call site not rewritten: expected identity$Int, got %s", ident.Name)
 		}
 		if len(ident.TypeArgs) != 0 {
 			t.Errorf("Type arguments not removed from call site, found %d", len(ident.TypeArgs))
 		}
 	} else if ident, ok := returnStmt.Value.(*ast.Ident); ok {
 		// Sometimes rewriting may simplify - check the identifier
-		if ident.Name != "identity_Int" && !strings.Contains(ident.Name, "identity") {
+		if ident.Name != "identity$Int" && !strings.Contains(ident.Name, "identity") {
 			t.Errorf("Call site not rewritten properly: got %s", ident.Name)
 		}
 	} else {
@@ -797,7 +797,7 @@ func TestComplexTypeSubstitution(t *testing.T) {
 	found := false
 	for _, decl := range result.Decls {
 		if fn, ok := decl.(*ast.FnDecl); ok {
-			if fn.Name == "process_String" {
+			if fn.Name == "process$String" {
 				found = true
 
 				// Check function parameter type
@@ -828,6 +828,6 @@ func TestComplexTypeSubstitution(t *testing.T) {
 	}
 
 	if !found {
-		t.Error("process_String not generated")
+		t.Error("process$String not generated")
 	}
 }

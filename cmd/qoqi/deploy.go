@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qoqiflow/qoqi/internal/codegen"
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowd"
@@ -115,7 +114,7 @@ func packageOf(file string) (*flowd.Package, []string, error) {
 		onlyMain := true
 		for _, d := range errs.Diagnostics {
 			said = append(said, d.String())
-			if d.Severity == errors.SeverityError && d.Code != codegen.ErrMissingMain {
+			if d.Severity == errors.SeverityError && d.Code != compiler.ErrMissingMain {
 				onlyMain = false
 			}
 		}
@@ -124,7 +123,7 @@ func packageOf(file string) (*flowd.Package, []string, error) {
 		}
 		return nil, nil, fmt.Errorf("%s", strings.Join(said, "\n"))
 	}
-	files := programFiles(result.Chunk)
+	files := programFiles(result.Program)
 	if len(flows.FlowsOf(result.AST)) == 0 {
 		return nil, files, nil
 	}
@@ -134,11 +133,8 @@ func packageOf(file string) (*flowd.Package, []string, error) {
 			sources[f] = string(data)
 		}
 	}
-	pkg, err := flowd.PackageOf(strings.TrimSuffix(filepath.Base(file), ".qi"), file, result.AST, result.Chunk, sources)
+	pkg, err := flowd.PackageOf(strings.TrimSuffix(filepath.Base(file), ".qi"), file, result.AST, result.Program, sources)
 	if err != nil {
-		return nil, files, err
-	}
-	if err := withWasm(pkg, result); err != nil {
 		return nil, files, err
 	}
 	cfg, err := project.Find(filepath.Dir(file))
@@ -164,14 +160,40 @@ func said(report *flowd.Report, dry bool) {
 		verb = "would be deployed"
 	}
 	version := shortVersion(report.Version)
+	moved := "moved to it"
+	if dry {
+		moved = "would move to it"
+	}
 	switch {
-	case report.New:
+	case report.New && report.Moved+report.Moving == 0:
 		fmt.Printf("%s %s, version %s\n", report.Program, verb, version)
 	case report.Same:
 		fmt.Printf("%s is version %s already\n", report.Program, version)
 	default:
-		fmt.Printf("%s %s, version %s in place of %s: %d instances move to it at their next stage\n",
-			report.Program, verb, version, shortVersion(report.Before), report.Moving)
+		if report.New {
+			// Held before, its bytecode unread: its instances set aside
+			// move to this version, or stay aside
+			stay := "stay aside"
+			if dry {
+				stay = "would stay aside"
+			}
+			fmt.Printf("%s %s, version %s: %d instances %s, %d %s\n", report.Program, verb, version, report.Moved, moved, report.Moving, stay)
+		} else {
+			fmt.Printf("%s %s, version %s in place of %s: %d instances %s, %d at their next stage\n",
+				report.Program, verb, version, shortVersion(report.Before), report.Moved, moved, report.Moving)
+		}
+		for _, id := range report.Passing {
+			fmt.Printf("  %s %s\n", id, moved)
+		}
+		if left := report.Moved - len(report.Passing); left > 0 {
+			fmt.Printf("  and %d more\n", left)
+		}
+		for _, m := range report.Staying {
+			fmt.Printf("  %s (%s, version %s): %s\n", m.ID, m.Flow, shortVersion(m.From), m.Why)
+		}
+		if left := report.Moving - len(report.Staying); left > 0 {
+			fmt.Printf("  and %d more\n", left)
+		}
 	}
 	for _, change := range report.Changes {
 		fmt.Printf("  %s\n", change)

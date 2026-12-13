@@ -1,6 +1,8 @@
 package monomorph
 
 import (
+	"strings"
+
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/types"
 )
@@ -53,6 +55,11 @@ func (m *Monomorphizer) generateFnInstance(original *ast.FnDecl, key Instantiati
 		Module:        original.Module,
 		CopyOf:        original.Name,
 	}
+	args := make([]string, len(inst.TypeArgs))
+	for i, t := range inst.TypeArgs {
+		args[i] = types.TypeToAST(t, ast.BaseNode{}).String()
+	}
+	newFn.Written = original.Name + "<" + strings.Join(args, ", ") + ">"
 
 	return newFn
 }
@@ -244,13 +251,24 @@ func (m *Monomorphizer) typeToASTType(t types.Type) *ast.Type {
 		// in turn when that function is instantiated
 		return &ast.Type{Kind: ast.TypeBasic, Name: typ.Name}
 	case *types.UnionType:
-		// T | null is written T?
+		// T | null is written T?, any other union A | B
+		var others []types.Type
+		nullable := false
 		for _, member := range typ.Types {
-			if !member.Equals(types.Null) {
-				return &ast.Type{Kind: ast.TypeOption, ElemType: m.typeToASTType(member)}
+			if member.Equals(types.Null) {
+				nullable = true
+			} else {
+				others = append(others, member)
 			}
 		}
-		return &ast.Type{Kind: ast.TypeBasic, Name: "unknown"}
+		if nullable && len(others) == 1 {
+			return &ast.Type{Kind: ast.TypeOption, ElemType: m.typeToASTType(others[0])}
+		}
+		union := &ast.Type{Kind: ast.TypeUnion}
+		for _, member := range typ.Types {
+			union.UnionTypes = append(union.UnionTypes, m.typeToASTType(member))
+		}
+		return union
 	case *types.FunctionType:
 		params := make([]*ast.Type, len(typ.Params))
 		for i, p := range typ.Params {

@@ -13,7 +13,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
 )
 
@@ -59,22 +59,22 @@ type frozen struct {
 }
 
 type frozenTask struct {
-	ID        int64            `json:"id"`
-	Slot      uint32           `json:"slot"`
-	Status    taskStatus       `json:"status"`
-	Entry     string           `json:"entry"`
-	Params    []uint64         `json:"params"`
-	Started   bool             `json:"started,omitempty"`
-	Resumed   bool             `json:"resumed,omitempty"`
-	ResumeVal uint64           `json:"resumeVal,omitempty"`
-	Until     int64            `json:"until,omitempty"` // ms since 1970
-	Waiters   []int64          `json:"waiters,omitempty"`
-	Failure   *vm.RuntimeError `json:"failure,omitempty"`
-	Stack     []int            `json:"stack,omitempty"`
-	Name      string           `json:"name,omitempty"`
-	Children  int              `json:"children,omitempty"`
-	Skip      bool             `json:"skip,omitempty"`
-	Waiting   string           `json:"waiting,omitempty"`
+	ID        int64              `json:"id"`
+	Slot      uint32             `json:"slot"`
+	Status    taskStatus         `json:"status"`
+	Entry     string             `json:"entry"`
+	Params    []uint64           `json:"params"`
+	Started   bool               `json:"started,omitempty"`
+	Resumed   bool               `json:"resumed,omitempty"`
+	ResumeVal uint64             `json:"resumeVal,omitempty"`
+	Until     int64              `json:"until,omitempty"` // ms since 1970
+	Waiters   []int64            `json:"waiters,omitempty"`
+	Failure   *core.RuntimeError `json:"failure,omitempty"`
+	Stack     []int              `json:"stack,omitempty"`
+	Name      string             `json:"name,omitempty"`
+	Children  int                `json:"children,omitempty"`
+	Skip      bool               `json:"skip,omitempty"`
+	Waiting   string             `json:"waiting,omitempty"`
 }
 
 var moduleIDs sync.Map // *wasmgen.Result -> its ModuleID
@@ -195,6 +195,22 @@ func sortTasks(ts []frozenTask) {
 	}
 }
 
+// FrozenOn says whether a frozen program was frozen on this module, and
+// so can be thawed on it. One frozen on another (a qoqi whose runtime or
+// generator changed since) is not: the runtime of flows plays it again
+// from its last stage instead. A state that cannot be read says yes:
+// Thaw says what is wrong with it.
+func FrozenOn(res *wasmgen.Result, state []byte) bool {
+	var f struct {
+		Format string `json:"format"`
+		Module string `json:"module"`
+	}
+	if err := json.Unmarshal(state, &f); err != nil || f.Format != FreezeFormat {
+		return true
+	}
+	return f.Module == ModuleID(res)
+}
+
 // Thaw makes a machine of a frozen program, ready to go on (Resume).
 func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*Machine, error) {
 	var f frozen
@@ -247,6 +263,7 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 	}
 	m.rtCall("rt_memory_grown")
 	m.rtCall("rt_set_limit", cfg.HeapLimit)
+	m.setGuards()
 
 	s := &scheduler{tasks: map[int64]*task{}, lastID: f.LastID, nextSlot: f.Next, slots: f.Slots, mainDone: f.Done, result: f.Result}
 	for _, ft := range f.Tasks {
@@ -286,16 +303,16 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 }
 
 // Resume runs a thawed program on, to its end or its next freeze.
-func (m *Machine) Resume() (vm.Value, error) {
+func (m *Machine) Resume() (core.Value, error) {
 	if m.sched == nil {
-		return vm.NewNull(), fmt.Errorf("nothing to resume: the machine was not thawed")
+		return core.NewNull(), fmt.Errorf("nothing to resume: the machine was not thawed")
 	}
 	return m.loop()
 }
 
 // Where reads where the tasks of a program frozen on a module are, as
-// vm.Where does those the VM froze.
-func Where(res *wasmgen.Result, state []byte) ([]vm.Place, error) {
+// core.Where does those the VM froze.
+func Where(res *wasmgen.Result, state []byte) ([]core.Place, error) {
 	var f frozen
 	if err := json.Unmarshal(state, &f); err != nil {
 		return nil, fmt.Errorf("not a frozen program: %v", err)
@@ -308,12 +325,12 @@ func Where(res *wasmgen.Result, state []byte) ([]vm.Place, error) {
 		ready[id] = true
 	}
 	m := &Machine{res: res}
-	var places []vm.Place
+	var places []core.Place
 	for _, t := range f.Tasks {
 		if t.Status == taskEnded && t.Failure == nil {
 			continue
 		}
-		place := vm.Place{Task: t.Name, Waiting: t.Waiting, Until: t.Until, Ready: ready[t.ID], Started: t.Started}
+		place := core.Place{Task: t.Name, Waiting: t.Waiting, Until: t.Until, Ready: ready[t.ID], Started: t.Started}
 		if place.Task == "" {
 			place.Task = fmt.Sprint(t.ID)
 		}
@@ -322,7 +339,7 @@ func Where(res *wasmgen.Result, state []byte) ([]vm.Place, error) {
 		}
 		if t.Started && t.Failure == nil {
 			for _, frame := range m.frames(t.Stack, false) {
-				place.Frames = append(place.Frames, vm.PlaceFrame{Function: frame.Function, File: frame.File, Line: frame.Line, Column: frame.Column})
+				place.Frames = append(place.Frames, core.PlaceFrame{Function: frame.Function, File: frame.File, Line: frame.Line, Column: frame.Column})
 			}
 		}
 		places = append(places, place)

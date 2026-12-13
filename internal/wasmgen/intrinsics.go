@@ -62,8 +62,8 @@ var intrinsics = map[string]intrinsic{
 	"rt_is_name":      {"lli", "l", cPure},
 	"rt_slice":        {"lllll", "l", cSuspend},
 
-	"rt_new_object": {"ili", "l", cSuspend},
-	"rt_new_site":   {"iili", "l", cSuspend},
+	"rt_new_object": {"illli", "l", cSuspend},
+	"rt_new_site":   {"iillli", "l", cSuspend},
 	"rt_site_done":  {"ili", "", cPure},
 	"rt_new_array":  {"i", "l", cSuspend},
 	"rt_new_func":   {"iili", "l", cSuspend},
@@ -76,6 +76,8 @@ var intrinsics = map[string]intrinsic{
 	"rt_once_set":  {"ili", "l", cPure},
 
 	"rt_overflow": {"", "l", cThrow},
+	"rt_too_deep": {"", "l", cThrow},
+	"rt_no_fuel":  {"", "l", cThrow},
 	"rt_div_zero": {"", "l", cThrow},
 	"rt_rethrow":  {"", "l", cThrow},
 	"rt_trace":    {"i", "", cPure},
@@ -157,6 +159,7 @@ var hostClasses = map[string]class{
 	"$step_answer":        cPure,
 	"$stage":              cSuspend, // where an instance can be taken up from
 	"std.result.callers":  cSuspend, // the program unwinds to see its calls
+	"$protect_failed":     cSuspend, // so it does to see where attempt was
 	"std.task.yield":      cSuspend, // a task gives the turn by unwinding
 	"std.task.suspend":    cSuspend,
 	"std.task.suspendFor": cSuspend,
@@ -165,6 +168,7 @@ var hostClasses = map[string]class{
 	"panic":               cThrow,
 	"__cast":              cThrow,
 	"__is":                cThrow,
+	"__carry":             cThrow,
 }
 
 // A native copies its result into the heap with the collector held off,

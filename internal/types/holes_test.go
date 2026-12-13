@@ -55,14 +55,22 @@ fn f() -> Int { let g = (x: Int) -> id(x); return g(1); }`, ""},
 		{"T4: a method of the struct's own casts: it is made for each type", `
 struct Box<T> { v: Any; }
 impl<T> Box<T> { fn get<U>() -> U { return self.v as U; } fn mine() -> T { return self.v as T; } }`, ""},
-		{"T4: a method of a trait's impl does not cast to its type parameters", `
+		{"T4: a method of a trait's impl casts to the type parameters of its type: the value carries them", `
 trait Holds { fn get() -> Int; }
 struct Box<T> { v: Any; }
-impl<T> Holds for Box<T> { fn get() -> Int { let t = self.v as T; return 1; } }`, "a type parameter of a method of a trait, cannot be checked"},
-		{"T4: ...nor tests them", `
+impl<T> Holds for Box<T> { fn get() -> Int { let t = self.v as T; return 1; } }`, ""},
+		{"T4: ...and tests them", `
 trait Holds { fn holds() -> Bool; }
 struct Box<T> { v: Any; }
-impl<T> Holds for Box<T> { fn holds() -> Bool { return self.v is T; } }`, "a type parameter of a method of a trait, cannot be told"},
+impl<T> Holds for Box<T> { fn holds() -> Bool { return self.v is T; } }`, ""},
+		{"T4: ...but not to its own, which no value carries", `
+trait Holds { fn get<U>() -> Int; }
+struct Box<T> { v: Any; }
+impl<T> Holds for Box<T> { fn get<U>() -> Int { let t = self.v as U; return 1; } }`, "a type parameter of a method of a trait, cannot be checked"},
+		{"T4: ...nor tests them", `
+trait Holds { fn holds<U>() -> Bool; }
+struct Box<T> { v: Any; }
+impl<T> Holds for Box<T> { fn holds<U>() -> Bool { return self.v is U; } }`, "a type parameter of a method of a trait, cannot be told"},
 		{"T4: a function generic of its own casts", `
 fn as<U>(v: Any) -> U { return v as U; }
 struct Box { v: Any; }

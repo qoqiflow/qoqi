@@ -1,5 +1,7 @@
 package wasmgen
 
+import "fmt"
+
 // Helpers the generated code calls: functions of the program written here
 // rather than in Qoqi, because they call the program back. The runtime
 // writes a value as a text, or compares two, until it meets a value whose
@@ -9,21 +11,37 @@ package wasmgen
 // out (a defer, in the IR's terms).
 
 const (
-	helperShow    = "$show"    // v as print writes it
-	helperText    = "$text"    // v as toString and "${v}" write it
-	helperEq      = "$equal"   // a == b
-	helperProtect = "$protect" // std.result.protect: run f, keeping a failure
-	HelperCall0   = "$call0"   // f(): what a task runs, called by the host
+	helperShow = "$show" // v as print writes it
+
+	// The host function the protect helper tells a failure to (see
+	// protectHelper)
+	hostProtectFailed = "$protect_failed"
+	helperText        = "$text"    // v as toString and "${v}" write it
+	helperEq          = "$equal"   // a == b
+	helperProtect     = "$protect" // std.result.protect: run f, keeping a failure
+	HelperCall0       = "$call0"   // f(): what a task runs, called by the host
 )
 
+// MaxHostCall is how many arguments a function value the host calls
+// takes at most (HelperCall).
+const MaxHostCall = 8
+
+// HelperCall is the helper that calls a function value with n arguments,
+// for the host: f(a1, ..., an).
+func HelperCall(n int) string { return fmt.Sprintf("$call%d", n) }
+
 func (g *gen) helpers() []*lfn {
-	return []*lfn{
+	hs := []*lfn{
 		g.formatHelper(helperShow, 0),
 		g.formatHelper(helperText, 1),
 		g.equalHelper(),
 		g.protectHelper(),
 		g.call0Helper(),
 	}
+	for n := 1; n <= MaxHostCall; n++ {
+		hs = append(hs, g.callHelper(n))
+	}
+	return hs
 }
 
 func newHelper(name string, params int) *lfn {
@@ -119,7 +137,10 @@ func (g *gen) equalHelper() *lfn {
 //
 //	b0: try b2, b1
 //	b1: x = f(); protect_ok(x); endtry; ret true
-//	b2: protect_failed(); ret false
+//	b2: host.$protect_failed(); ret false
+//
+// The host has the program unwind there to see the calls in progress: a
+// failure's trace goes on past where attempt took it.
 func (g *gen) protectHelper() *lfn {
 	f := newHelper(helperProtect, 1)
 	fn := f.params[0]
@@ -133,7 +154,7 @@ func (g *gen) protectHelper() *lfn {
 		{k: kRet, args: []arg{v(valueTrue)}},
 	}
 	b2.insts = []*inst{
-		{k: kRT, name: "rt_protect_failed"},
+		{k: kHost, name: hostProtectFailed},
 		{k: kRet, args: []arg{v(valueFalse)}},
 	}
 	return f
@@ -146,6 +167,23 @@ func (g *gen) call0Helper() *lfn {
 	x := f.reg()
 	b.insts = []*inst{
 		{k: kDyn, dest: x, args: []arg{r(f.params[0])}},
+		{k: kRet, args: []arg{r(x)}},
+	}
+	return f
+}
+
+// callHelper calls a function value with n arguments: what the host calls
+// a value of the program with (wasmrt.Host.Call).
+func (g *gen) callHelper(n int) *lfn {
+	f := newHelper(HelperCall(n), 1+n)
+	b := f.newBlock()
+	x := f.reg()
+	args := make([]arg, 0, 1+n)
+	for _, p := range f.params {
+		args = append(args, r(p))
+	}
+	b.insts = []*inst{
+		{k: kDyn, dest: x, args: args},
 		{k: kRet, args: []arg{r(x)}},
 	}
 	return f

@@ -55,9 +55,8 @@ tracking positions itself.
     fragment of the message.
 4.  Add the code to the table below.
 
-Stages that work on data without AST nodes (bytecode generation works on IR)
-build a token from the recorded position; see `Generator.report` in
-`internal/codegen/codegen.go`.
+Stages that work on data without AST nodes build a token from the recorded
+position.
 
 ## Error Categories & Codes
 
@@ -118,19 +117,21 @@ that detects the problem.
 | `E2034` | `value?` where it cannot work: on something that is neither a `Result` nor an optional, or in a function that cannot return the failure or `null` |
 | `E2035` | `value?.member` on a value that cannot be null, or on a `Result` |
 | `E2036` | A type argument that does not implement what its type parameter requires (`<T: Ordered>`) |
-| `E2037` | A function written without types (`x -> x + 1`) where nothing says what its parameters are, or with the wrong number of them |
+| `E2037` | A function written without types (`x -> x + 1`) where nothing says what its parameters are, with the wrong number of them, or with a type written on a parameter (`(s: String) -> ...`) that does not take what it is given |
 | `E2028` | `match` on an enum that leaves values out; the message names one as a pattern |
 | `E2029` | Pattern that cannot match: unknown variant, wrong number of values, variant of another enum, literal of the wrong type |
 | `E2030` | Enum used wrongly: unknown variant, wrong number of values, type argument nothing determines, the enum as a value |
 | `E2031` | Constant defined in terms of itself |
-| `E2032` | Value of a constant that is not made of literals, operators and constants |
+| `E2032` | Value of a constant, or of an annotation, that is not made of literals, operators and constants |
+| `E2048` | Annotation of a struct not declared `@Annotation`, in a place its `on` does not list, or written twice when it is not `repeatable`; `on` not written as an array of targets, `repeatable` not as `true` or `false` (`internal/types/annotations.go`) |
+| `E2049` | Call of an extern function with type parameters whose type arguments nothing says (`internal/types/reflect.go`) |
 
 ### E3xxx — Monomorphization (`internal/monomorph`)
 
 | Code | Meaning |
 |------|---------|
 | `E3001` | Generic function called without type arguments where the arguments do not determine them |
-| `E3002` | A generic function whose instances each need a larger one, without end (`f<T>` calling `f<[T]>`) |
+| `E3002` | A generic function whose instances each need a larger one, without end (`f<T>` calling `f<[T]>`); also a type looked at as a value whose fields name ever larger types of one declaration (`struct Nest<T> { inner: Nest<[T]>?; }`, `internal/types/reflect.go`) |
 | `E3003` | Number of type arguments differs from the number of type parameters |
 
 ### E4xxx — Desugaring and closure analysis
@@ -154,21 +155,13 @@ that detects the problem.
 | `E5003` | Assignment to something that is not a variable (e.g. a function) |
 | `E5005` | `break` or `continue` outside of a loop |
 
-### E6xxx — Bytecode generation (`internal/codegen`)
+### E6xxx — Entry point (`internal/compiler`)
 
 | Code | Meaning |
 |------|---------|
-| `E6001` | Function needs more than 65536 registers |
-| `E6002` | Program uses more than 65536 distinct constants |
-| `E6003` | Program has more than 65536 functions |
-| `E6004` | IR operation with no bytecode equivalent |
-| `E6005` | Reference to a function that does not exist |
 | `E6006` | No `main` function, or `main` takes parameters |
-| `E6007` | Call with more arguments than fit in the register window |
 
-`E6001`-`E6003` and `E6007` are limits of the bytecode format (16-bit
-operands), not mistakes in the program; their suggestions say how to stay
-within them.
+The other codes of the range belonged to the bytecode format, which is gone.
 
 ### E7xxx — Compiler driver (`internal/compiler`)
 
@@ -178,9 +171,9 @@ within them.
 
 | `E7002` | `extern fn` naming a function the runtime does not provide |
 
-### R0xxx — Runtime errors (`internal/vm`)
+### R0xxx — Runtime errors (`internal/wasmrt`)
 
-A failure of a running program is a `vm.RuntimeError`; its `Diagnostic()` is shown like the errors above, with the calls that led to it as notes. See [errors.md](../../reference/language/error-handling.md#what-a-runtime-error-looks-like).
+A failure of a running program is a `core.RuntimeError`; its `Diagnostic()` is shown like the errors above, with the calls that led to it as notes. See [errors.md](../../reference/language/error-handling.md#what-a-runtime-error-looks-like).
 
 | Code | Meaning |
 |------|---------|

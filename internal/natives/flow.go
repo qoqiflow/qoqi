@@ -3,7 +3,7 @@ package natives
 import "fmt"
 
 // The natives of std.flow the program of an instance asks the runtime of
-// flows with (internal/vm/steps.go has the VM's). Those that know where
+// flows with. Those that know where
 // the program is, the machine does: deliver, noteUndo, watchInstance,
 // passStage.
 
@@ -155,6 +155,27 @@ func init() {
 		Native{"inboxTake", 1, func(c *Context, args []Value) (Value, error) {
 			return c.message(args, true)
 		}},
+		// The address an inbox is called at from outside
+		Native{"hookURL", 3, func(c *Context, args []Value) (Value, error) {
+			host, err := c.host("the address of an inbox")
+			if err != nil {
+				return nil, err
+			}
+			inbox, err := argString(args, 0)
+			if err != nil {
+				return nil, err
+			}
+			calls, okCalls := args[1].(int64)
+			lasts, okLasts := args[2].(int64)
+			if !okCalls || !okLasts {
+				return nil, fmt.Errorf("the address of an inbox takes a number of calls and a length in milliseconds")
+			}
+			url, err := host.Hook(inbox, int(calls), lasts)
+			if err != nil {
+				return nil, err
+			}
+			return str(url)
+		}},
 		// The time a step in Qoqi may take, which it says first. The
 		// runtime of flows does not give a step up yet; it says nothing
 		// that is not more than nothing
@@ -175,6 +196,7 @@ func init() {
 		"trialStart": 1, "trialReplace": 3, "trialGo": 1, "trialAdvance": 2,
 		"trialCalls": 2, "trialResult": 1, "trialStatus": 1, "trialStopped": 1,
 		"trialWrites": 1, "trialCopy": 2, "trialCompare": 3, "trialCancel": 2, "trialSend": 3,
+		"trialURL": 2, "trialCall": 3,
 	} {
 		register("std.flow", Native{name, args, func(c *Context, args []Value) (Value, error) {
 			return nil, fmt.Errorf("flow.test runs under qoqi test")

@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // inventory is a script: statements outside any function, around the
@@ -88,9 +88,9 @@ println("under the limit");
 
 // exitCode is the status qoqi run leaves with for what main gave: an
 // Int is the code, anything else 0.
-func exitCode(value vm.Value) int64 {
-	if value.IsInt() {
-		return value.AsInt()
+func exitCode(value core.Value) int64 {
+	if n, ok := value.(int64); ok {
+		return n
 	}
 	return 0
 }

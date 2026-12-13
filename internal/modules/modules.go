@@ -21,6 +21,7 @@ package modules
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -393,12 +394,23 @@ func (l *loader) path(dotted string) string {
 	base, rest := l.rootDir, dotted
 	if first, after, _ := strings.Cut(dotted, "."); l.packages[first] != "" {
 		if after == "" {
-			return l.packages[first] + Extension
+			return joinPath(l.packages[first]) + Extension
 		}
 		base, rest = l.packages[first], after
 	}
-	parts := append([]string{base}, strings.Split(rest, ".")...)
-	return filepath.Join(parts...) + Extension
+	return joinPath(base, strings.Split(rest, ".")...) + Extension
+}
+
+// joinPath joins a folder and names, the path written as the folder is:
+// with \ under a folder Windows wrote (C:\Users\ada, test\cases), with /
+// under any other, a folder kept in the binary (<std>, <pkg>) or the
+// programs held in memory whose files are named with /. On Unix it is
+// path.Join either way.
+func joinPath(base string, names ...string) string {
+	if strings.Contains(base, `\`) {
+		return filepath.Join(append([]string{base}, names...)...)
+	}
+	return path.Join(append([]string{base}, names...)...)
 }
 
 // sameFile reports whether two paths name one file.

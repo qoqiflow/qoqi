@@ -27,8 +27,8 @@ import (
 //	a value of an enum    the same, its type "Enum.Variant", with "$variant": true
 //	the index of a dict   {"$index": {"key": position, ...}}
 //
-// Data holds no functions and no object twice. It is what internal/vm
-// writes and reads (steps.go), byte for byte.
+// Data holds no functions and no object twice. It is what the runtime of
+// flows writes and reads, byte for byte.
 
 // DataOf writes a value as data.
 func DataOf(v Value) ([]byte, error) {

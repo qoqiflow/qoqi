@@ -7,6 +7,7 @@ import (
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/errors"
+	"github.com/qoqiflow/qoqi/internal/wasmgen"
 )
 
 // run compiles and runs a program, and gives what it printed.
@@ -50,4 +51,14 @@ fn main() {
 	if out != want {
 		t.Fatalf("got %q, want %q", out, want)
 	}
+}
+
+// Compile compiles a program's source to a module. Diagnostics go to
+// errs; an error of the backend is returned.
+func Compile(src, file string, opts compiler.Options, errs *errors.Handler) (*wasmgen.Result, error) {
+	res := compiler.CompileOptions(src, file, opts, errs)
+	if errs.HasErrors() || res.IR == nil {
+		return nil, nil
+	}
+	return Generate(res.IR, nil)
 }

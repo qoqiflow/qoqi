@@ -1,0 +1,5 @@
+[ERROR] R0007: std.strings.repeat: cannot repeat a text -1 times
+  --> same.qi:3:17 in function 'main'
+   |
+ 3 |     println("ab".repeat(-1));
+   |                 ^^^^^^^ 

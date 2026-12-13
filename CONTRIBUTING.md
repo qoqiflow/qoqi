@@ -17,8 +17,9 @@ The console (`console/`, React) is built into `internal/flowd/console`, which is
 | | |
 |--|--|
 | `cmd/qoqi` | The command |
-| `internal/parser`, `resolve`, `types`, `desugar`, `monomorph`, `analysis`, `irgen`, `codegen`, `compiler` | The compiler, one package per stage ([pipeline](docs/internals/compilation/pipeline.md)) |
-| `internal/vm` | The virtual machine, its natives, freezing and thawing a program |
+| `internal/parser`, `resolve`, `types`, `desugar`, `monomorph`, `analysis`, `irgen`, `compiler` | The compiler, one package per stage ([pipeline](docs/internals/compilation/pipeline.md)) |
+| `internal/wasmgen`, `internal/wasmrt` | The machine: the IR made a WebAssembly module, run on wazero against a runtime in C (`wasmrt/runtime`), freezing and thawing a program ([wasm](docs/internals/wasm.md)) |
+| `internal/natives` | The natives of the standard library, in Go |
 | `internal/stdlib` | The standard library, in Qoqi (`lib/*.qi`) |
 | `internal/flows` | What the compiler checks of flows: the one rule, steps, stages, `flow.lock` |
 | `internal/flowrt` | The runtime of flows: instances, the store, steps and their keys |
@@ -53,9 +54,9 @@ Few tests, each worth having: a test for what a user depends on, at the level wh
 | Package | What is tested |
 |---------|----------------|
 | `internal/flows` | The one rule: the walk from `run`, the world reached directly and from deep inside, steps and what only steps reach, what is not the world, calls through values and traits, `F0001` with its path of calls; what a step may be given and return; the shapes of stages against `flow.lock` |
-| `internal/flowrt` | The runtime: an instance frozen in a native, kept in the store, taken up on this daemon or another; steps kept once and never run twice; `Settled` and `Unknown`; inboxes and their keys; undo; cancel; stages and migrations; leases between daemons; the stores on SQLite, PostgreSQL and MySQL (the servers when `QOQI_TEST_POSTGRES` and `QOQI_TEST_MYSQL` name one) |
-| `internal/flowd` | The daemon: deploy, versions, the diff of two deploys, the HTTP API every command goes through, the queues an application serves, the token, several daemons on one store, the console's pages |
-| `internal/flowtest` | The trials of `std.flow`: `go`, `advance`, `send`, `replace`, `result`, and `everyCrash`, which stops the process after each write of a scenario and requires the same ending every time |
+| `internal/flowrt` | The runtime: an instance frozen in a native, kept in the store, taken up on this daemon or another; steps kept once and never run twice; `Settled` and `Unknown`; inboxes, their keys and their addresses; undo; cancel; stages and migrations; leases between daemons; the stores on SQLite, PostgreSQL and MySQL (the servers when `QOQI_TEST_POSTGRES` and `QOQI_TEST_MYSQL` name one) |
+| `internal/flowd` | The daemon: deploy, versions, the diff of two deploys, the HTTP API every command goes through, the addresses of inboxes a provider calls without it, the queues an application serves, the token, several daemons on one store, the console's pages |
+| `internal/flowtest` | The trials of `std.flow`: `go`, `advance`, `send`, `call`, `replace`, `result`, and `everyCrash`, which stops the process after each write of a scenario and requires the same ending every time |
 | `internal/flowgen` | What `qoqi gen` writes for Go, PHP and TypeScript, against what the SDKs compile |
 | `pkg/flow` | The Go SDK: signatures, keepers, answers, retries, the handler that serves a queue |
 
@@ -67,9 +68,9 @@ Few tests, each worth having: a test for what a user depends on, at the level wh
 | `internal/modules` | Programs of several files held in a map: names reached through each form of import; what a local variable or type parameter hides; chains of re-exports; each file read once; every error code with its message and suggestion |
 | `internal/resolve`, `internal/types` | Builtins in scope; the types inferred; programs that must be accepted and programs that must be rejected, with the message: methods, traits, `Self`, optionals and narrowing, type tests, generics and the inference of type arguments, casts, `const`, return paths, enums and the completeness of a `match`, the warnings |
 | `internal/desugar`, `internal/analysis`, `internal/irgen` | What each lowering keeps: loops evaluate their iterable once, short-circuit operators stay, patterns become tests in the right order; which variables each lambda captures; `let` copies, scopes, calls direct and through traits |
-| `internal/codegen` | Small IR functions generated and **executed**, asserting on the value: every constant kind, arguments surviving calls, closures sharing variables, temporaries sharing registers, each limit of the bytecode format with its error |
 | `internal/compiler` | One test per feature, a short program whose output is compared: control flow, functions, arrays, structs and traits, closures, generics, `match`, enums and constants, failures (`panic`, `attempt`, `Result`), programs of several files, the collector keeping live values across many collections, one compile error per stage by its code. **When a program misbehaves, the smallest reproduction goes here first**, then down to the package that owns the bug |
-| `internal/vm` | Instructions executed one at a time, runtime errors with their kind, code, suggestion and stack, how a value prints and when two are equal, type tests and casts, the natives of the library called directly (files in a temporary folder, input, HTTP against a Go server), the collector under pressure, wide operands, the limits on memory and depth, freezing a program and thawing it |
+| `internal/wasmrt` | Programs run on the machine and compared with what the VM printed (`testdata/asthevm`), runtime errors with their kind and trace, the collector under pressure, the limits on memory, depth and steps, interruption, tasks, freezing a program and thawing it |
+| `internal/natives` | Every native called with values of every kind, compared with what the VM gave (`testdata/asthevm.txt`) |
 | `internal/stdlib` | Every module of the library used from Qoqi programs, with ordinary and edge inputs; the runtime errors a misuse gives; that each `extern fn` has a native and each native a declaration; the library under a heap of 3 MB |
 | `internal/formatter` | Each rule of the style; every `.qi` file of the repository formatted and compared, token by token, with what it was, then formatted again to change nothing; the dense programs of `testdata` against what they have to become |
 | `internal/testrun`, `internal/project`, `internal/pkgmgr`, `internal/inspect`, `internal/lsp` | `qoqi test`, `qoqi.json`, the package manager, `std.compiler` and the language server, each as the Qoqi program it is |
@@ -80,7 +81,7 @@ The tests of the stages are driven from source text: a helper parses (and resolv
 
 `test/e2e` builds the `qoqi` binary once and runs it on real files, checking stdout, stderr and the exit code.
 
-*   `flow_test.go`, `flow_deploy_test.go`, `flow_queues_test.go`: the daemon started on the examples, instances started, listed, shown, sent to, cancelled, resumed, answered and ended from the command line; a second daemon on the same store refused; deploys, versions and their diff; what happens to instances when the daemon is killed and started again; the queues an application serves.
+*   `flow_test.go`, `flow_deploy_test.go`, `flow_queues_test.go`: the daemon started on the examples, instances started, listed, shown, sent to, cancelled, resumed, answered and ended from the command line; a second daemon on the same store refused; deploys, versions and their diff; what happens to instances when the daemon is killed and started again; the queues an application serves. `flow_hooks_test.go`: the address an inbox gives, called by a provider after the daemon was killed and started again.
 *   `flow_go_test.go`: the shop of `examples/shop`, its steps carried out by the application in Go, then in PHP, then in TypeScript, each generated by `qoqi gen` and compiled; the orders that succeed and the ones that are declined, undeliverable or out of stock, with the undo each one runs.
 *   `cases/NAME.qi` is run with `qoqi run`; optional files next to it state what to expect: `NAME.out` (exact stdout), `NAME.err` (lines that must appear in stderr), `NAME.exit` (the status). `go test ./test/e2e -update` rewrites the `.out` files; `.err` and `.exit` are written by hand, because they state intent.
 *   Every example is run and compared with `examples/expected/NAME.out`, so the examples in the repository are guaranteed to work; `qoqi test examples/flows` runs the trials of the example flows.
@@ -90,7 +91,7 @@ The tests of the stages are driven from source text: a helper parses (and resolv
 
 ### Searching
 
-*   `test/fuzz`: `FuzzSource` gives the compiler any text and runs what compiles; `FuzzBytecode` gives the bytecode loader any bytes and runs what loads; `TestRandomProgramsMeanWhatTheySay` makes programs at random and compares what each prints with what a few lines of Go say it means; `TestRandomProgramsMeanTheSameFormatted` formats them and runs them again. Everything runs in `internal/sandbox`: bounded steps, memory, depth and output, and no native that reaches outside the program. `make fuzz` lets the fuzzers search for new inputs, a minute each; an input that fails is saved under `test/fuzz/testdata` and runs with the tests from then on. Commit it with the fix.
+*   `test/fuzz`: `FuzzSource` gives the compiler any text and runs what compiles; `FuzzProgram` gives the reader of deployed programs any bytes and runs what reads; `TestRandomProgramsMeanWhatTheySay` makes programs at random and compares what each prints with what a few lines of Go say it means; `TestRandomProgramsMeanTheSameFormatted` formats them and runs them again. Everything runs in `internal/sandbox`: bounded steps, memory, depth and output, and no native that reaches outside the program. `make fuzz` lets the fuzzers search for new inputs, a minute each; an input that fails is saved under `test/fuzz/testdata` and runs with the tests from then on. Commit it with the fix.
 *   `test/bench`: one program per part of the language, each with the output it must print, timed by `make bench`, and the compiler on them. Before a change meant to make Qoqi faster or smaller, save the output; after, compare with `benchstat`.
 
 ### Running

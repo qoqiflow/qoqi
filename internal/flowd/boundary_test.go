@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	lerrors "github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowd"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 const billing = `
@@ -91,11 +91,11 @@ func TestValuesThereAndBack(t *testing.T) {
 			t.Errorf("written: want %s\ngot  %s", c.plain, plain)
 			continue
 		}
-		back := b.Answer("charge", "", vm.Answer{Outcome: vm.Answered, Value: plain})
+		back := b.Answer("charge", "", core.Answer{Outcome: core.Answered, Value: plain})
 		var x, y any
 		json.Unmarshal([]byte(c.data), &x)
 		json.Unmarshal(back.Value, &y)
-		if back.Outcome != vm.Answered || !same(x, y) {
+		if back.Outcome != core.Answered || !same(x, y) {
 			t.Errorf("read back %s: want %s\ngot  %s %s", plain, c.data, back.Value, back.Reason)
 		}
 	}
@@ -112,8 +112,8 @@ func same(x, y any) bool {
 // the step, saying where.
 func TestAnAnswerReadAgainstItsStep(t *testing.T) {
 	b := flowd.Boundary{Schema: billingSchema(t)}
-	got := b.Answer("reserve", "release", vm.Answer{Outcome: vm.Answered, Value: []byte(`{"Ok": {"id": "h-1"}}`), Undo: []byte(`{"id": "h-1"}`)})
-	if got.Outcome != vm.Answered || !strings.Contains(string(got.Undo), `"$type":"Hold"`) || !strings.Contains(string(got.Value), `"$type":"std.result.Result.Ok"`) {
+	got := b.Answer("reserve", "release", core.Answer{Outcome: core.Answered, Value: []byte(`{"Ok": {"id": "h-1"}}`), Undo: []byte(`{"id": "h-1"}`)})
+	if got.Outcome != core.Answered || !strings.Contains(string(got.Undo), `"$type":"Hold"`) || !strings.Contains(string(got.Value), `"$type":"std.result.Result.Ok"`) {
 		t.Errorf("the value and its undo typed: %s %s %s", got.Value, got.Undo, got.Reason)
 	}
 	for _, c := range []struct{ step, value, undo, why string }{
@@ -122,16 +122,16 @@ func TestAnAnswerReadAgainstItsStep(t *testing.T) {
 		{"reserve", `{"Ok": {"id": "h-1"}}`, `{"id": true}`, "the undo of reserve"},
 		{"wire", `"Pending"`, ``, "Done"},
 	} {
-		a := vm.Answer{Outcome: vm.Answered, Value: []byte(c.value)}
+		a := core.Answer{Outcome: core.Answered, Value: []byte(c.value)}
 		if c.undo != "" {
 			a.Undo = []byte(c.undo)
 		}
 		got := b.Answer(c.step, "release", a)
-		if got.Outcome != vm.Failed || !strings.Contains(got.Reason, c.why) {
+		if got.Outcome != core.Failed || !strings.Contains(got.Reason, c.why) {
 			t.Errorf("%s %s: expected a misfit naming %q, got %v %q", c.step, c.value, c.why, got.Outcome, got.Reason)
 		}
 	}
-	if got := b.Answer("wire", "", vm.Answer{Outcome: vm.Answered, Value: []byte(`"Unknown"`)}); got.Outcome != vm.Answered || !strings.Contains(string(got.Value), "std.flow.Settled.Unknown") {
+	if got := b.Answer("wire", "", core.Answer{Outcome: core.Answered, Value: []byte(`"Unknown"`)}); got.Outcome != core.Answered || !strings.Contains(string(got.Value), "std.flow.Settled.Unknown") {
 		t.Errorf("Unknown as its name: %s %q", got.Value, got.Reason)
 	}
 }

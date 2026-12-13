@@ -1,6 +1,7 @@
 package flowd
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"net/http"
@@ -10,10 +11,13 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	qerrors "github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowtest" // the trials of std.flow
+	"github.com/qoqiflow/qoqi/internal/natives"
+	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/testrun"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/wasmrt"
 )
 
 // The tests of a draft, run by the daemon: each file name_test.qi of the
@@ -27,16 +31,30 @@ const (
 	testTime = 60 * time.Second
 )
 
-// quietMachine is a machine for a program the daemon runs for a person:
-// what it prints is written to out, and nothing of the process is its,
-// not the input, not the signals.
-func quietMachine(out io.Writer, program string) *vm.VM {
-	machine := vm.NewVMWithHeapSize(testHeap)
-	machine.SetOutput(out)
-	machine.SetInput(strings.NewReader(""))
-	machine.SetMaxCallDepth(10_000)
-	machine.SetProgram(program)
-	return machine
+// runQuietly runs the main of a program the daemon runs for a person:
+// what it prints is written to out, it reads in (nothing, for none), and
+// nothing of the process is its, not the signals. It is stopped once ctx
+// is done.
+func runQuietly(ctx context.Context, prog *program.Program, out io.Writer, in string, file string, args []string) (core.Value, error) {
+	mod, err := wasmrt.ModuleOf(prog)
+	if err != nil {
+		return core.NewNull(), err
+	}
+	nat := natives.NewContext()
+	nat.Out = out
+	nat.In = bufio.NewReader(strings.NewReader(in))
+	nat.Program = file
+	nat.Args = args
+	machine, err := wasmrt.New(ctx, mod, wasmrt.Config{
+		Out: out, Natives: nat, Program: prog, SourceLine: prog.SourceLine,
+		HeapLimit: testHeap, MaxDepth: 10_000,
+	})
+	if err != nil {
+		return core.NewNull(), err
+	}
+	defer machine.Close()
+	defer flowtest.Release(machine)
+	return machine.Run("main")
 }
 
 // TestCase is a test of a file, and how it went.
@@ -120,16 +138,14 @@ func (d *Daemon) runTestFile(ctx context.Context, name, file, src string, opts c
 			out.Problems = append(out.Problems, p)
 		}
 	}
-	if errs.HasErrors() || result == nil || result.Chunk == nil {
+	if errs.HasErrors() || result == nil || result.Program == nil {
 		return
 	}
 
 	var printed strings.Builder
-	machine := quietMachine(&limited{w: &printed, room: 256 << 10}, path)
-	defer flowtest.Release(machine)
 	ctx, cancel := context.WithTimeout(ctx, testTime)
 	defer cancel()
-	_, err := machine.ExecContext(ctx, result.Chunk)
+	_, err := runQuietly(ctx, result.Program, &limited{w: &printed, room: 256 << 10}, "", path, nil)
 	text := printed.String()
 	if err != nil {
 		out.Failure = strings.TrimRight(err.Error(), "\n")

@@ -8,11 +8,16 @@
 package sandbox
 
 import (
+	"bufio"
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
-	"github.com/qoqiflow/qoqi/internal/vm"
+	"github.com/qoqiflow/qoqi/internal/core"
+	"github.com/qoqiflow/qoqi/internal/natives"
+	"github.com/qoqiflow/qoqi/internal/program"
+	"github.com/qoqiflow/qoqi/internal/wasmrt"
 )
 
 // Limits bounds a run. The zero value of a field means its default.
@@ -84,30 +89,38 @@ func (o *output) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Run executes a chunk within limits, and returns what it wrote and how
-// it ended. The chunk is verified like any other (see vm.Verify).
-func Run(chunk *vm.Chunk, limits Limits) (string, error) {
+// Run runs the main of a program within limits, and returns what it
+// wrote and how it ended.
+func Run(prog *program.Program, limits Limits) (string, error) {
 	limits = limits.withDefaults()
-
-	out := &output{room: limits.Output}
-	machine := vm.NewVMWithHeapSize(limits.HeapBytes)
-	machine.SetOutput(out)
-	machine.SetInput(strings.NewReader(""))
-	machine.SetMaxCallDepth(limits.Depth)
-	machine.SetStepLimit(limits.Steps)
-	machine.PermitNatives(Permitted)
+	mod, err := wasmrt.ModuleOf(prog)
+	if err != nil {
+		return "", &core.RuntimeError{Kind: core.KindInternal, Message: fmt.Sprintf("the program cannot be made a module: %v", err)}
+	}
 
 	// Steps bound what the program computes; the clock is for what they
 	// do not count, a native function that takes long
 	ctx, cancel := context.WithTimeout(context.Background(), limits.Time)
 	defer cancel()
-	_, err := machine.ExecContext(ctx, chunk)
+	out := &output{room: limits.Output}
+	nat := natives.NewContext()
+	nat.Out = out
+	nat.In = bufio.NewReader(strings.NewReader(""))
+	machine, err := wasmrt.New(ctx, mod, wasmrt.Config{
+		Out: out, Natives: nat, SourceLine: prog.SourceLine, Program: prog,
+		HeapLimit: limits.HeapBytes, MaxDepth: limits.Depth, Steps: limits.Steps, Permit: Permitted,
+	})
+	if err != nil {
+		return "", &core.RuntimeError{Kind: core.KindInternal, Message: err.Error()}
+	}
+	defer machine.Close()
+	_, err = machine.Run("main")
 	return out.text.String(), err
 }
 
 // Broke reports whether a run ended in a way that is a defect of Qoqi
-// rather than of the program: the VM or a native function failed.
+// rather than of the program: the machine or a native function failed.
 func Broke(err error) bool {
-	failure, ok := err.(*vm.RuntimeError)
-	return ok && failure.Kind == vm.KindInternal
+	failure, ok := err.(*core.RuntimeError)
+	return ok && failure.Kind == core.KindInternal
 }

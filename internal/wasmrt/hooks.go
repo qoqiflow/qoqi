@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/natives"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // Go code that waits while the program goes on.
@@ -40,7 +40,7 @@ type hookEvent struct {
 	behind bool       // the world, in the background
 	until  int64
 
-	result   vm.Value
+	result   core.Value
 	native   natives.Value // what a native gave
 	answered bool
 	err      error
@@ -145,7 +145,12 @@ func (m *Machine) waitWorld(wait func(), behind bool) error {
 // one if block.
 func (m *Machine) drainWakes(s *scheduler, block bool) {
 	if block {
-		m.woken(s, <-m.wakes)
+		select {
+		case t := <-m.wakes:
+			m.woken(s, t)
+		case <-m.stop:
+			return
+		}
 	}
 	for {
 		select {
@@ -205,7 +210,8 @@ func (m *Machine) stopHooks() {
 // world: they run on a goroutine of their own, their task waiting, so
 // that the others go on (vm.blocking).
 var waitingNatives = map[string]bool{
-	"std.http.exchange": true, "std.http.accept": true, "std.http.shut": true,
+	"std.http.transfer": true, "std.http.openStream": true, "std.http.streamLine": true, "std.http.streamRest": true,
+	"std.http.accept": true, "std.http.shut": true,
 	"std.sql.exec": true, "std.sql.query": true, "std.sql.openAt": true, "std.sql.begin": true,
 	"std.sql.end": true, "std.sql.close": true, "std.sql.storeTx": true,
 	"std.io.readLine": true, "std.io.readBytes": true,

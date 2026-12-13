@@ -12,7 +12,6 @@ import (
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
 	"github.com/qoqiflow/qoqi/internal/flows"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // A version compared with the one deployed last, as its flow.lock keeps
@@ -62,7 +61,7 @@ func lockOf(t *testing.T, src string) *flowrt.Lock {
 	if errs.HasErrors() {
 		t.Fatalf("%v", errs.Diagnostics)
 	}
-	return &flowrt.Lock{Version: vm.Fingerprint(result.Chunk), Flows: flowrt.ShapesOf(result.Chunk, flows.FlowsOf(result.AST))}
+	return &flowrt.Lock{Version: result.Program.Fingerprint(), Flows: flowrt.ShapesOf(result.Program, flows.FlowsOf(result.AST))}
 }
 
 // warned is what a version is told against a lock: code, line, message.

@@ -253,7 +253,7 @@ func TestStepsWriteInAStoreInMemory(t *testing.T) {
 }
 
 // leading keeps a prospect with flow.store(), its table made by the step
-// itself, as appbot did.
+// itself.
 const leading = `
 import std.flow.{Flow};
 import std.flow;

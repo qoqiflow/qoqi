@@ -18,7 +18,7 @@ typedef u64 Value;
 #define IMPORT(mod, name) __attribute__((import_module(#mod), import_name(#name)))
 #define NULLPTR ((void *)0)
 
-// ---- Values: NaN-boxed, exactly as internal/vm/value.go ----
+// ---- Values: NaN-boxed, as internal/wasmgen/lower.go writes them ----
 
 #define EXP_MASK 0x7FF0000000000000ULL
 #define TAG_MASK 0x000F000000000000ULL
@@ -123,6 +123,13 @@ struct Shape {
 	Shape *child;   // the shapes with one more field
 	Shape *sibling; // the next shape with the same parent
 	Value *methods; // the methods of the type, by selector (methods.c), or NULLPTR
+	// The type the values are of with its type arguments, by its code
+	// ("Box<Int>", "Option<Int>" for Option.Some(1)), and that type as a
+	// program writes it, for messages: NULLPTR for a value of a type that
+	// has none, or whose type arguments nothing says. Last, so that what
+	// the generated code and the host read is where it was
+	String *of;
+	String *shown;
 };
 
 typedef struct {
@@ -152,6 +159,14 @@ typedef struct {
 #define MODE (*(volatile u32 *)16)
 #define REASON (*(volatile u32 *)20)
 
+// The guards of the generated code (wasmgen/guard.go): how deep calls
+// nest and how deep they may, and what the program may still run. The
+// host sets the limits, and empties FUEL with STOP set to interrupt it.
+#define DEPTH (*(volatile u32 *)24)
+#define DEPTH_LIMIT (*(volatile u32 *)28)
+#define FUEL (*(volatile i64 *)32)
+#define STOP (*(volatile u32 *)40)
+
 enum { M_RUN = 0, M_UNWIND = 1, M_REWIND = 2 };
 
 // Why the program unwinds. Below R_SUSPEND, nothing is taken up again:
@@ -160,6 +175,7 @@ enum {
 	R_NONE = 0,
 	R_THROW = 1,
 	R_EXIT = 2,
+	R_STOP = 3, // out of fuel, or interrupted: nothing catches it
 	R_SUSPEND = 8,
 	R_GC = 8,
 	R_WAIT = 9,
@@ -179,6 +195,8 @@ enum {
 	K_OTHER = 8,
 	K_DEADLOCK = 9,
 	K_INTERNAL = 10,
+	K_INTERRUPTED = 11,
+	K_BUDGET = 12,
 };
 
 // ---- Between the files ----
@@ -190,6 +208,7 @@ void *memmove(void *dst, const void *src, unsigned long n);
 // heap.c
 void *gc_alloc(u32 type, u32 bytes);
 int gc_room(u32 bytes);
+int gc_fits(u64 bytes);
 void gc_pin(Value v);
 void gc_unpin(u32 n);
 void rt_inhibit(u32 on);
@@ -205,9 +224,10 @@ Array *array_of(Value v);
 Object *object_of(Value v);
 Func *func_of(Value v);
 u32 string_runes(String *s);
+void positions_forget(void);
 int string_eq(String *a, String *b);
 int string_cmp(String *a, String *b);
-Shape *root_shape(String *type, int variant);
+Shape *root_shape(String *type, int variant, String *of, String *shown);
 Shape *shape_with(Shape *s, String *key);
 i32 shape_slot(Shape *s, String *key);
 Value object_get(Object *o, String *key, int *found);
@@ -239,7 +259,7 @@ IMPORT(host, quote) u32 host_quote(const u8 *src, u32 len, u8 *dst, u32 cap);
 
 // methods.c
 i32 method_of(Shape *root, String *name);
-Value *methods_of_type(String *type);
+Value *methods_of_type(String *type, u32 variant, String *of);
 Value method_value(i32 m);
 
 #endif

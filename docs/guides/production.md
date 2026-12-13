@@ -2,7 +2,7 @@
 
 ```console
 $ export QOQI_PATH=/var/lib/qoqi
-$ qoqi serve --store postgres://flows:secret@db/flows --listen 127.0.0.1:7070 --hosts flows.example.com --workers 8
+$ qoqi serve --store postgres://flows:secret@db/flows --listen 127.0.0.1:7070 --hosts flows.example.com --public-url https://flows.example.com --workers 8
 ```
 
 and from a laptop, or a CI job:
@@ -45,7 +45,36 @@ $ qoqi versions
 $ qoqi diff shop
 ```
 
-A deploy is served at once, with no restart: what runs ends its turn, and instances move at their next stage ([versions](../concepts/versioning.md)). Commit the `flow.lock` it writes. `qoqi deploy shop/ --watch` deploys again on every save, for development.
+A deploy is served at once, with no restart: what runs ends its turn, instances that wait move to it at once when it would have done what they did, and the others at their next stage; the deploy says which stay, and why ([versions](../concepts/versioning.md)). `--dry` says it before. Commit the `flow.lock` it writes. `qoqi deploy shop/ --watch` deploys again on every save, for development.
+
+## Upgrading qoqi when the format of programs changes
+
+The store keeps each version deployed as the qoqi that compiled it wrote it: its IR, in format `qoqi.ir/1`, since v0.4.0, and bytecode before. A qoqi reads one format: when a release changes it, as v0.4.0 did, the programs deployed before are deployed again with the new qoqi. Nothing of their instances is lost on the way.
+
+1.  Stop the daemon.
+2.  Install the new `qoqi`, on the machine of the daemon and on those that deploy.
+3.  Start the daemon. It serves the programs it reads, and holds each of the others, saying so in its journal, `logs/daemon.log`:
+
+    ```text
+    qoqi: main was deployed as bytecode, which this qoqi does not read: deploy it again (qoqi deploy); its 96 instances alive wait until then, and nothing of theirs is lost
+    ```
+
+    The instances of a program held are **set aside**: neither run nor failed, they keep what they did and wait. `qoqi ls`, `qoqi show` and the console show each as `aside`, with why. Meanwhile, a message sent to one of them is refused, with why, and a provider that calls the address of one of its inboxes is answered `503`, to call again later.
+
+4.  For each program held, from its source, with the new qoqi:
+
+    ```console
+    $ qoqi deploy main.qi --dry
+    main would be deployed, version 30134db7: 95 instances would move to it, 1 would stay aside
+      conversation:2f1c would move to it
+      ...
+      sweeper:daily (Sweeper, version 37a0b044): played again from stage sweeping, the newest version asks a step for something else (F0102)
+    $ qoqi deploy main.qi
+    ```
+
+    Each instance set aside is played again from its last stage in the version deployed, as at any deploy ([versions](../concepts/versioning.md)), against the stages the `flow.lock` of the version before keeps, since the program it ran cannot be read; one that has passed no stage, from its start. Each that the new version does as it did moves to it and goes on. One that it would not, a step asked for something else (`F0102`) or a message not taken again, stays aside and says why; a later deploy that does as it did takes it up. An instance that stays never makes a deploy fail; a version that changes a stage with no migrate fn is refused while instances are there, as at any deploy.
+
+5.  Check with `qoqi ls`: no instance is `aside` any more.
 
 ## Instances that need a person
 
@@ -69,6 +98,7 @@ It starts with one user, `admin`, password `admin`, changed at the first sign in
 *   The daemon listens on `127.0.0.1` by default, and answers only to its own host names and those of `--hosts`: put it behind your own proxy, with TLS, to reach it from elsewhere.
 *   Every request of the API carries the token, or a person's session: a cookie `HttpOnly` and `SameSite=Strict`, `Secure` behind TLS (the daemon reads `X-Forwarded-Proto` of a proxy). Passwords are kept as PBKDF2-SHA512; guessing is slowed down.
 *   The token is for the commands and the programs: the console never asks for it, nor is it given one.
+*   The addresses inboxes give with `url()`, `/hooks/<token>`, are called without the token and by any host name: their token, drawn at random, is their secret. They start with `--public-url`, the address the proxy gives the daemon. A proxy that serves only `/hooks/` to the internet, and the API to your own network, keeps the API out of reach.
 *   Requests to applications are signed with each queue's secret, and checked by the SDKs; keep the secrets in the environment (`"secret": "env:SHOP_SECRET"`).
 *   What a flow is given and what its steps return is written in the store as JSON. Do not give a flow what must not be stored.
 

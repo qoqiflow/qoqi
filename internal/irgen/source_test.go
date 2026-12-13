@@ -283,9 +283,10 @@ func TestMethodsOfGenericStructs(t *testing.T) {
 		impl<T> Box<T> { fn get() -> T { return self.value; } }
 		fn main() -> Int { let b = Box<Int> { value: 1 }; return b.get(); }`
 
-	// One function serves every Box<...>, and the call names it directly
+	// One function serves every Box<...>, and the call names it directly;
+	// the value made carries its type, with its type arguments
 	expectLines(t, dumpFunction(t, src, "Box.get"), "fn Box.get(%v1)", `GET_FIELD, %v1, "value"`)
-	expectLines(t, dumpFunction(t, src, "main"), `NEW_STRUCT, "Box"`, `MOV, "Box.get"`)
+	expectLines(t, dumpFunction(t, src, "main"), `NEW_STRUCT, "Box<Int>"`, `MOV, "Box.get"`)
 }
 
 func TestCompoundAssignmentEvaluatesItsTargetOnce(t *testing.T) {

@@ -13,8 +13,9 @@ import (
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/memguard"
 	"github.com/qoqiflow/qoqi/internal/parser"
+	qprogram "github.com/qoqiflow/qoqi/internal/program"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 	"github.com/qoqiflow/qoqi/internal/token"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // TestMain guards the tests: they run a Qoqi program, the formatter, and
@@ -46,7 +47,7 @@ fn main() -> Int {
 
 var (
 	compileDriver sync.Once
-	driverChunk   *vm.Chunk
+	driverChunk   *qprogram.Program
 	driverErrors  string
 )
 
@@ -56,7 +57,7 @@ func format(t testing.TB, src string) (tidy, problem string) {
 	t.Helper()
 	compileDriver.Do(func() {
 		errs := errors.NewHandler()
-		driverChunk = compiler.Compile(driver, "driver.qi", errs).Chunk
+		driverChunk = compiler.Compile(driver, "driver.qi", errs).Program
 		for _, d := range errs.Diagnostics {
 			driverErrors += d.String() + "\n"
 		}
@@ -66,7 +67,7 @@ func format(t testing.TB, src string) (tidy, problem string) {
 	}
 
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
 	machine.SetInput(strings.NewReader(src))
 	machine.SetArgs([]string{fmt.Sprint(len(src))})
@@ -303,6 +304,47 @@ func TestStyle(t *testing.T) {
 				"fn f(by: Int, undo: Int, within: Int) -> Int {",
 				"    return by + undo + within;",
 				"}",
+			)},
+		{"short functions that state the types of their parameters",
+			`fn f(){let q=( s :String,xs:[Int] )->s;let m=(a,b:Int)->a+b;let t=(q,m);g((item:Item)->{log(item);});}`,
+			lines(
+				"fn f() {",
+				"    let q = (s: String, xs: [Int]) -> s;",
+				"    let m = (a, b: Int) -> a + b;",
+				"    let t = (q, m);",
+				"",
+				"    g((item: Item) -> {",
+				"        log(item);",
+				"    });",
+				"}",
+			)},
+		{"annotations, each on a line of its own",
+			`@Annotation{on:[Target.Field]}  @Note pub struct Key{name:String;}
+struct Issue{@json.Key{name:"issue_key"} @Skip key:String; labels:[String]=[];}
+impl Issue{@Mark pub fn go(){}}
+@Mark fn main(){}`,
+			lines(
+				"@Annotation { on: [Target.Field] }",
+				"@Note",
+				"pub struct Key {",
+				"    name: String;",
+				"}",
+				"",
+				"struct Issue {",
+				"    @json.Key { name: \"issue_key\" }",
+				"    @Skip",
+				"    key: String;",
+				"",
+				"    labels: [String] = [];",
+				"}",
+				"",
+				"impl Issue {",
+				"    @Mark",
+				"    pub fn go() {}",
+				"}",
+				"",
+				"@Mark",
+				"fn main() {}",
 			)},
 		{"a stage, and stage as a name",
 			`fn run()->Int{let stage=1;   stage   polling ;stage+=1;return stage;}`,

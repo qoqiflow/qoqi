@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoqiflow/qoqi/internal/program"
+
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	lerrors "github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 	"github.com/qoqiflow/qoqi/pkg/flow"
 )
 
@@ -66,7 +67,7 @@ fn main() {}
 
 const shopSecret = "s3cret"
 
-func compiledWithQueues(t *testing.T, src string, queues ...string) *vm.Chunk {
+func compiledWithQueues(t *testing.T, src string, queues ...string) *program.Program {
 	t.Helper()
 	errs := lerrors.NewHandler()
 	result := compiler.CompileOptions(src, "flows.qi", compiler.Options{Queues: queues}, errs)
@@ -75,7 +76,7 @@ func compiledWithQueues(t *testing.T, src string, queues ...string) *vm.Chunk {
 			t.Fatalf("unexpected diagnostic:\n%s", d.String())
 		}
 	}
-	return result.Chunk
+	return result.Program
 }
 
 // delivery is a step as the application received it.

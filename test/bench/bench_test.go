@@ -24,7 +24,8 @@ import (
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/memguard"
-	"github.com/qoqiflow/qoqi/internal/vm"
+	qprogram "github.com/qoqiflow/qoqi/internal/program"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 )
 
 func TestMain(m *testing.M) {
@@ -33,10 +34,10 @@ func TestMain(m *testing.M) {
 }
 
 type program struct {
-	name  string
-	file  string
-	chunk *vm.Chunk
-	want  string
+	name string
+	file string
+	prog *qprogram.Program
+	want string
 }
 
 // programs compiles every program of the folder.
@@ -58,18 +59,18 @@ func programs(t testing.TB) []program {
 			t.Fatalf("%s has nothing to be compared with: %v", file, err)
 		}
 		name := strings.TrimSuffix(filepath.Base(file), ".qi")
-		found = append(found, program{name: name, file: file, chunk: result.Chunk, want: string(want)})
+		found = append(found, program{name: name, file: file, prog: result.Program, want: string(want)})
 	}
 	return found
 }
 
 // run executes a compiled program on a machine of its own.
-func (p program) run(t testing.TB) (string, *vm.VM) {
+func (p program) run(t testing.TB) (string, *runtest.Runner) {
 	t.Helper()
 	var out bytes.Buffer
-	machine := vm.NewVM()
+	machine := runtest.NewRunner(t)
 	machine.SetOutput(&out)
-	if _, err := machine.Exec(p.chunk); err != nil {
+	if _, err := machine.Exec(p.prog); err != nil {
 		t.Fatalf("%s failed: %v", p.file, err)
 	}
 	return out.String(), machine
@@ -87,16 +88,16 @@ func TestProgramsPrintWhatTheyShould(t *testing.T) {
 	}
 }
 
-// TestBytecodeSize keeps an eye on how large a compiled program is. The
-// bounds are loose: they are there to notice a program doubling in size,
-// not to forbid it growing.
-func TestBytecodeSize(t *testing.T) {
+// TestProgramSize keeps an eye on how large a compiled program is, as it
+// is deployed. The bounds are loose: they are there to notice a program
+// doubling in size, not to forbid it growing.
+func TestProgramSize(t *testing.T) {
 	for _, p := range programs(t) {
-		data, err := vm.SerializeChunk(p.chunk)
+		data, err := p.prog.Encode()
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("%-12s %6d instructions, %4d functions, %7d bytes", p.name, len(p.chunk.Code), len(p.chunk.Prototypes), len(data))
+		t.Logf("%-12s %4d functions, %7d bytes", p.name, len(p.prog.IR.Functions), len(data))
 		if len(data) > 4<<20 {
 			t.Errorf("%s compiles to %d bytes", p.name, len(data))
 		}
@@ -104,11 +105,11 @@ func TestBytecodeSize(t *testing.T) {
 }
 
 // BenchmarkPrograms runs each program, compiled beforehand: the time is
-// the virtual machine's.
+// the machine's, the module made once and kept.
 func BenchmarkPrograms(b *testing.B) {
 	for _, p := range programs(b) {
 		b.Run(p.name, func(b *testing.B) {
-			collections := 0
+			collections := uint64(0)
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				got, machine := p.run(b)

@@ -4,11 +4,14 @@
 //
 // The modules are ordinary Qoqi source, in lib/. What they cannot do in
 // Qoqi they declare with `extern fn`; those functions are the natives of
-// the virtual machine (internal/vm/native_*.go).
+// the machine (internal/natives, and internal/wasmrt for those that need
+// the program's memory).
 package stdlib
 
 import (
 	"embed"
+
+	"github.com/qoqiflow/qoqi/internal/ast"
 	"io/fs"
 	"path"
 	"regexp"
@@ -17,8 +20,8 @@ import (
 	"sync"
 )
 
-// Package is the name the library is imported by: import std.math;
-const Package = "std"
+// Package is the name the library is imported by: import std.math
+const Package = ast.Library
 
 // Root is the folder the library's files appear to be in. It is not a
 // folder on disk: paths under it are served from the binary by Read. It
@@ -28,17 +31,17 @@ const Root = "<std>"
 //go:embed lib/*.qi
 var files embed.FS
 
-// IsPath reports whether a path names a file of the library.
+// IsPath reports whether a path names a file of the library. The loader
+// writes the paths of a folder kept in the binary with / on every system.
 func IsPath(file string) bool {
 	return strings.HasPrefix(file, Root+"/")
 }
 
 // Read returns the source of a file of the library, given as Root/name.qi.
 func Read(file string) (string, error) {
-	// The loader builds the path with the separator of the system
-	name := strings.ReplaceAll(strings.TrimPrefix(file, Root+"/"), "\\", "/")
+	name := strings.TrimPrefix(file, Root+"/")
 	data, err := files.ReadFile(path.Join("lib", name))
-	if !IsPath(file) || strings.Contains(name, "/") {
+	if !IsPath(file) || strings.ContainsAny(name, `/\`) {
 		err = fs.ErrNotExist
 	}
 	if err != nil {

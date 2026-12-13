@@ -248,8 +248,13 @@ func (t *Type) String() string {
 // --- Declarations ---
 type FnDecl struct {
 	BaseNode
-	Name       string
-	TypeParams []string
+	Name string
+
+	// Annotations are the values written before the declaration with an
+	// @: struct literals, of structs declared with @Annotation, made of
+	// constants (see docs/reference/language/spec.md).
+	Annotations []Expr
+	TypeParams  []string
 	// What each type parameter is required to implement: for
 	// `fn largest<T: Ordered + Show>`, Bounds["T"] is [Ordered, Show]
 	Bounds        map[string][]*Type
@@ -259,8 +264,10 @@ type FnDecl struct {
 	IsTraitMethod bool
 
 	// Static marks a function of an impl written `static fn`: a function
-	// of the type, Point.origin(), which has no self
-	Static bool
+	// of the type, Point.origin(), which has no self. StaticOf is the type,
+	// once it is declared apart from the impl (StaticName)
+	Static   bool
+	StaticOf string
 
 	// FromTrait names the trait whose default this method is a copy of,
 	// for a method an impl did not write itself
@@ -296,12 +303,42 @@ type FnDecl struct {
 	Migrate bool
 
 	// CopyOf names the generic function this one is the copy of, for
-	// some types: first_String is a copy of first
+	// some types: first$String is a copy of first
 	CopyOf string
+
+	// For is, of a method made again for the values of a generic type of
+	// some type arguments (see monomorph/methods.go), these arguments,
+	// which the type parameters of its impl stand for in it: [Int] for
+	// the copy of a method of impl<T> Box<T> made for Box<Int>. Template
+	// is then the name of the method it is the copy of, by which it is
+	// called.
+	For      []*Type
+	Template string
+
+	// Written is how a function the compiler made for types is named to
+	// a person, in a message or a stack trace: first<String>,
+	// Box<Int>.get, Box.as<Int>. Its name, first$String, is how the
+	// program finds it. Empty for any other function
+	Written string
+
+	// Hidden marks a method the compiler gives a type for the machine to
+	// call (how a value is shown, or compared, inside another): programs
+	// cannot name it, and reflection does not list it
+	Hidden bool
 
 	// Script marks the main made of the statements a file has outside any
 	// function (see Program.Stmts)
 	Script bool
+
+	// Kept marks a function the compiler wrote for the runtime to call,
+	// which the program never names: the default value of a field, or an
+	// annotation, of a type the program looks at as a value
+	Kept bool
+
+	// Reflects is, of such a function, the need of the runtime it serves
+	// (std.reflect.Need): Defaults, Annotations, Callers. The functions of
+	// the runtime that say they need it call it (see flows)
+	Reflects string
 }
 
 func (d *FnDecl) declNode() {}
@@ -349,6 +386,11 @@ type Param struct {
 	Name string
 	Type *Type
 
+	// Stated says the type of a parameter of a short function was
+	// written, `(s: String) -> s.trim()`, rather than filled in by the
+	// type checker from where the function stands.
+	Stated bool
+
 	// Default is what the parameter is when a call leaves it out:
 	// fn open(path: String, mode: String = "r"). Made where the call is.
 	Default Expr
@@ -364,12 +406,17 @@ func (p *Param) String() string {
 
 type StructDecl struct {
 	BaseNode
-	Name       string
-	TypeParams []string
-	Bounds     map[string][]*Type // See FnDecl.Bounds
-	Fields     []*Field
-	Pub        bool
-	Module     string // The module that declares it, whose fields are its
+	Name string
+
+	// Annotations are the values written before the declaration with an
+	// @: struct literals, of structs declared with @Annotation, made of
+	// constants (see docs/reference/language/spec.md).
+	Annotations []Expr
+	TypeParams  []string
+	Bounds      map[string][]*Type // See FnDecl.Bounds
+	Fields      []*Field
+	Pub         bool
+	Module      string // The module that declares it, whose fields are its
 }
 
 func (d *StructDecl) declNode() {}
@@ -391,11 +438,17 @@ func (d *StructDecl) String() string {
 
 type EnumDecl struct {
 	BaseNode
-	Name       string
-	TypeParams []string
-	Bounds     map[string][]*Type // See FnDecl.Bounds
-	Variants   []*EnumVariant
-	Pub        bool
+	Name string
+
+	// Annotations are the values written before the declaration with an
+	// @: struct literals, of structs declared with @Annotation, made of
+	// constants (see docs/reference/language/spec.md).
+	Annotations []Expr
+	TypeParams  []string
+	Bounds      map[string][]*Type // See FnDecl.Bounds
+	Variants    []*EnumVariant
+	Pub         bool
+	Module      string // The module that declares it; "" for the program
 }
 
 func (d *EnumDecl) declNode() {}
@@ -448,7 +501,12 @@ func (v *EnumVariant) String() string {
 type Field struct {
 	BaseNode
 	Name string
-	Type *Type
+
+	// Annotations are the values written before the declaration with an
+	// @: struct literals, of structs declared with @Annotation, made of
+	// constants (see docs/reference/language/spec.md).
+	Annotations []Expr
+	Type        *Type
 
 	// Private marks a field written `priv`: only its module reads it,
 	// writes it and gives it in a literal. Any other field is as visible
@@ -1034,6 +1092,12 @@ type CastExpr struct {
 	// and then, its items gone over, one indexed, a field read. Said by
 	// the parser, or by the checker, which the passes after it read again
 	Fresh bool
+
+	// Self is the value whose type arguments the type is read from when
+	// the program runs: set by the checker in a method compiled for any
+	// type of a generic struct or enum, to a cast to a type that names a
+	// type parameter of its impl (see types.selfDescriptor). nil otherwise
+	Self *Ident
 }
 
 func (e *CastExpr) exprNode() {}
@@ -1047,6 +1111,9 @@ type TypeTestExpr struct {
 	BaseNode
 	Expr Expr
 	Type *Type
+
+	// Self is as CastExpr.Self
+	Self *Ident
 }
 
 func (e *TypeTestExpr) exprNode() {}
@@ -1081,11 +1148,17 @@ type MemberExpr struct {
 	// how many names were written, which has to be what the tuple holds
 	TupleSize int
 
-	// Receiver is, for a call of a method that is made again for each type
-	// it is used with (it casts to a type parameter of its impl, or of its
-	// own), the type of the value it is called on, as the checker found
-	// it: Box<T> in a generic function, Box<Int> once that is made for Int
+	// Receiver is, for a call of a method, or a method taken as a value,
+	// that may be made again for each type it is used with (it casts to a
+	// type parameter of its impl, or of its own), the type of the value it
+	// is called on, as the checker found it: Box<T> in a generic function,
+	// Box<Int> once that is made for Int
 	Receiver *Type
+
+	// Made is, for a variant of a generic enum that makes a value,
+	// Option.Some(1) or Option.None, the type of that value as the checker
+	// found it, as StructInitExpr.Made is
+	Made *Type
 }
 
 func (e *MemberExpr) exprNode() {}
@@ -1184,6 +1257,21 @@ type StructInitExpr struct {
 	// Shorthand are the fields written alone, Point { x }, whose value is
 	// the name: in a pattern they are names to give
 	Shorthand []string
+
+	// Made is the type of the value made, as the checker found it, of a
+	// generic struct: Box<T> in a generic function, Box<Int> once that is
+	// made for Int, or for Box { v: 1 }. A value carries it (see
+	// vm.Shape).
+	Made *Type
+
+	// SelfMade and Self say, in a method compiled for any type of a
+	// generic struct or enum, that the value made is of a type naming a
+	// type parameter of its impl, Box<Box<T>>: the type it carries, as a
+	// descriptor "#T=Box<Box<$0>>", is read when the program runs from
+	// the type arguments self carries (see types.selfDescriptor). Set by
+	// the checker; empty and nil otherwise
+	SelfMade string
+	Self     *Ident
 }
 
 func (e *StructInitExpr) exprNode() {}

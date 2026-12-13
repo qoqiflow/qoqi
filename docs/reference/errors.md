@@ -35,7 +35,7 @@ Every diagnostic has a code, and usually a suggestion that says the fix. `qoqi c
 | `F0011` | A warning: since the version deployed, a stage changed shape, and no `migrate fn` says how an instance there goes on. The daemon refuses the deploy while an instance is there | [flow.lock](../concepts/versioning.md#flowlock) |
 | `F0012` | A step `by` a queue that `qoqi.json` does not declare | [Queues](configuration.md#queues) |
 | `F0013` | A flow that would wait (call a step, `wait`) inside a function the machine calls from Go: the one given to `result.attempt` or `result.guard`, directly or through a function that hands it on, or the `show`, `equals` or `compare` of a type, which it calls as it formats, compares or sorts. The instance could not be written there. Call the step outside, and give what it returned | [Steps](../concepts/steps.md) |
-| `W0011` | A loop of `run` that waits with no stage in it: the instance keeps everything it did since it started, and never moves to a new version | [Versions](../concepts/versioning.md) |
+| `W0011` | A loop of `run` that waits with no stage in it: the instance keeps everything it did since it started, and moves to a new version only by being played again from its start | [Versions](../concepts/versioning.md) |
 
 ### When a stopped instance is taken up
 
@@ -44,6 +44,7 @@ Every diagnostic has a code, and usually a suggestion that says the fix. `qoqi c
 | `F0101` | The instance did something its new version does not account for: a step's result was kept, and nothing asked for it again | Another fix, a migration, or a cancellation |
 | `F0102` | The new version asks a step otherwise than it was asked under the same key: the world answered a question the new code does not ask | |
 | `F0103` | The stage the instance is at is not in the newest version as it was, and no `migrate fn` takes an instance there | Cancel it, or serve the version it runs |
+| `F0104` | The instance was frozen by a qoqi whose machine was another (its runtime changed since), and cannot be played again from its last stage | Resume it, or cancel it |
 
 See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 
@@ -103,12 +104,12 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E2029` | A pattern that cannot match the value |
 | `E2030` | An unknown variant, the wrong number of values, an enum used as a value |
 | `E2031` | A constant defined in terms of itself |
-| `E2032` | A constant whose value is not made of constants |
+| `E2032` | A constant, or an annotation, whose value is not made of constants |
 | `E2033` | `.length` on an array or a text: it is `.len()` |
 | `E2034` | `value?` where there is no failure to pass on, or nowhere to pass it |
 | `E2035` | `value?.member` on a value that cannot be `null` |
 | `E2036` | A type argument that does not implement what its parameter requires |
-| `E2037` | A function written with `->` where nothing says its types |
+| `E2037` | A function written with `->` where nothing says its types, or whose parameter states a type that does not fit what it is given |
 | `E2038` | A range that is not of whole numbers, or used as a value |
 | `E2039` | A `defer` that tries to leave: `return`, `?`, `break` or `continue` of an outer loop |
 | `E2040` | A `match` that gives a value, with a case that gives none |
@@ -119,16 +120,16 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E2045` | A method that takes `Self` called on a value known only by its trait: any other implementor would be taken. Call it where the type is known, or on a type parameter, `fn f<T: Trait>(a: T, b: T)` |
 | `E2046` | A generic struct or enum written without its type arguments (`Box` for `Box<T>`), or with too many or too few |
 | `E2047` | A generic function taken as a value: nothing says what its type parameters are. Write a function that calls it, `(x: Int) -> id(x)` |
+| `E2048` | An annotation that cannot be: of a struct not declared `@Annotation`, in a place its `on` does not list, written twice when it is not `repeatable`; an `@Annotation` whose `on` or `repeatable` is not written out |
+| `E2049` | An extern function with type parameters called with nothing saying what they are |
 | `E3001` | A generic function or type whose type arguments cannot be worked out |
-| `E3002` | Generic types that would make each other forever |
+| `E3002` | Generic types that would make each other forever, or a type looked at as a value (`reflect.typeOf`) that is made of ever larger types |
 | `E3003` | The wrong number of type arguments |
 | `E4101` | Closures that capture each other in a circle |
 | `E5002` | A name that cannot be used as a value |
 | `E5003` | The target of an assignment cannot be written |
 | `E5005` | `break` or `continue` outside a loop |
-| `E6001`–`E6003` | A function, a program or its constants too large for the bytecode: 65 536 registers, constants and functions |
 | `E6006` | A program with no usable `main` |
-| `E6007` | A call with more arguments than an instruction can take |
 | `E7002` | An `extern fn` the runtime does not provide |
 | `E8001` | No file for an imported module |
 | `E8002` | A module that does not declare the name asked for |
@@ -143,4 +144,4 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E8011` | A method that does not use `self` (a warning) |
 | `E8012` | A static function that uses `self` |
 
-Codes not listed (`E4001`–`E4006`, `E5001`, `E6004`, `E6005`, `E7001`) are raised only by a mistake of the compiler itself: please report one with the program that caused it.
+Codes not listed (`E4001`–`E4006`, `E5001`, `E7001`) are raised only by a mistake of the compiler itself: please report one with the program that caused it.

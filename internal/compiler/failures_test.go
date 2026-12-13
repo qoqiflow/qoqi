@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 const failureImports = `
@@ -36,12 +36,12 @@ fn main() -> Int {
 	if out != "70\n" {
 		t.Errorf("expected the program to stop after the first line, got %q", out)
 	}
-	failure, ok := err.(*vm.RuntimeError)
+	failure, ok := err.(*core.RuntimeError)
 	if !ok {
 		t.Fatalf("expected a runtime error, got %T: %v", err, err)
 	}
 	// The message is the arguments, written as print writes them
-	if failure.Kind != vm.KindPanic || failure.Message != "cannot withdraw 300 from 100" {
+	if failure.Kind != core.KindPanic || failure.Message != "cannot withdraw 300 from 100" {
 		t.Errorf("unexpected failure: %s %q", failure.Kind, failure.Message)
 	}
 	// Where it was called, then the calls that led there
@@ -286,12 +286,12 @@ fn main() -> Int {
 	want := `true index out of bounds: 2 (length 1)
 third test.qi 7 17
 index out of bounds: 2 (length 1), at test.qi:7:17 in function 'third'
-["third:7", "load:10", "lambda_0:13", "std.result.attempt_Int:261", "main:13"]
+["third:7", "load:10", "lambda_0:13", "std.result.attempt<Int>:261", "main:13"]
 index out of bounds: 2 (length 1)
   at test.qi:7:17 in function 'third'
   called from test.qi:10:12 in function 'load'
   called from test.qi:13:40 in function 'lambda_0'
-  called from <std>/result.qi:261:8 in function 'std.result.attempt_Int'
+  called from <std>/result.qi:261:8 in function 'std.result.attempt<Int>'
   called from test.qi:13:11 in function 'main'
 handled as an index problem
 `
@@ -424,7 +424,7 @@ fn main() -> Int { panic("state:", P { x: 1 }, [1, 2], 3.5, true, null); }`)
 		t.Errorf("expected every value in the message, got %v", err)
 	}
 	_, _, err = runProgram(t, `fn main() -> Int { panic(); }`)
-	if failure, ok := err.(*vm.RuntimeError); !ok || failure.Kind != vm.KindPanic || failure.Message != "" {
+	if failure, ok := err.(*core.RuntimeError); !ok || failure.Kind != core.KindPanic || failure.Message != "" {
 		t.Errorf("expected a panic without a message, got %v", err)
 	}
 }
@@ -495,8 +495,8 @@ fn main() -> Int {
 			if out != "before\ncleaned up\n" {
 				t.Errorf("expected the program to stop at the '?', its defer run, got %q", out)
 			}
-			failure, ok := err.(*vm.RuntimeError)
-			if !ok || failure.Kind != vm.KindPanic || failure.Message != c.want {
+			failure, ok := err.(*core.RuntimeError)
+			if !ok || failure.Kind != core.KindPanic || failure.Message != c.want {
 				t.Fatalf("expected the program to end with %q, got %v", c.want, err)
 			}
 			if frame := failure.Stack[0]; frame.Function != "main" || strings.TrimSpace(frame.SourceLine) != "let n = load()?;" {

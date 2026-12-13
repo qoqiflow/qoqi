@@ -10,15 +10,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	lerrors "github.com/qoqiflow/qoqi/internal/errors"
 	"github.com/qoqiflow/qoqi/internal/flowd"
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // What the console asks of the daemon: the program described, starts
@@ -113,7 +114,7 @@ func described(t *testing.T) (*flowd.Daemon, *httptest.Server, string) {
 	if err != nil || errs.HasErrors() {
 		t.Fatalf("%v %v", err, errs.Diagnostics)
 	}
-	rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+	rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 	d := flowd.New(rt, []string{"Expense"})
 	d.Schema = flowd.SchemaOf(file, result.AST, []string{file})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -339,7 +340,7 @@ func TestWhereAnInstanceWaits(t *testing.T) {
 	if task.Task != "0" || task.Waiting != "suspendFor" || task.Until < time.Now().Add(59*time.Minute).UnixMilli() {
 		t.Errorf("task 0 waits for the clock, an hour from now: %+v", task)
 	}
-	var own []vm.PlaceFrame
+	var own []core.PlaceFrame
 	for _, f := range task.Frames {
 		if f.File == file {
 			own = append(own, f)
@@ -488,8 +489,9 @@ func TestTheTokenOfAHome(t *testing.T) {
 	if err != nil || len(first) < 32 {
 		t.Fatalf("expected a token drawn, got %q %v", first, err)
 	}
+	// Windows has no mode for that: the rights of the user's folders keep it
 	info, err := os.Stat(flowd.TokenFile(store))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Errorf("expected the file readable by its user alone, got %v %v", info, err)
 	}
 	again, err := flowd.HomeToken(store)
@@ -657,7 +659,7 @@ fn main() {}
 		if err != nil || errs.HasErrors() {
 			t.Fatalf("%s: %v %v", name, err, errs.Diagnostics)
 		}
-		rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+		rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 		rt.Workers = 4
 		flows := []string{"Count"}
 		if name == "mail.qi" {
@@ -791,7 +793,7 @@ fn main() {}
 	if err != nil || errs.HasErrors() {
 		t.Fatalf("%v %v", err, errs.Diagnostics)
 	}
-	rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+	rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 	d := flowd.New(rt, []string{"Tally"})
 	d.Schema = flowd.SchemaOf(file, result.AST, []string{file})
 	ctx, cancel := context.WithCancel(context.Background())

@@ -3,12 +3,12 @@ package compiler
 import (
 	"bytes"
 	"fmt"
-	"github.com/qoqiflow/qoqi/internal/ast"
 	"strings"
 	"testing"
 
+	"github.com/qoqiflow/qoqi/internal/ast"
+
 	"github.com/qoqiflow/qoqi/internal/errors"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // sources is a program of several files held in memory. The entry file is
@@ -43,9 +43,7 @@ func runModules(t *testing.T, fs sources) (string, error) {
 	}
 
 	var out bytes.Buffer
-	machine := vm.NewVM()
-	machine.SetOutput(&out)
-	_, err := machine.Exec(result.Chunk)
+	_, err := execute(t, result, &out)
 	return out.String(), err
 }
 
@@ -68,7 +66,7 @@ func expectModulesError(t *testing.T, fs sources, code, file, msg string) {
 	if !errs.HasErrors() {
 		t.Fatal("expected a diagnostic, got none")
 	}
-	if result.Chunk != nil {
+	if result.Program != nil {
 		t.Error("expected no bytecode for a rejected program")
 	}
 	d := errs.Diagnostics[0]
@@ -515,18 +513,19 @@ func TestModulesFunctionsAreNamedInBytecode(t *testing.T) {
 		t.Fatalf("unexpected diagnostics: %v", errs.Diagnostics)
 	}
 
-	idx := result.Chunk.FindPrototype("geo.area.square")
-	if idx < 0 {
-		t.Fatal("expected the function to be named geo.area.square in the bytecode")
+	fn := functionOf(result, "geo.area.square")
+	if fn == nil {
+		t.Fatal("expected the function to be named geo.area.square in the program")
 	}
-	info := result.Chunk.GetDebugInfo(result.Chunk.Prototypes[idx].CodeStart)
-	if info == nil || info.FilePath != "geo/area.qi" || !strings.Contains(info.SourceLine, "side * side") {
-		t.Errorf("expected debug info pointing into geo/area.qi, got %+v", info)
+	pos, ok := firstPlace(fn)
+	line, _ := result.Program.SourceLine(pos.File, pos.Line)
+	if !ok || pos.File != "geo/area.qi" || !strings.Contains(line, "side * side") {
+		t.Errorf("expected the function to point into geo/area.qi, got %v %q", pos, line)
 	}
 
-	value, err := vm.NewVM().Exec(result.Chunk)
-	if err != nil || !value.IsInt() || value.AsInt() != 9 {
-		t.Errorf("expected 9, got %s, %v", vm.FormatValue(value), err)
+	value, err := execute(t, result, nil)
+	if err != nil || !isInt(value, 9) {
+		t.Errorf("expected 9, got %s, %v", formatValue(value), err)
 	}
 }
 
@@ -655,9 +654,7 @@ func TestStandardLibraryIsAPackage(t *testing.T) {
 		t.Fatalf("unexpected diagnostics: %v", errs.Diagnostics)
 	}
 	var out bytes.Buffer
-	machine := vm.NewVM()
-	machine.SetOutput(&out)
-	if _, err := machine.Exec(result.Chunk); err != nil || out.String() != "42\n" {
+	if _, err := execute(t, result, &out); err != nil || out.String() != "42\n" {
 		t.Errorf("expected the program's own std to be used, got %q, %v", out.String(), err)
 	}
 
@@ -824,9 +821,9 @@ func TestLengthCompilesToOneInstruction(t *testing.T) {
 		t.Errorf("expected no call of the length functions in main, got:\n%s", main)
 	}
 
-	value, err := vm.NewVM().Exec(result.Chunk)
-	if err != nil || !value.IsInt() || value.AsInt() != 6 {
-		t.Errorf("expected 6, got %s, %v", vm.FormatValue(value), err)
+	value, err := execute(t, result, nil)
+	if err != nil || !isInt(value, 6) {
+		t.Errorf("expected 6, got %s, %v", formatValue(value), err)
 	}
 }
 
@@ -1002,9 +999,9 @@ func TestResultNeedsNoImport(t *testing.T) {
 	if errs.HasErrors() {
 		t.Fatalf("unexpected diagnostics: %v", errs.Diagnostics)
 	}
-	for _, proto := range result.Chunk.Prototypes {
-		if strings.HasPrefix(proto.Name, "std.result") {
-			t.Errorf("expected nothing of std.result in a program that does not say Result, found %s", proto.Name)
+	for _, fn := range result.IR.Functions {
+		if strings.HasPrefix(fn.Name, "std.result") {
+			t.Errorf("expected nothing of std.result in a program that does not say Result, found %s", fn.Name)
 		}
 	}
 

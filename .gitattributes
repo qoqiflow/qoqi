@@ -1,0 +1,4 @@
+# The text files of the repository end their lines with \n everywhere,
+# Windows included: qoqi fmt and gofmt write them so, and the tests read
+# them as they are.
+* text=auto eol=lf

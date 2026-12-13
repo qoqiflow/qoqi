@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/flowrt"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // The versions deployed, kept one after another: what each changed, what
@@ -22,7 +21,8 @@ type DeployView struct {
 	Flows   []string `json:"flows"`
 	Files   []string `json:"files,omitempty"`
 	Changes []string `json:"changes,omitempty"` // what it changed of the stages of the version before
-	Moving  int      `json:"moving"`            // instances that were to move to it when it was deployed
+	Moved   int      `json:"moved"`             // instances that moved to it when it was deployed
+	Moving  int      `json:"moving"`            // and that were to move to it at their next stage
 
 	// Alive is how many instances alive run it now; Serving, whether it is
 	// the version a new instance starts on
@@ -47,7 +47,7 @@ func (d *Daemon) view(dep flowrt.Deployed, sources bool) *DeployView {
 	v := &DeployView{Seq: dep.Seq, Program: dep.Name, Version: dep.Version, At: time.UnixMilli(dep.At).UTC().Format(time.RFC3339Nano)}
 	var report Report
 	if json.Unmarshal(dep.Report, &report) == nil {
-		v.Changes, v.Moving = report.Changes, report.Moving
+		v.Changes, v.Moved, v.Moving = report.Changes, report.Moved, report.Moving
 	}
 	v.Removed = dep.Version == ""
 	if v.Removed {
@@ -173,7 +173,7 @@ func sourcesOf(dep flowrt.Deployed) map[string]string {
 
 // fingerprintOf is the version a program serves now.
 func fingerprintOf(p Program) string {
-	return vm.Fingerprint(p.Runtime.Newest())
+	return p.Runtime.Newest().Fingerprint()
 }
 
 // redeploy is POST /api/deployments/{seq}/redeploy: the version of a

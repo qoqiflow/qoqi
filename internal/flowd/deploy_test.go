@@ -127,7 +127,7 @@ func packageOf(t *testing.T, name, src string) *flowd.Package {
 	if errs.HasErrors() {
 		t.Fatalf("%v", errs.Diagnostics)
 	}
-	pkg, err := flowd.PackageOf(name, name+".qi", result.AST, result.Chunk, map[string]string{name + ".qi": src})
+	pkg, err := flowd.PackageOf(name, name+".qi", result.AST, result.Program, map[string]string{name + ".qi": src})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,6 +166,7 @@ type emptyDaemon struct {
 	d      *flowd.Daemon
 	server *httptest.Server
 	out    *lines
+	log    *lines // what the daemon says in its journal
 	stores map[string]*flowrt.Memory
 	kept   *flowrt.Memory // where the deployments are kept
 	stop   func()
@@ -177,7 +178,7 @@ func newEmptyDaemon(t *testing.T, stores map[string]*flowrt.Memory, kept *flowrt
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &emptyDaemon{d: d, out: &lines{}, stores: stores, kept: kept}
+	e := &emptyDaemon{d: d, out: &lines{}, log: &lines{}, stores: stores, kept: kept}
 	var mu sync.Mutex
 	d.Open = func(name string) (flowrt.Store, error) {
 		mu.Lock()
@@ -187,7 +188,7 @@ func newEmptyDaemon(t *testing.T, stores map[string]*flowrt.Memory, kept *flowrt
 		}
 		return e.stores[name], nil
 	}
-	d.Deployments, d.Workers, d.Out = kept, 4, e.out
+	d.Deployments, d.Workers, d.Out, d.Log = kept, 4, e.out, e.log
 	if err := d.Restore(); err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +266,7 @@ func TestADaemonStartedEmptyIsGivenItsPrograms(t *testing.T) {
 	// A second version, the stage as it was: the instance asleep takes its
 	// next note with the new step, with no restart
 	status, body = e.deploy(t, false, packageOf(t, "tally", tally(2)))
-	if status != http.StatusOK || !strings.Contains(body, `"moving": 1`) {
+	if status != http.StatusOK || !strings.Contains(body, `"moved": 1`) {
 		t.Fatalf("second deploy: %d %s", status, body)
 	}
 	e.send(t, "t", "b", "k2")
@@ -284,7 +285,7 @@ func TestADaemonStartedEmptyIsGivenItsPrograms(t *testing.T) {
 
 	// Dry with its migration: said, not done
 	status, body = e.deploy(t, true, packageOf(t, "tally", tally(3)))
-	if status != http.StatusOK || !strings.Contains(body, `"dry": true`) || !strings.Contains(body, "last: String is new") {
+	if status != http.StatusOK || !strings.Contains(body, `"dry": true`) || !strings.Contains(body, "last: String is new") || !strings.Contains(body, `"moved": 1`) {
 		t.Fatalf("a dry deploy: %d %s", status, body)
 	}
 	e.send(t, "t", "d", "k4")
@@ -298,10 +299,9 @@ func TestADaemonStartedEmptyIsGivenItsPrograms(t *testing.T) {
 	e.send(t, "t", "stop", "k6")
 	_, result := call(t, e.d, e.server, "GET", "/api/instances/t/result?wait=10s", "")
 	// 1 from v1, 2 for each of b, c, d from v2, 3 from v3. The instance
-	// waited for e in v2's run, which took it: its step ran in v3, the
-	// newest that has it, and the instance moved at the stage after,
-	// through the migration, which knew no last note
-	if strings.TrimSpace(result) != `"ada 10 after none yet"` {
+	// waited for e in v2's run: it moved to v3 as it was deployed, through
+	// the migration, and v3 took e, its last note
+	if strings.TrimSpace(result) != `"ada 10 after e"` {
 		t.Errorf("expected the notes counted by the version that took each, got %s; printed %v", result, e.out.seen)
 	}
 
@@ -314,8 +314,8 @@ func TestADaemonStartedEmptyIsGivenItsPrograms(t *testing.T) {
 	if !history[0].Serving || history[1].Serving || history[0].Seq <= history[1].Seq || history[2].Changes != nil {
 		t.Errorf("the last serves, the first changed nothing before it: %s", body)
 	}
-	if len(history[0].Changes) == 0 || history[0].Moving != 1 || history[1].Moving != 1 {
-		t.Errorf("what each changed, and how many were to move: %s", body)
+	if len(history[0].Changes) == 0 || history[0].Moved != 1 || history[1].Moved != 1 {
+		t.Errorf("what each changed, and how many moved: %s", body)
 	}
 
 	// What the third changed of the second: the source, and the stage
@@ -426,7 +426,7 @@ func TestProgramsDeployedTogether(t *testing.T) {
 	if status, body := e.deploy(t, false, packageOf(t, "b", tally(1))); status != http.StatusConflict || !strings.Contains(body, "a has a flow Tally already") {
 		t.Errorf("b after a: %d %s", status, body)
 	}
-	if status, body := e.deploy(t, false, &flowd.Package{Name: "broken", Bytecode: []byte("not bytecode"), Flows: []string{"X"}}); status != http.StatusConflict || !strings.Contains(body, "cannot be read") {
+	if status, body := e.deploy(t, false, &flowd.Package{Name: "broken", Program: []byte(`"not a program"`), Flows: []string{"X"}}); status != http.StatusConflict || !strings.Contains(body, "cannot be read") {
 		t.Errorf("bytecode that is not: %d %s", status, body)
 	}
 }
@@ -482,7 +482,7 @@ func TestDeployingWhileInstancesRun(t *testing.T) {
 func TestADaemonMadeWithItsPrograms(t *testing.T) {
 	errs := lerrors.NewHandler()
 	result := compiler.Compile(tally(1), "tally.qi", errs)
-	rt := flowrt.New(result.Chunk, flowrt.NewMemory(), io.Discard)
+	rt := flowrt.New(result.Program, flowrt.NewMemory(), io.Discard)
 	d := flowd.New(rt, []string{"Tally"})
 	if _, err := d.Deploy(packageOf(t, "other", strings.ReplaceAll(tally(1), "Tally", "Other")), false); err == nil || !strings.Contains(err.Error(), "serves the programs it was made with") {
 		t.Errorf("expected a deploy refused, got %v", err)
@@ -553,7 +553,7 @@ func moduleProgram(t *testing.T, modules map[string]string) (*flowd.Package, err
 	if errs.HasErrors() {
 		t.Fatalf("%v", errs.Diagnostics)
 	}
-	return flowd.PackageOf("main", "main.qi", result.AST, result.Chunk, files)
+	return flowd.PackageOf("main", "main.qi", result.AST, result.Program, files)
 }
 
 // A flow declared in a module is the program's: deployed with it, started

@@ -8,11 +8,13 @@ import (
 
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/compiler"
+	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
 	_ "github.com/qoqiflow/qoqi/internal/inspect" // The natives of std.compiler
+	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/parser"
+	"github.com/qoqiflow/qoqi/internal/runtest"
 	"github.com/qoqiflow/qoqi/internal/stdlib"
-	"github.com/qoqiflow/qoqi/internal/vm"
 )
 
 // run compiles and runs a program that uses the library. imports are the
@@ -31,10 +33,7 @@ func run(t *testing.T, imports, body, input string) (string, error) {
 	}
 
 	var out bytes.Buffer
-	machine := vm.NewVM()
-	machine.SetOutput(&out)
-	machine.SetInput(strings.NewReader(input))
-	_, err := machine.Exec(result.Chunk)
+	_, err := runtest.Run(t, result.Program, runtest.Options{Out: &out, In: strings.NewReader(input)})
 	return out.String(), err
 }
 
@@ -76,7 +75,7 @@ func expectFailure(t *testing.T, imports, body, want string) {
 func expectFailureInProgram(t *testing.T, imports, body, want, source string) {
 	t.Helper()
 	_, err := run(t, imports, body, "")
-	failure, ok := err.(*vm.RuntimeError)
+	failure, ok := err.(*core.RuntimeError)
 	if !ok || !strings.Contains(failure.Message, want) {
 		t.Fatalf("expected a runtime error containing %q, got %v", want, err)
 	}
@@ -88,8 +87,8 @@ func expectFailureInProgram(t *testing.T, imports, body, want, source string) {
 func TestModulesAreEmbedded(t *testing.T) {
 	want := []string{
 		"std.arrays", "std.compiler", "std.csv", "std.dict", "std.encoding", "std.flow", "std.format", "std.formatter", "std.fs", "std.hash", "std.http", "std.io", "std.json",
-		"std.layout", "std.list", "std.log", "std.map",
-		"std.math", "std.ops", "std.option", "std.os", "std.path", "std.random", "std.regex", "std.result", "std.semver", "std.set", "std.sql", "std.strings", "std.task", "std.test", "std.time", "std.url",
+		"std.layout", "std.list", "std.llm", "std.log", "std.map",
+		"std.math", "std.ops", "std.option", "std.os", "std.path", "std.random", "std.reflect", "std.regex", "std.result", "std.semver", "std.set", "std.sql", "std.strings", "std.task", "std.test", "std.time", "std.url",
 	}
 	if got := stdlib.Modules(); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("expected the modules %v, got %v", want, got)
@@ -137,11 +136,11 @@ func TestExternsMatchNatives(t *testing.T) {
 	}
 
 	for name := range declared {
-		if !vm.IsNative(name) {
-			t.Errorf("%s is declared with extern fn but the virtual machine has no such native", name)
+		if !natives.Known(name) {
+			t.Errorf("%s is declared with extern fn but the machine has no such native", name)
 		}
 	}
-	for _, name := range vm.NativeNames() {
+	for _, name := range natives.Names() {
 		if declared[name] == nil {
 			t.Errorf("the native %s is not declared by any module of the library", name)
 		}
@@ -686,7 +685,8 @@ func TestTime(t *testing.T) {
 }
 
 func TestIO(t *testing.T) {
-	dir := t.TempDir()
+	// Written with /, which every system opens, to stand in a text of Qoqi
+	dir := strings.ReplaceAll(t.TempDir(), `\`, "/")
 	body := strings.ReplaceAll(`
 		let path = "DIR/notes.txt";
 

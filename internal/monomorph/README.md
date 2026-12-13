@@ -21,17 +21,17 @@ fn main() -> Int {
 Into concrete, specialized code like this:
 
 ```rust
-fn identity_Int(x: Int) -> Int {
+fn identity$Int(x: Int) -> Int {
     return x;
 }
 
-fn identity_String(x: String) -> String {
+fn identity$String(x: String) -> String {
     return x;
 }
 
 fn main() -> Int {
-    let a = identity_Int(42);
-    let b = identity_String("hello");
+    let a = identity$Int(42);
+    let b = identity$String("hello");
     return a;
 }
 ```
@@ -93,10 +93,10 @@ The package uses a consistent name mangling scheme to generate unique names:
 **Format**: `{base_name}_{type1}_{type2}_..._{typeN}`
 
 **Examples**:
-- `identity<Int>` → `identity_Int`
-- `map<Int, String>` → `map_Int_String`
-- `Vec<Int>` → `Vec_Int`
-- `Vec<Vec<Int>>` → `Vec_Vec_Int`
+- `identity<Int>` → `identity$Int`
+- `map<Int, String>` → `map$Int_String`
+- `Vec<Int>` → `Vec$Int`
+- `Vec<Vec<Int>>` → `Vec$Vec_Int`
 - `Option<Array<Int>>` → `Option_Array_Int`
 
 **Type Encoding**:

@@ -84,7 +84,8 @@ type StageInfo struct {
 type MethodInfo struct {
 	Type, Name uint64 // static texts
 	Func       int
-	Selector   int // its name's number, -1 if no instruction asks for it
+	Selector   int    // its name's number, -1 if no instruction asks for it
+	For        uint64 // of a method made for some type arguments, their code (ir.Method.For); null otherwise
 }
 
 // HostImport is a function of the host the module calls.
@@ -95,8 +96,9 @@ type HostImport struct {
 
 // Place is where a call is, for the stack of a failure.
 type Place struct {
-	Func string
-	Pos  token.Position
+	Func    string
+	Pos     token.Position
+	Written string // the function as a person reads its name (ir.Function.WrittenName)
 }
 
 // Result is a compiled module and what the host needs to run it.
@@ -114,9 +116,17 @@ type Result struct {
 	// Waiting are the functions of the program that can be suspended,
 	// and so are compiled with frames.
 	Waiting []string
+
+	// What the program tells the runtime of its types (ir.Program)
+	Types  map[string]*ir.TypeDecl
+	Held   map[string]*ir.HeldDecl
+	Traits map[string]string
+	// Private: the priv fields of each struct, hidden from reflection
+	Private map[string][]string
 }
 
 type gen struct {
+	guarded   map[string]bool // the functions guard.go guards
 	prog      *ir.Program
 	opts      Options
 	statics   *statics
@@ -133,6 +143,12 @@ type gen struct {
 	selectors map[string]int // the names of methods asked for on values, numbered
 	stages    map[string]map[string]StageInfo
 	mod       module
+
+	// The functions of the host the program holds as values, each made a
+	// function of the module that calls it; numbered after the helpers.
+	hostValues   []*ir.Function
+	afterHelpers int
+	signatures   map[string]string // of the helpers and those, by name
 }
 
 // selector is the number of a method's name, for the tables of methods
@@ -169,77 +185,8 @@ func Generate(prog *ir.Program, opts Options) (*Result, error) {
 	return g.run()
 }
 
-// reachable keeps the functions the program can come to run, as codegen
-// does: main and the entries, what they name, the methods of every name
-// asked for on a value, and the shows and equalities the runtime calls.
-func reachable(prog *ir.Program) []*ir.Function {
-	byName := map[string]*ir.Function{}
-	for _, fn := range prog.Functions {
-		byName[fn.Name] = fn
-	}
-	if _, ok := byName["main"]; !ok {
-		return prog.Functions
-	}
-	methods := map[string][]*ir.Function{}
-	for _, m := range prog.Methods {
-		if fn, ok := byName[m.Func]; ok {
-			methods[m.Name] = append(methods[m.Name], fn)
-		}
-	}
-	seen := map[*ir.Function]bool{}
-	var work []*ir.Function
-	reach := func(fn *ir.Function) {
-		if fn != nil && !seen[fn] {
-			seen[fn] = true
-			work = append(work, fn)
-		}
-	}
-	reach(byName["main"])
-	for _, fn := range prog.Functions {
-		if fn.Entry {
-			reach(fn)
-		}
-	}
-	for _, fn := range methods["__shown"] {
-		reach(fn)
-	}
-	for _, fn := range methods["__equal"] {
-		reach(fn)
-	}
-	for len(work) > 0 {
-		fn := work[len(work)-1]
-		work = work[:len(work)-1]
-		for _, b := range fn.Blocks {
-			for _, in := range b.Instructions {
-				for _, op := range in.Operands {
-					if c, ok := op.(ir.Constant); ok {
-						if s, ok := c.Val.(string); ok {
-							reach(byName[s])
-						}
-					}
-				}
-				if in.Op == ir.OpGetMethod && len(in.Operands) == 2 {
-					if c, ok := in.Operands[1].(ir.Constant); ok {
-						name, _ := c.Val.(string)
-						for _, m := range methods[name] {
-							reach(m)
-						}
-					}
-				}
-			}
-		}
-	}
-	var kept []*ir.Function
-	for _, fn := range prog.Functions {
-		if seen[fn] {
-			kept = append(kept, fn)
-		}
-	}
-	return kept
-}
-
 func (g *gen) run() (*Result, error) {
-	g.prog = &ir.Program{Functions: reachable(g.prog), Methods: g.prog.Methods, Private: g.prog.Private}
+	g.prog = &ir.Program{Functions: ir.Reachable(g.prog), Methods: g.prog.Methods, Private: g.prog.Private, Types: g.prog.Types, Held: g.prog.Held, Traits: g.prog.Traits}
 	for i, fn := range g.prog.Functions {
 		g.defined[fn.Name] = fn
 		g.funcIndex[fn.Name] = i
@@ -247,6 +194,12 @@ func (g *gen) run() (*Result, error) {
 	helpers := g.helpers()
 	for i, h := range helpers {
 		g.funcIndex[h.name] = len(g.prog.Functions) + i
+	}
+	g.afterHelpers = len(g.prog.Functions) + len(helpers)
+	// toString as a value is the helper it is made of
+	if i, ok := g.funcIndex[helperText]; ok {
+		g.funcIndex["toString"] = i
+		g.signatures = map[string]string{helperText: "fn(any)->string"}
 	}
 	for _, fn := range g.prog.Functions {
 		l, err := g.lower(fn)
@@ -257,6 +210,14 @@ func (g *gen) run() (*Result, error) {
 		g.fns = append(g.fns, l)
 	}
 	g.fns = append(g.fns, helpers...)
+	// Made while the program was lowered, and lowered themselves after it
+	for _, fn := range g.hostValues {
+		l, err := g.lower(fn)
+		if err != nil {
+			return nil, err
+		}
+		g.fns = append(g.fns, l)
+	}
 	for _, f := range g.fns {
 		if err := handlers(f); err != nil {
 			return nil, fmt.Errorf("%s: %w", f.name, err)
@@ -273,7 +234,7 @@ func (g *gen) run() (*Result, error) {
 		}
 	}
 	// Every function with frames pushes and pops them; every check traces
-	for _, name := range []string{"rt_frame_push", "rt_frame_pop", "rt_trace", "rt_catch", "rt_callee", "rt_overflow", "rt_div_zero", "rt_init_field", "rt_site_done", "rt_equal"} {
+	for _, name := range []string{"rt_frame_push", "rt_frame_pop", "rt_trace", "rt_catch", "rt_callee", "rt_overflow", "rt_div_zero", "rt_init_field", "rt_site_done", "rt_equal", "rt_too_deep", "rt_no_fuel"} {
 		g.rtUsed[name] = true
 	}
 	var rtNames []string
@@ -324,6 +285,8 @@ func (g *gen) run() (*Result, error) {
 		if !info.Helper {
 			fn := g.prog.Functions[i]
 			info.Step, info.Once, info.ByQueue, info.Signature = fn.Step, fn.Once, fn.ByQueue, fn.Signature
+		} else {
+			info.Signature = g.signatures[f.name]
 		}
 		res.Funcs = append(res.Funcs, info)
 	}
@@ -333,10 +296,15 @@ func (g *gen) run() (*Result, error) {
 			if !asked {
 				sel = -1
 			}
-			res.Methods = append(res.Methods, MethodInfo{Type: g.statics.str(m.Type), Name: g.statics.str(m.Name), Func: i, Selector: sel})
+			info := MethodInfo{Type: g.statics.str(m.Type), Name: g.statics.str(m.Name), Func: i, Selector: sel, For: valueNull}
+			if m.For != "" {
+				info.For = g.statics.str(m.For)
+			}
+			res.Methods = append(res.Methods, info)
 		}
 	}
 	res.Selectors = len(g.selectors)
+	res.Types, res.Held, res.Traits, res.Private = g.prog.Types, g.prog.Held, g.prog.Traits, g.prog.Private
 	res.Stages = g.stages
 
 	g.mod.table = true
@@ -397,8 +365,14 @@ func (g *gen) callClass(f *lfn, in *inst) class {
 // classify works out the class of every function: the most any of its
 // calls can do, to a fixed point.
 func (g *gen) classify() {
+	g.guarded = map[string]bool{}
 	for _, f := range g.fns {
 		g.classOf[f.name] = cPure
+		// A guarded function can fail: too deep, or out of fuel
+		if guarded(f) {
+			g.guarded[f.name] = true
+			g.classOf[f.name] = cThrow
+		}
 	}
 	for changed := true; changed; {
 		changed = false
@@ -540,7 +514,10 @@ func equalInts(a, b []int) bool {
 // ---- Places ----
 
 func (g *gen) place(f *lfn, pos token.Position) int32 {
-	p := Place{Func: f.name, Pos: pos}
+	p := Place{Func: f.name, Pos: pos, Written: f.name}
+	if f.ir != nil {
+		p.Written = f.ir.WrittenName()
+	}
 	if i, ok := g.placeOf[p]; ok {
 		return int32(i)
 	}
@@ -553,7 +530,7 @@ func (g *gen) place(f *lfn, pos token.Position) int32 {
 // those that take any number of arguments, how many.
 func hostKey(in *inst) string {
 	switch in.name {
-	case "print", "print_line", "panic", "$step_ask", "$stage":
+	case "print", "print_line", "panic", "$step_ask", "$stage", "__is", "__cast":
 		return fmt.Sprintf("%s/%d", in.name, len(in.args))
 	}
 	return in.name

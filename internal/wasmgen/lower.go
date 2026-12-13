@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/qoqiflow/qoqi/internal/codes"
 	"github.com/qoqiflow/qoqi/internal/ir"
 	"github.com/qoqiflow/qoqi/internal/resolve"
 	"github.com/qoqiflow/qoqi/internal/token"
@@ -110,7 +111,7 @@ func (f *lfn) newBlock() *block {
 	return b
 }
 
-// ---- Boxed values, as internal/vm/value.go ----
+// ---- Boxed values, as runtime/rt.h has them ----
 
 const (
 	nanBase    = 0x7FF0000000000000
@@ -174,7 +175,7 @@ func (s *statics) simpleStruct(a arg) (string, bool) {
 	}
 	for text, at := range s.index {
 		if uint64(at) == a.val&payload {
-			if len(text) > 2 && text[0] == '{' && text[len(text)-1] == '}' && !strings.ContainsAny(text[1:len(text)-1], ":|{}") {
+			if len(text) > 2 && text[0] == '{' && text[len(text)-1] == '}' && !strings.ContainsAny(text[1:len(text)-1], ":|{}#") {
 				return text[1 : len(text)-1], true
 			}
 			return "", false
@@ -469,7 +470,24 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 			name, _ := c.Val.(string)
 			i, ok := l.g.funcIndex[name]
 			if !ok {
-				return fmt.Errorf("unsupported by the wasm backend: the host function %s as a value", name)
+				var err error
+				if i, err = l.g.hostValue(name); err != nil {
+					return err
+				}
+			}
+			l.rt(d, "rt_func_value", raw(i))
+			return nil
+		}
+		// A register given a different function on each path (the method
+		// of a trait chosen by the type of a value) holds a value
+		if c, ok := constOf(in); ok && c.Type == "FuncRef" {
+			name, _ := c.Val.(string)
+			i, ok := l.g.funcIndex[name]
+			if !ok {
+				var err error
+				if i, err = l.g.hostValue(name); err != nil {
+					return err
+				}
 			}
 			l.rt(d, "rt_func_value", raw(i))
 			return nil
@@ -578,12 +596,19 @@ func (l *lowerer) instr(in *ir.Instruction, rest []*ir.Instruction) error {
 			}
 		}
 		l.made[d] = true
+		// A value of a generic type whose type arguments are known here
+		// carries them: Box<Int>, Option<Int>.Some
+		typeName, of := codes.Made(name)
+		carried, shown := v(valueNull), v(valueNull)
+		if of != "" {
+			carried, shown = v(l.g.statics.str(of)), v(l.g.statics.str(codes.Written(of)))
+		}
 		if len(names) > 0 && len(names) == fields && !l.out.captured[d] {
 			at := l.g.statics.cache()
 			l.site[d] = &site{at: at, fields: fields}
-			l.rt(d, "rt_new_site", raw(int(at)), raw(kindNum), v(l.g.statics.str(name)), raw(fields))
+			l.rt(d, "rt_new_site", raw(int(at)), raw(kindNum), v(l.g.statics.str(typeName)), carried, shown, raw(fields))
 		} else {
-			l.rt(d, "rt_new_object", raw(kindNum), v(l.g.statics.str(name)), raw(fields))
+			l.rt(d, "rt_new_object", raw(kindNum), v(l.g.statics.str(typeName)), carried, shown, raw(fields))
 		}
 
 	case ir.OpSetField:
@@ -722,10 +747,21 @@ func (l *lowerer) call(in *ir.Instruction, d int, rest []*ir.Instruction) error 
 	case "std.result.protect":
 		l.emit(&inst{k: kCall, dest: d, name: helperProtect, args: args})
 	case "__is", "__cast":
+		if len(args) == 3 {
+			// The type is read from the type arguments self carries: the
+			// host's to tell
+			l.emit(&inst{k: kHost, dest: d, name: name, args: args})
+			return nil
+		}
 		if len(args) != 2 {
-			return fmt.Errorf("%s expects 2 arguments", name)
+			return fmt.Errorf("%s expects 2 or 3 arguments", name)
 		}
 		l.typeTest(name, d, args[0], args[1])
+	case "__carry":
+		if len(args) != 3 {
+			return fmt.Errorf("%s expects 3 arguments", name)
+		}
+		l.emit(&inst{k: kHost, dest: d, name: name, args: args})
 	default:
 		if rt, ok := nativeIntrinsics[name]; ok {
 			l.rt(d, rt, args...)

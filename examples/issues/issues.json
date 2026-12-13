@@ -1,0 +1,11 @@
+{
+    "total": 6,
+    "issues": [
+        {"issue_key": "WEB-101", "fields": {"summary": "Login page times out", "status": {"name": "Open"}, "priority": "High", "points": 5, "labels": ["auth", "web"]}, "created": "2026-11-02"},
+        {"issue_key": "WEB-102", "fields": {"summary": "Typo on the pricing page", "status": {"name": "Done"}, "priority": "Low", "points": 1}, "created": "2026-11-03"},
+        {"issue_key": "API-7", "fields": {"summary": "Rate limit headers missing", "status": {"name": "In Progress"}, "priority": "Medium", "points": 3, "labels": ["api"]}},
+        {"issue_key": "API-9", "fields": {"summary": "Orders endpoint returns 500 on empty cart", "status": {"name": "Open"}, "priority": "High", "points": 8, "labels": ["api", "orders"]}, "watchers": 4},
+        {"issue_key": "WEB-110", "fields": {"summary": "Dark mode contrast", "status": null, "priority": "Low", "labels": ["web", "design"]}},
+        {"issue_key": "OPS-3", "fields": {"summary": "Rotate the database password", "status": {"name": "Done"}, "priority": "Medium", "points": 2}}
+    ]
+}
