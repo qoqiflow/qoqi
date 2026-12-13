@@ -683,8 +683,14 @@ fn main() {}
 	if got, code := flowCommand(t, dir, "send", "m", "letters", `{"text": "x"}`); code == 0 || !strings.Contains(got, "has no inbox letters") {
 		t.Errorf("no such inbox: %d %s", code, got)
 	}
-	// What it waits for, in words: not its inbox's inner name
-	if got, _ := flowCommand(t, dir, "ls"); !strings.Contains(got, "waits for a message on notes") || strings.Contains(got, "inbox:") {
+	// What it waits for, in words: not its inbox's inner name, once it has
+	// taken the message sent and waits again
+	got, _ := flowCommand(t, dir, "ls")
+	for deadline := time.Now().Add(10 * time.Second); strings.Contains(got, "due now") && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		got, _ = flowCommand(t, dir, "ls")
+	}
+	if !strings.Contains(got, "waits for a message on notes") || strings.Contains(got, "inbox:") {
 		t.Errorf("ls of an instance waiting on its inbox: %s", got)
 	}
 	flowCommand(t, dir, "send", "m", "notes", `{"text": "again"}`, "--key", "n2")
@@ -696,7 +702,7 @@ fn main() {}
 	if got, _ := flowCommand(t, dir, "ls"); !strings.Contains(got, `returned "ada: hello, again"`) {
 		t.Errorf("ls of an ended instance: %s", got)
 	}
-	got, _ := flowCommand(t, dir, "show", "m")
+	got, _ = flowCommand(t, dir, "show", "m")
 	for _, line := range []string{"Mailbox   m   version ", `owner   "ada"`} {
 		if !strings.Contains(got, line) {
 			t.Errorf("show: expected %q in\n%s", line, got)
