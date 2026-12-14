@@ -170,6 +170,10 @@ pub fn undone(queue: Queue, step: Any) -> Queue {
 // The name of a step, given as a value: what undoes a step of a queue.
 extern fn stepName(step: Any) -> String;
 
+// The name a daemon serves the program under, what its measures are
+// noted under; "" in a test or a run of its own.
+extern fn served() -> String;
+
 impl Carrier for Queue {
     fn carry(call: Call) -> Result<Json, String> {
         // What the application answered is a value of the program already:
@@ -308,11 +312,12 @@ impl Per {
 
 // Notes an amount of something a step used, under a name: the tokens a
 // model read, the dollars it cost. Kept in the flows' database with what
-// the step returns, so a step that runs again does not count twice; the
-// console shows them, and flow.total adds them up. The name, the unit and
-// the attributes follow OpenTelemetry's metric model: "USD", "{token}", "ms", and what tells the amounts
-// apart, {"model": "claude-haiku-5-5"}. Asked outside a step, it stops
-// the program.
+// the step returns, so a step that runs again does not count twice, and
+// under the program: the console shows each program's, and flow.total
+// adds up those of this one. The name, the unit and the attributes follow
+// OpenTelemetry's metric model: "USD", "{token}", "ms", and what tells
+// the amounts apart, {"model": "claude-haiku-5-5"}. Asked outside a step,
+// it stops the program.
 //
 //     flow.measure("llm.dollars", usage.dollars, "USD", {"model": name});
 pub fn measure(name: String, amount: Float, unit: String = "", attributes: Dict<String> = {}) {
@@ -320,8 +325,9 @@ pub fn measure(name: String, amount: Float, unit: String = "", attributes: Dict<
     tx.exec(measuresTable)!;
 
     tx.exec(
-        "INSERT INTO qoqi_measures (name, amount, unit, attributes, at, step) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO qoqi_measures (program, name, amount, unit, attributes, at, step) VALUES (?, ?, ?, ?, ?, ?, ?)",
         [
+            Value.Text(served()),
             Value.Text(name),
             Value.Float(amount),
             Value.Text(unit),
@@ -332,8 +338,9 @@ pub fn measure(name: String, amount: Float, unit: String = "", attributes: Dict<
     )!;
 }
 
-// How much of a measure every instance of every flow noted over the
-// last hour, day or month: what a budget is checked against.
+// How much of a measure the instances of this program noted over the
+// last hour, day or month, whatever their flow: what a budget is checked
+// against. Another program the daemon serves has its own.
 //
 //     if flow.total("llm.dollars", Per.Day).usd() >= 20.usd() { ... }
 pub fn total(name: String, per: Per) -> Float {
@@ -341,15 +348,15 @@ pub fn total(name: String, per: Per) -> Float {
     tx.exec(measuresTable)!;
 
     let row = tx.one(
-        "SELECT COALESCE(SUM(amount), 0) AS total FROM qoqi_measures WHERE name = ? AND at >= ?",
-        [Value.Text(name), Value.Int(time.now() - per.milliseconds())],
+        "SELECT COALESCE(SUM(amount), 0) AS total FROM qoqi_measures WHERE program = ? AND name = ? AND at >= ?",
+        [Value.Text(served()), Value.Text(name), Value.Int(time.now() - per.milliseconds())],
     )!;
 
     return row?.float("total") ?? 0.0;
 }
 
 // The daemon reads the same table, for the console
-const measuresTable = "CREATE TABLE IF NOT EXISTS qoqi_measures (name VARCHAR(200) NOT NULL, amount DOUBLE PRECISION NOT NULL, unit VARCHAR(50) NOT NULL, attributes TEXT NOT NULL, at BIGINT NOT NULL, step VARCHAR(500) NOT NULL)";
+const measuresTable = "CREATE TABLE IF NOT EXISTS qoqi_measures (program VARCHAR(200) NOT NULL, name VARCHAR(200) NOT NULL, amount DOUBLE PRECISION NOT NULL, unit VARCHAR(50) NOT NULL, attributes TEXT NOT NULL, at BIGINT NOT NULL, step VARCHAR(500) NOT NULL)";
 
 // What `within d` is given as: d is a Duration, 2.hours(). A number alone
 // is not one, and is told so.

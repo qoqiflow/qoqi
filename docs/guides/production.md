@@ -95,9 +95,9 @@ It starts with one user, `admin`, password `admin`, changed at the first sign in
 
 ## Measures
 
-What the steps note with `flow.measure(name, amount, unit, attributes)`, the tokens and dollars of the models of `std.llm` among them, is kept in the store, in the transaction of the step: a step run again counts once. The console's **Measures** page shows each one day by day and by its attributes; `flow.total(name, Per.Day)` adds one up, for a budget; `GET /api/measures` gives the same as JSON.
+What the steps note with `flow.measure(name, amount, unit, attributes)`, the tokens and dollars of the models of `std.llm` among them, is kept in the store, in the transaction of the step, under the program the daemon serves: a step run again counts once. The console's **Measures** page shows each one day by day and by its attributes, for one program or all of them; `flow.total(name, Per.Day)` adds up those of its own program, for a budget: two programs each with a budget of `20.usd()` a day spend 20 dollars each; `GET /api/measures` gives the same as JSON.
 
-A measure follows OpenTelemetry's metric model: a name (`llm.dollars`), a unit in its notation (`USD`, `{token}`, `ms`), and attributes that tell amounts apart (`{"model": "claude-haiku-5-5"}`). The daemon sends nothing anywhere: each row of the table `qoqi_measures` (`name`, `amount`, `unit`, `attributes` as JSON, `at` in milliseconds, `step`) is a data point that a collector or a dashboard of your own can read as it is.
+A measure follows OpenTelemetry's metric model: a name (`llm.dollars`), a unit in its notation (`USD`, `{token}`, `ms`), and attributes that tell amounts apart (`{"model": "claude-haiku-5-5"}`). The daemon sends nothing anywhere: each row of the table `qoqi_measures` (`program`, `name`, `amount`, `unit`, `attributes` as JSON, `at` in milliseconds, `step`) is a data point that a collector or a dashboard of your own can read as it is.
 
 ## Security
 

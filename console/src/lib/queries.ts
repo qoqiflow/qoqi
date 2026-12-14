@@ -64,8 +64,12 @@ export function useStats(days: number, flow = '') {
   return useQuery({ queryKey: ['stats', days, flow], queryFn: () => api.stats(days, flow), refetchInterval: 60_000 });
 }
 
-export function useMeasures(days: number) {
-  return useQuery({ queryKey: ['measures', days], queryFn: () => api.measures(days), refetchInterval: 60_000 });
+export function useMeasures(days: number, program?: string) {
+  return useQuery({
+    queryKey: ['measures', days, program ?? ''],
+    queryFn: () => api.measures(days, program),
+    refetchInterval: 60_000,
+  });
 }
 
 export function useUsers() {

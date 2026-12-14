@@ -18,11 +18,17 @@ const spans = [
   { days: 90, label: 'Last 90 days' },
 ];
 
+// The choice of every program: no program is called this
+const all = '\u0000all';
+
 const example = 'flow.measure("shop.revenue", cents.toFloat() / 100.0, "USD", {"region": region});';
 
 export function MeasuresPage() {
   const [days, setDays] = useState(7);
-  const measures = useMeasures(days);
+  const [program, setProgram] = useState(all);
+  const measures = useMeasures(days, program === all ? undefined : program);
+  // A program with no name noted none in the daemon: not one to choose
+  const programs = (measures.data?.programs ?? []).filter((p) => p !== '');
   return (
     <div className="grid gap-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -32,18 +38,35 @@ export function MeasuresPage() {
             What the steps noted with <span className="font-mono">flow.measure</span>: counted once, with the step that noted it.
           </p>
         </div>
-        <Select value={String(days)} onValueChange={(v) => setDays(Number(v))}>
-          <SelectTrigger className="w-40" aria-label="Span">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {spans.map((s) => (
-              <SelectItem key={s.days} value={String(s.days)}>
-                {s.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className="flex flex-wrap gap-2">
+          {(programs.length > 1 || program !== all) && (
+            <Select value={program} onValueChange={setProgram}>
+              <SelectTrigger className="w-44" aria-label="Program">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={all}>All programs</SelectItem>
+                {programs.map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {p}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <Select value={String(days)} onValueChange={(v) => setDays(Number(v))}>
+            <SelectTrigger className="w-40" aria-label="Span">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {spans.map((s) => (
+                <SelectItem key={s.days} value={String(s.days)}>
+                  {s.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       {measures.isLoading && <Skeleton className="h-64 rounded-xl" />}

@@ -145,8 +145,9 @@ export const api = {
     if (flow) query.set('flow', flow);
     return call<Stats>('GET', '/api/stats?' + query.toString()).then((r) => r.data);
   },
-  measures: (days: number) => {
+  measures: (days: number, program?: string) => {
     const query = new URLSearchParams({ days: String(days), tz: String(-new Date().getTimezoneOffset()) });
+    if (program) query.set('program', program);
     return call<Measures>('GET', '/api/measures?' + query.toString()).then((r) => r.data);
   },
 };

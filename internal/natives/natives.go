@@ -155,6 +155,7 @@ var ofTheMachine = map[string]bool{
 	"std.flow.answerKept":          true,
 	"std.flow.keptAnswer":          true,
 	"std.flow.stepName":            true,
+	"std.flow.served":              true,
 	"std.flow.noteUndo":            true,
 	"std.flow.watchInstance":       true,
 	"std.json.typed":               true,
@@ -353,6 +354,9 @@ type Context struct {
 	Done <-chan struct{}
 
 	// For a program run for a flow
+	// Served is the name a daemon serves the program under: what
+	// flow.measure notes a measure of; "" elsewhere
+	Served   string
 	Store    func() (*sql.DB, sqldb.Kind, error)
 	FlowHost FlowHost
 	Step     Step

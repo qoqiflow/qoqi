@@ -138,7 +138,7 @@ step fn charge(customer: String, cents: Int) -> Result<String, Decline>
 
 ## Measures
 
-A step notes what it used with `flow.measure`: an amount under a name, its unit and what tells amounts apart, as OpenTelemetry has them. It is kept in the step's transaction, so a step run again counts once. `flow.total(name, Per.Day)` adds up what every instance noted over the last hour, day or month.
+A step notes what it used with `flow.measure`: an amount under a name, its unit and what tells amounts apart, as OpenTelemetry has them. It is kept in the step's transaction, so a step run again counts once. `flow.total(name, Per.Day)` adds up what every instance of the program noted over the last hour, day or month; another program the daemon serves counts its own.
 
 ```qoqi
 step fn charge(order: Order) -> Result<Charge, Decline> {

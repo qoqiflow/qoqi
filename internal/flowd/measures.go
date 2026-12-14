@@ -19,6 +19,7 @@ import (
 
 // Measured is one amount noted by a step.
 type Measured struct {
+	Program    string            `json:"program"` // what the daemon served it as
 	Name       string            `json:"name"`
 	Amount     float64           `json:"amount"`
 	Unit       string            `json:"unit"`
@@ -30,7 +31,7 @@ type Measured struct {
 // left out, in milliseconds. A database where no step measured anything
 // has no table yet: nothing was noted.
 func (k *Keep) MeasuresBetween(from, to int64) ([]Measured, error) {
-	rows, err := k.db.Query(k.q(`SELECT name, amount, unit, attributes, at FROM qoqi_measures WHERE at >= ? AND at < ? ORDER BY at`), from, to)
+	rows, err := k.db.Query(k.q(`SELECT program, name, amount, unit, attributes, at FROM qoqi_measures WHERE at >= ? AND at < ? ORDER BY at`), from, to)
 	if err != nil {
 		if noTable(err) {
 			return nil, nil
@@ -42,7 +43,7 @@ func (k *Keep) MeasuresBetween(from, to int64) ([]Measured, error) {
 	for rows.Next() {
 		var m Measured
 		var attributes string
-		if err := rows.Scan(&m.Name, &m.Amount, &m.Unit, &attributes, &m.At); err != nil {
+		if err := rows.Scan(&m.Program, &m.Name, &m.Amount, &m.Unit, &attributes, &m.At); err != nil {
 			return nil, err
 		}
 		m.Attributes = map[string]string{}
@@ -105,11 +106,14 @@ type MeasureSeries struct {
 type Measures struct {
 	From     string         `json:"from"`
 	To       string         `json:"to"`
+	Program  string         `json:"program,omitempty"` // whose, or every program's
+	Programs []string       `json:"programs"`          // those that noted any over the days
 	Measures []MeasureStats `json:"measures"`
 }
 
-// measures answers GET /api/measures?days=7&tz=60: each measure over the
-// last days, by day where the person reading is, and by attributes.
+// measures answers GET /api/measures?days=7&tz=60&program=shop: each
+// measure over the last days, by day where the person reading is, and by
+// attributes; those of one program, or of all when none is named.
 func (d *Daemon) measures(w http.ResponseWriter, r *http.Request) {
 	if d.Keep == nil {
 		fail(w, http.StatusNotFound, "measures", "this daemon reads no measures: it was given no store for the console")
@@ -133,7 +137,25 @@ func (d *Daemon) measures(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "keep", err.Error())
 		return
 	}
-	answer(w, http.StatusOK, Measures{From: first.Format(time.DateOnly), To: today.Format(time.DateOnly), Measures: summed(noted, first, today, zone)})
+	program := query.Get("program")
+	seen := map[string]bool{}
+	programs := []string{}
+	mine := noted[:0:0]
+	for _, m := range noted {
+		if !seen[m.Program] {
+			seen[m.Program] = true
+			programs = append(programs, m.Program)
+		}
+		if program == "" || m.Program == program {
+			mine = append(mine, m)
+		}
+	}
+	sort.Strings(programs)
+	answer(w, http.StatusOK, Measures{
+		From: first.Format(time.DateOnly), To: today.Format(time.DateOnly),
+		Program: program, Programs: programs,
+		Measures: summed(mine, first, today, zone),
+	})
 }
 
 // summed adds up what was noted, by measure, day and attributes.

@@ -192,6 +192,7 @@ func (m *Machine) SetStore(open func() (*sql.DB, sqldb.Kind, error)) {
 	m.flow.open = open
 	m.natives.Store = open
 }
+func (m *Machine) SetServed(name string) { m.natives.Served = name }
 func (m *Machine) SetOutput(w io.Writer) {
 	m.cfg.Out = w
 	m.natives.Out = w
@@ -557,6 +558,8 @@ func (m *Machine) flowFunction(name string) func(args []uint64) uint64 {
 			}
 			return m.newString(step)
 		}
+	case "std.flow.served":
+		return func(args []uint64) uint64 { return m.newString(m.natives.Served) }
 	case "std.flow.answerKept":
 		return func(args []uint64) uint64 {
 			if ctx := m.sched.running.ctx; ctx != nil && ctx.hasKept {
@@ -862,6 +865,7 @@ func (m *Machine) runElsewhere(t *task) (core.Value, error) {
 	if m.flow.open != nil {
 		w.SetStore(m.flow.open)
 	}
+	w.SetServed(m.natives.Served)
 	if m.flow.host != nil {
 		w.SetFlowHost(m.flow.host)
 	}

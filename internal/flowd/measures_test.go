@@ -2,6 +2,7 @@ package flowd_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/qoqiflow/qoqi/internal/flowd"
@@ -28,7 +29,28 @@ step fn charge(cents: Int, region: String) {
 fn main() {}
 `
 
-// What steps measure is in the console, by day and by attributes.
+// Another program, that notes a measure of the same name: its own
+const tilled = `import std.flow;
+import std.flow.{Flow, Per};
+
+struct Rung { times: Int; }
+
+impl Flow<Float> for Rung {
+    fn run() -> Float {
+        return ring(self.times);
+    }
+}
+
+step fn ring(times: Int) -> Float {
+    flow.measure("shop.charges", times.toFloat());
+    return flow.total("shop.charges", Per.Day);
+}
+
+fn main() {}
+`
+
+// What steps measure is in the console, by program, by day and by
+// attributes; flow.total adds up those of its own program.
 func TestMeasuresInTheConsole(t *testing.T) {
 	d, server := kept(t)
 	body, _ := json.Marshal(map[string]string{"text": measured})
@@ -60,5 +82,34 @@ func TestMeasuresInTheConsole(t *testing.T) {
 	}
 	if len(revenue.By) != 2 || revenue.By[0].Attributes["region"] != "us" || revenue.By[0].Total != 40 || revenue.By[1].Total != 20 {
 		t.Errorf("shop.revenue by region: %+v", revenue.By)
+	}
+
+	// A program of its own counts its own
+	body, _ = json.Marshal(map[string]string{"text": tilled})
+	if status, said := call(t, d, server, "PUT", "/api/workspace/till/files/till.qi", string(body)); status != 200 {
+		t.Fatalf("save: %d %s", status, said)
+	}
+	if status, said := call(t, d, server, "POST", "/api/workspace/till/deploy", ""); status != 200 {
+		t.Fatalf("deploy: %d %s", status, said)
+	}
+	if status, said := call(t, d, server, "POST", "/api/instances", `{"flow": "Rung", "id": "r", "fields": {"times": 10}}`); status >= 300 {
+		t.Fatalf("start: %d %s", status, said)
+	}
+	if _, result := call(t, d, server, "GET", "/api/instances/r/result?wait=10s", ""); !strings.Contains(result, "10") || strings.Contains(result, "14") {
+		t.Errorf("expected flow.total to add up the measures of till alone, 10: %s", result)
+	}
+	_, said := call(t, d, server, "GET", "/api/measures?days=3", "")
+	got = flowd.Measures{}
+	json.Unmarshal([]byte(said), &got)
+	if strings.Join(got.Programs, ",") != "shop,till" || got.Measures[0].Total != 14 {
+		t.Errorf("expected the measures of both programs, together: %s", said)
+	}
+	for program, want := range map[string]float64{"shop": 4, "till": 10} {
+		_, said := call(t, d, server, "GET", "/api/measures?days=3&program="+program, "")
+		got = flowd.Measures{}
+		json.Unmarshal([]byte(said), &got)
+		if got.Program != program || len(got.Measures) == 0 || got.Measures[0].Name != "shop.charges" || got.Measures[0].Total != want {
+			t.Errorf("expected shop.charges of %s alone, %v: %s", program, want, said)
+		}
 	}
 }

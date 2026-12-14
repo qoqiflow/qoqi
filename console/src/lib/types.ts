@@ -414,6 +414,10 @@ export interface MeasureStats {
 export interface Measures {
   from: string;
   to: string;
+  /** Whose measures these are; every program's when absent. */
+  program?: string;
+  /** The programs that noted any over the days. */
+  programs: string[];
   measures: MeasureStats[];
 }
 
