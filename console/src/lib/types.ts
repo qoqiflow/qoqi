@@ -415,8 +415,6 @@ export interface Measures {
   from: string;
   to: string;
   measures: MeasureStats[];
-  /** Where they are sent, an OpenTelemetry collector, if they are. */
-  exported?: string;
 }
 
 export interface TestCase {

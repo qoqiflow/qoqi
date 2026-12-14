@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Gauge, Radio } from 'lucide-react';
+import { Gauge } from 'lucide-react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -45,12 +45,6 @@ export function MeasuresPage() {
           </SelectContent>
         </Select>
       </div>
-
-      {measures.data?.exported && (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Radio className="size-4" /> Sent to OpenTelemetry, at <span className="font-mono">{measures.data.exported}</span>
-        </p>
-      )}
 
       {measures.isLoading && <Skeleton className="h-64 rounded-xl" />}
       {measures.isError && (

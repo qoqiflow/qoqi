@@ -93,21 +93,11 @@ The console is at the daemon's address; `qoqi ui` opens it in a browser. It show
 
 It starts with one user, `admin`, password `admin`, changed at the first sign in before anything else can be done: sign in at once on a daemon reachable by others. People sign in with a name and a password; each can do everything. See [`qoqi users`](../reference/cli.md#qoqi-users).
 
-## Measures and OpenTelemetry
+## Measures
 
-What the steps note with `flow.measure(name, amount, unit, attributes)`, the tokens and dollars of the models of `std.llm` among them, is kept in the store, in the transaction of the step: a step run again counts once. The console's **Measures** page shows each one day by day and by its attributes; `flow.total(name, Per.Day)` adds one up, for a budget.
+What the steps note with `flow.measure(name, amount, unit, attributes)`, the tokens and dollars of the models of `std.llm` among them, is kept in the store, in the transaction of the step: a step run again counts once. The console's **Measures** page shows each one day by day and by its attributes; `flow.total(name, Per.Day)` adds one up, for a budget; `GET /api/measures` gives the same as JSON.
 
-The daemon sends them to an OpenTelemetry collector when OpenTelemetry's own variables say where, as OTLP over HTTP, in JSON:
-
-```text
-$ export OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318     # or OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, whole
-$ export OTEL_EXPORTER_OTLP_HEADERS=api-key=...                 # optional
-$ export OTEL_SERVICE_NAME=shop                                 # qoqi unless said
-$ export OTEL_METRIC_EXPORT_INTERVAL=60000                      # in milliseconds
-$ qoqi serve
-```
-
-Each measure is a sum, its unit the one given (`USD`, `{token}`, `ms`), a data point for each set of attributes, of what was noted since the last send (delta temporality). What was noted before the daemon started is not sent; a send that fails is tried again with the next.
+A measure follows OpenTelemetry's metric model: a name (`llm.dollars`), a unit in its notation (`USD`, `{token}`, `ms`), and attributes that tell amounts apart (`{"model": "claude-haiku-5-5"}`). The daemon sends nothing anywhere: each row of the table `qoqi_measures` (`name`, `amount`, `unit`, `attributes` as JSON, `at` in milliseconds, `step`) is a data point that a collector or a dashboard of your own can read as it is.
 
 ## Security
 

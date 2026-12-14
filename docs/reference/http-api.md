@@ -186,7 +186,7 @@ What happened, day by day, cut at midnight `tz` minutes from UTC: instances star
 
 ### `GET /api/measures?days=7&tz=60`
 
-What the steps noted with `flow.measure`, over the last `days`: each measure with its unit, its total and how many times it was noted, its amount each day (cut at midnight `tz` minutes from UTC), and its totals by attributes, the largest first. `exported` is where the measures are sent, an OpenTelemetry collector, when they are.
+What the steps noted with `flow.measure`, over the last `days`: each measure with its unit, its total and how many times it was noted, its amount each day (cut at midnight `tz` minutes from UTC), and its totals by attributes, the largest first.
 
 ## Steps carried out by applications
 

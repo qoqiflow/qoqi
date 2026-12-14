@@ -309,9 +309,8 @@ impl Per {
 // Notes an amount of something a step used, under a name: the tokens a
 // model read, the dollars it cost. Kept in the flows' database with what
 // the step returns, so a step that runs again does not count twice; the
-// console shows them, flow.total adds them up, and the daemon sends them
-// to OpenTelemetry when it is told where. The unit and the attributes are
-// OpenTelemetry's: "USD", "{token}", "ms", and what tells the amounts
+// console shows them, and flow.total adds them up. The name, the unit and
+// the attributes follow OpenTelemetry's metric model: "USD", "{token}", "ms", and what tells the amounts
 // apart, {"model": "claude-haiku-5-5"}. Asked outside a step, it stops
 // the program.
 //
@@ -349,7 +348,7 @@ pub fn total(name: String, per: Per) -> Float {
     return row?.float("total") ?? 0.0;
 }
 
-// The daemon reads the same table, for the console and OpenTelemetry
+// The daemon reads the same table, for the console
 const measuresTable = "CREATE TABLE IF NOT EXISTS qoqi_measures (name VARCHAR(200) NOT NULL, amount DOUBLE PRECISION NOT NULL, unit VARCHAR(50) NOT NULL, attributes TEXT NOT NULL, at BIGINT NOT NULL, step VARCHAR(500) NOT NULL)";
 
 // What `within d` is given as: d is a Duration, 2.hours(). A number alone

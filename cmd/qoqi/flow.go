@@ -418,10 +418,6 @@ func flowServe(options map[string]string) {
 	if daemon.Keep, err = flowd.OpenKeep(db, kind); err != nil {
 		fatal(err)
 	}
-	// The measures to OpenTelemetry, when its variables say where
-	if daemon.Export = flowd.ExportFromEnv(os.Getenv); daemon.Export != nil {
-		fmt.Fprintf(say, "qoqi: sending the measures to %s\n", daemon.Export.Endpoint)
-	}
 	daemon.Workers, daemon.Out = workers, out
 	if os.Getenv("GOMEMLIMIT") == "" {
 		// Each worker runs a program whose heap is refused beyond its
@@ -494,7 +490,6 @@ func flowServe(options map[string]string) {
 	if madeAdmin {
 		sayf("the console is at %s: sign in as admin, password admin, and choose another", address.URL)
 	}
-	go daemon.Exporting(ctx)
 	if err := daemon.Run(ctx, 50*time.Millisecond); err != nil {
 		exit(1)
 	}

@@ -148,7 +148,7 @@ step fn charge(order: Order) -> Result<Charge, Decline> {
 }
 ```
 
-The console shows them, and the daemon sends them to OpenTelemetry ([measures](../guides/production.md#measures-and-opentelemetry)).
+The console shows them ([measures](../guides/production.md#measures)).
 
 ## Open steps: the call says who carries it out
 

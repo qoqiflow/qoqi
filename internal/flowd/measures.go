@@ -1,11 +1,7 @@
 package flowd
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -17,8 +13,9 @@ import (
 // name, with its unit and the attributes that tell amounts apart, as
 // OpenTelemetry's metrics have them. They are kept in the table
 // qoqi_measures, written in the transaction of the step that noted them,
-// so a step that runs again counts once. The console reads them, and an
-// exporter sends them to an OpenTelemetry collector, as OTLP over HTTP.
+// so a step that runs again counts once. The console reads them; a
+// collector can read the same table, whose rows already have the shape
+// OpenTelemetry gives a data point.
 
 // Measured is one amount noted by a step.
 type Measured struct {
@@ -109,9 +106,6 @@ type Measures struct {
 	From     string         `json:"from"`
 	To       string         `json:"to"`
 	Measures []MeasureStats `json:"measures"`
-	// Exported says where the measures are sent, an OpenTelemetry
-	// collector, if they are
-	Exported string `json:"exported,omitempty"`
 }
 
 // measures answers GET /api/measures?days=7&tz=60: each measure over the
@@ -139,11 +133,7 @@ func (d *Daemon) measures(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "keep", err.Error())
 		return
 	}
-	out := Measures{From: first.Format(time.DateOnly), To: today.Format(time.DateOnly), Measures: summed(noted, first, today, zone)}
-	if d.Export != nil {
-		out.Exported = d.Export.Endpoint
-	}
-	answer(w, http.StatusOK, out)
+	answer(w, http.StatusOK, Measures{From: first.Format(time.DateOnly), To: today.Format(time.DateOnly), Measures: summed(noted, first, today, zone)})
 }
 
 // summed adds up what was noted, by measure, day and attributes.
@@ -197,236 +187,5 @@ func summed(noted []Measured, first, last time.Time, zone *time.Location) []Meas
 		out = append(out, m.stats)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
-}
-
-// ---- To OpenTelemetry ----
-
-// Export sends the measures to an OpenTelemetry collector: OTLP over
-// HTTP, in JSON, each measure a sum of the amounts noted since the last
-// send (delta temporality), by its attributes.
-type Export struct {
-	Endpoint string            // where the metrics go: http://collector:4318/v1/metrics
-	Headers  map[string]string // sent with them: an API key
-	Service  string            // service.name of the resource
-	Interval time.Duration     // how often they are sent
-	Client   *http.Client
-
-	sent int64 // what was noted before this was sent, in milliseconds
-}
-
-// ExportFromEnv is the export OpenTelemetry's own variables say, or nil:
-// OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, or OTEL_EXPORTER_OTLP_ENDPOINT
-// with /v1/metrics after it; OTEL_EXPORTER_OTLP_HEADERS (key=value,...),
-// OTEL_SERVICE_NAME (qoqi), OTEL_METRIC_EXPORT_INTERVAL (milliseconds,
-// 60000).
-func ExportFromEnv(getenv func(string) string) *Export {
-	endpoint := getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
-	if endpoint == "" {
-		if base := getenv("OTEL_EXPORTER_OTLP_ENDPOINT"); base != "" {
-			endpoint = strings.TrimSuffix(base, "/") + "/v1/metrics"
-		}
-	}
-	if endpoint == "" {
-		return nil
-	}
-	e := &Export{Endpoint: endpoint, Headers: map[string]string{}, Service: "qoqi", Interval: time.Minute}
-	for _, pair := range strings.Split(getenv("OTEL_EXPORTER_OTLP_HEADERS"), ",") {
-		if key, value, ok := strings.Cut(pair, "="); ok && strings.TrimSpace(key) != "" {
-			e.Headers[strings.TrimSpace(key)] = strings.TrimSpace(value)
-		}
-	}
-	if name := getenv("OTEL_SERVICE_NAME"); name != "" {
-		e.Service = name
-	}
-	if ms, err := strconv.Atoi(getenv("OTEL_METRIC_EXPORT_INTERVAL")); err == nil && ms > 0 {
-		e.Interval = time.Duration(ms) * time.Millisecond
-	}
-	return e
-}
-
-// Since sets where the next send starts: what was noted from then on.
-func (e *Export) Since(t time.Time) { e.sent = t.UnixMilli() }
-
-// lag is how long before now a send stops: a step's transaction, stamped
-// before it commits, is read once it has
-const lag = 30 * time.Second
-
-// Exporting sends the measures every interval, until ctx is done. What
-// was noted before it started is not sent: a collector has it already,
-// or never wanted it.
-func (d *Daemon) Exporting(ctx context.Context) {
-	e := d.Export
-	if e == nil || d.Keep == nil {
-		return
-	}
-	e.Since(time.Now().Add(-lag))
-	timer := time.NewTicker(e.Interval)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		if err := d.ExportNow(ctx, time.Now().Add(-lag)); err != nil {
-			fmt.Fprintf(d.Log, "qoqi: the measures were not sent to %s: %v\n", e.Endpoint, err)
-		}
-	}
-}
-
-// ExportNow sends what was noted since the last send, before until. A
-// send that fails is tried again with the next, its amounts with it.
-func (d *Daemon) ExportNow(ctx context.Context, until time.Time) error {
-	e := d.Export
-	to := until.UnixMilli()
-	if to <= e.sent {
-		return nil
-	}
-	noted, err := d.Keep.MeasuresBetween(e.sent, to)
-	if err != nil {
-		return err
-	}
-	if len(noted) > 0 {
-		body, err := json.Marshal(otlpOf(e.Service, noted, e.sent, to))
-		if err != nil {
-			return err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.Endpoint, bytes.NewReader(body))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		for key, value := range e.Headers {
-			req.Header.Set(key, value)
-		}
-		client := e.Client
-		if client == nil {
-			client = &http.Client{Timeout: 30 * time.Second}
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		said, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		resp.Body.Close()
-		if resp.StatusCode/100 != 2 {
-			return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(said)))
-		}
-	}
-	e.sent = to
-	return nil
-}
-
-// The JSON of OTLP's ExportMetricsServiceRequest, as much of it as is
-// written.
-type (
-	otlpRequest struct {
-		ResourceMetrics []otlpResourceMetrics `json:"resourceMetrics"`
-	}
-	otlpResourceMetrics struct {
-		Resource     otlpResource       `json:"resource"`
-		ScopeMetrics []otlpScopeMetrics `json:"scopeMetrics"`
-	}
-	otlpResource struct {
-		Attributes []otlpKeyValue `json:"attributes"`
-	}
-	otlpScopeMetrics struct {
-		Scope   otlpScope    `json:"scope"`
-		Metrics []otlpMetric `json:"metrics"`
-	}
-	otlpScope struct {
-		Name string `json:"name"`
-	}
-	otlpMetric struct {
-		Name string  `json:"name"`
-		Unit string  `json:"unit,omitempty"`
-		Sum  otlpSum `json:"sum"`
-	}
-	otlpSum struct {
-		DataPoints             []otlpDataPoint `json:"dataPoints"`
-		AggregationTemporality int             `json:"aggregationTemporality"` // 1, delta
-		IsMonotonic            bool            `json:"isMonotonic"`
-	}
-	otlpDataPoint struct {
-		Attributes        []otlpKeyValue `json:"attributes"`
-		StartTimeUnixNano string         `json:"startTimeUnixNano"`
-		TimeUnixNano      string         `json:"timeUnixNano"`
-		AsDouble          float64        `json:"asDouble"`
-	}
-	otlpKeyValue struct {
-		Key   string    `json:"key"`
-		Value otlpValue `json:"value"`
-	}
-	otlpValue struct {
-		StringValue string `json:"stringValue"`
-	}
-)
-
-// otlpOf is what was noted from from to to, as OTLP: a sum for each
-// measure, a data point for each of its attributes.
-func otlpOf(service string, noted []Measured, from, to int64) otlpRequest {
-	start, end := strconv.FormatInt(from*1e6, 10), strconv.FormatInt(to*1e6, 10)
-	type point struct {
-		attributes map[string]string
-		amount     float64
-	}
-	type metric struct {
-		unit     string
-		points   map[string]*point
-		negative bool
-	}
-	metrics := map[string]*metric{}
-	for _, m := range noted {
-		got := metrics[m.Name]
-		if got == nil {
-			got = &metric{unit: m.Unit, points: map[string]*point{}}
-			metrics[m.Name] = got
-		}
-		key := attributesKey(m.Attributes)
-		p := got.points[key]
-		if p == nil {
-			p = &point{attributes: m.Attributes}
-			got.points[key] = p
-		}
-		p.amount += m.Amount
-		got.negative = got.negative || m.Amount < 0
-	}
-	names := make([]string, 0, len(metrics))
-	for name := range metrics {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	scope := otlpScopeMetrics{Scope: otlpScope{Name: "qoqi"}}
-	for _, name := range names {
-		m := metrics[name]
-		keys := make([]string, 0, len(m.points))
-		for key := range m.points {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		sum := otlpSum{AggregationTemporality: 1, IsMonotonic: !m.negative}
-		for _, key := range keys {
-			p := m.points[key]
-			sum.DataPoints = append(sum.DataPoints, otlpDataPoint{Attributes: keyValues(p.attributes), StartTimeUnixNano: start, TimeUnixNano: end, AsDouble: p.amount})
-		}
-		scope.Metrics = append(scope.Metrics, otlpMetric{Name: name, Unit: m.unit, Sum: sum})
-	}
-	return otlpRequest{ResourceMetrics: []otlpResourceMetrics{{
-		Resource:     otlpResource{Attributes: []otlpKeyValue{{Key: "service.name", Value: otlpValue{StringValue: service}}}},
-		ScopeMetrics: []otlpScopeMetrics{scope},
-	}}}
-}
-
-func keyValues(attributes map[string]string) []otlpKeyValue {
-	keys := make([]string, 0, len(attributes))
-	for key := range attributes {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	out := []otlpKeyValue{}
-	for _, key := range keys {
-		out = append(out, otlpKeyValue{Key: key, Value: otlpValue{StringValue: attributes[key]}})
-	}
 	return out
 }
