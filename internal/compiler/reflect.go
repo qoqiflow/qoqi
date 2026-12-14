@@ -153,6 +153,13 @@ func (t *teller) tell(info *types.Info, shapes bool, callers *bool) bool {
 		}
 		if looked {
 			decl.Traits = d.Traits
+			if reader := readerOf(d); reader != nil {
+				t.made++
+				wrote = true
+				reader.Name = fmt.Sprintf("%s%d", reflectPrefix, t.made)
+				prog.Decls = append(prog.Decls, reader)
+				decl.Reader = reader.Name
+			}
 		}
 		t.decls[code] = decl
 	}
@@ -318,6 +325,45 @@ func structOf(t types.Type) string {
 //	    if !(arguments[0] is Int) { return [false, 0]; }
 //	    return [true, (target as Box<Int>).put(arguments[0] as Int)];
 //	}
+//
+// readerOf writes, for a type that implements std.json.Decode, the
+// function that reads a value of it, as json.decode calls it through
+// std.reflect: its static fn fromJson, given the document.
+//
+//	fn __reflect.N(document: Any) -> Any { return Usd::fromJson(document as std.json.Json); }
+//
+// A reader serves NeedReaders alone: a program that decodes JSON reaches
+// the fromJson of the types it reads, not every method of every type.
+func readerOf(d *types.Declared) *ast.FnDecl {
+	decoding := false
+	for _, trait := range d.Traits {
+		decoding = decoding || trait == types.Decoding
+	}
+	if !decoding {
+		return nil
+	}
+	for _, m := range d.Methods {
+		if !m.Static || m.Name != types.DecodingFn || m.Callee == "" || m.Generic {
+			continue
+		}
+		at := ast.BaseNode{Pos: m.Decl.Token().Pos, Tok: m.Decl.Token()}
+		basic := func(name string) *ast.Type { return &ast.Type{BaseNode: at, Kind: ast.TypeBasic, Name: name} }
+		document := &ast.CastExpr{BaseNode: at, Expr: &ast.Ident{BaseNode: at, Name: "document"}, Type: basic(types.DecodingFrom)}
+		call := &ast.CallExpr{BaseNode: at, Func: &ast.Ident{BaseNode: at, Name: m.Callee, TypeArgs: m.TypeArgs}, Args: []ast.Expr{document}}
+		return &ast.FnDecl{
+			BaseNode:   at,
+			CopyOf:     "what reads " + d.Name + " from JSON",
+			Reflects:   types.NeedReaders,
+			Params:     []*ast.Param{{BaseNode: at, Name: "document", Type: basic("Any")}},
+			ReturnType: basic("Any"),
+			Module:     d.Module,
+			Kept:       true,
+			Body:       &ast.BlockStmt{BaseNode: at, Stmts: []ast.Stmt{&ast.ReturnStmt{BaseNode: at, Value: call}}},
+		}
+	}
+	return nil
+}
+
 func methodCaller(name string, d *types.Declared, m types.DeclaredMethod) *ast.FnDecl {
 	at := ast.BaseNode{Pos: m.Decl.Token().Pos, Tok: m.Decl.Token()}
 	basic := func(name string) *ast.Type { return &ast.Type{BaseNode: at, Kind: ast.TypeBasic, Name: name} }

@@ -173,6 +173,7 @@ var ofTheMachine = map[string]bool{
 	"std.reflect.make":             true,
 	"std.reflect.methodsOf":        true,
 	"std.reflect.partsOf":          true,
+	"std.reflect.readersOf":        true,
 	"std.reflect.traitsOf":         true,
 	"std.reflect.valueCode":        true,
 	"std.reflect.variant":          true,

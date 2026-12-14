@@ -590,6 +590,62 @@ pub struct Key {
 @Annotation { on: [Target.Field] }
 pub struct Skip {}
 
+// A type that writes itself: encode calls toJson in place of writing
+// its fields, wherever a value of the type is, at the top or deep inside.
+//
+//     impl json.Encode for Usd {
+//         fn toJson() -> Json {
+//             return json.object().int("amount", self.amount).text("currency", "USD").done();
+//         }
+//     }
+pub trait Encode {
+    fn toJson() -> Json;
+}
+
+// A type that reads itself: decode calls Type.fromJson in place of
+// reading its fields, with the part of the document that stands for the
+// value. What it gives back is the value, or why the document is not one,
+// which decode reports at that place.
+//
+//     impl json.Decode for Usd {
+//         static fn fromJson(document: Json) -> Result<Usd, String> {
+//             if document.get("currency")?.text() != "USD" {
+//                 return Err("expected an amount in USD");
+//             }
+//             return Ok(Usd { amount: document.get("amount")?.int() ?? 0 });
+//         }
+//     }
+pub trait Decode {
+    static fn fromJson(document: Json) -> Result<Self, String>;
+}
+
+// A value of a type that reads itself, from what its fromJson gives.
+fn readItself(
+    reader: fn(Any) -> Any,
+    type: Type,
+    value: Json,
+    path: String,
+) -> Result<Any, DecodeError> {
+    let given = reader(value);
+
+    match given {
+        case Ok(made): {
+            return Ok(made);
+        }
+
+        case Err(why): {
+            return Err(DecodeError { path: path, message: "${why}" });
+        }
+
+        default: {
+            return Err(DecodeError {
+                path: path,
+                message: "${type}.fromJson gave ${given}, not a Result",
+            });
+        }
+    }
+}
+
 // Why a document could not be read into data, and where: the path of
 // keys and positions to what was wrong, "" for the whole document.
 pub struct DecodeError {
@@ -709,6 +765,11 @@ fn read(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
 
         case Kind.Struct: {
             let name = type.name();
+            let reader = type.reader();
+
+            if reader != null {
+                return readItself(reader, type, value, path);
+            }
 
             if name == "std.dict.Dict" {
                 let fields = readFields(value, path)?;
@@ -753,6 +814,12 @@ fn read(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
         case Kind.Enum: {
             if type.name() == "std.json.Json" {
                 return Ok(value);
+            }
+
+            let reader = type.reader();
+
+            if reader != null {
+                return readItself(reader, type, value, path);
             }
 
             return readVariant(type, value, path);
@@ -1030,6 +1097,10 @@ fn write(type: Type, value: Any) -> Json {
         return Json.Null;
     }
 
+    if value is Encode {
+        return (value as Encode).toJson();
+    }
+
     match type.kind() {
         case Kind.Int: {
             return Json.Number((value as Int).toFloat());
@@ -1162,6 +1233,10 @@ fn write(type: Type, value: Any) -> Json {
 fn writeAny(value: Any) -> Json {
     if value == null {
         return Json.Null;
+    }
+
+    if value is Encode {
+        return (value as Encode).toJson();
     }
 
     match value {

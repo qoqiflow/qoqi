@@ -408,6 +408,14 @@ func (c *Checker) checkTraitMethods(d *ast.TraitDecl) {
 		if method.ReturnType != nil {
 			c.resolveType(method.ReturnType)
 		}
+		// A static fn of a trait is each type's own: the trait says what
+		// it takes and gives, not what it does
+		if method.Static && method.Body != nil {
+			c.errorfWithSuggestion(method.Token(), ErrSignatureMismatch,
+				"Write its signature alone, static fn "+method.Name+"(...) -> ...;, and its body in each impl",
+				"static fn '%s' of trait '%s' has a body: each type that implements the trait writes its own", method.Name, d.Name)
+			continue
+		}
 		// If the method has a body, check it
 		if method.Body != nil {
 			c.checkFnDecl(method)
@@ -725,10 +733,31 @@ func (c *Checker) verifyTraitImpl(implDecl *ast.ImplDecl, traitDecl *ast.TraitDe
 	for _, method := range implDecl.Methods {
 		implMethods[method.Name] = method
 	}
+	// The static functions of the impl were taken out of it, as functions
+	// of the type: Type::name
+	statics := make(map[string]*ast.FnDecl)
+	for _, decl := range c.prog.Decls {
+		if fn, ok := decl.(*ast.FnDecl); ok && fn.StaticOf == implDecl.StructName && fn.CopyOf == "" {
+			statics[strings.TrimPrefix(fn.Name, ast.StaticName(fn.StaticOf, ""))] = fn
+		}
+	}
 
 	// Check each trait method
 	for _, traitMethod := range traitDecl.Methods {
 		implMethod, ok := implMethods[traitMethod.Name]
+		if static, isStatic := statics[traitMethod.Name]; !ok && isStatic {
+			implMethod, ok = static, true
+		}
+		if ok && implMethod.Static != traitMethod.Static {
+			kind, asked, want := "a method", "a static fn", "static fn "+traitMethod.Name
+			if implMethod.Static {
+				kind, asked, want = "a static fn", "a method", "fn "+traitMethod.Name
+			}
+			c.errorfWithSuggestion(implMethod.Token(), ErrSignatureMismatch,
+				fmt.Sprintf("Write it %s, as trait '%s' does", want, traitDecl.Name),
+				"'%s' is %s here, and %s in trait '%s'", traitMethod.Name, kind, asked, traitDecl.Name)
+			continue
+		}
 		if !ok && traitMethod.Body != nil {
 			// The trait says what the method does when an impl does not
 			continue

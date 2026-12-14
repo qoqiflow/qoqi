@@ -123,6 +123,10 @@ func (r *rewriter) staticsOf(impl *ast.ImplDecl) []ast.Decl {
 			r.report(method.Token(), ErrStaticSelf, "Take the value as a parameter, or make it a method: remove 'static'",
 				"static function '%s' has no self: it is called on the type, %s.%s()", method.Name, impl.StructName, method.Name)
 		}
+		if impl.TraitName != "" {
+			// What a trait asks of every type is anyone's to call
+			method.Pub = true
+		}
 		if method.Pub {
 			r.exposes(method, "function '"+impl.StructName+"."+method.Name+"'")
 		}

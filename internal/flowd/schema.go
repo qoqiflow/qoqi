@@ -8,6 +8,7 @@ import (
 
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/flows"
+	"github.com/qoqiflow/qoqi/internal/stdlib"
 )
 
 // What the daemon knows of the program it runs, for the pages: each flow,
@@ -275,7 +276,7 @@ func (s *schema) typeOf(t *ast.Type, bound map[string]*Type) *Type {
 	if t.Name == "std.flow.Inbox" && len(args) == 1 {
 		return &Type{Kind: "inbox", Elem: args[0], Text: text}
 	}
-	if st := s.structs[t.Name]; st != nil && !strings.HasPrefix(t.Name, "std.") {
+	if st := s.structs[t.Name]; st != nil && (!strings.HasPrefix(t.Name, "std.") || strings.HasPrefix(t.Name, "std.money.")) {
 		s.declare(name, func() *Decl {
 			d := &Decl{Kind: "struct", Name: t.Name, Text: text, Doc: s.doc(st.Pos.File, st.Pos.Line), At: position(st.BaseNode)}
 			d.Fields = s.fields(st.Fields, params(st.TypeParams, args))
@@ -350,9 +351,15 @@ func (s *schema) doc(file string, line int) string {
 	}
 	lines, ok := s.docs[file]
 	if !ok {
-		data, err := os.ReadFile(file)
-		if err == nil {
-			lines = strings.Split(string(data), "\n")
+		var data string
+		if stdlib.IsPath(file) {
+			// The library's files are kept in the binary
+			data, _ = stdlib.Read(file)
+		} else if read, err := os.ReadFile(file); err == nil {
+			data = string(read)
+		}
+		if data != "" {
+			lines = strings.Split(data, "\n")
 		}
 		s.docs[file] = lines
 	}

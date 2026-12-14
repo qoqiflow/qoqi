@@ -1,0 +1,1108 @@
+// Amounts of money, as Martin Fowler's Money pattern has them: a whole
+// number of the currency's smallest unit (cents, pence, yen, francs), and
+// a currency that is the type of the amount. There is no Float in it, so
+// no cent is ever lost or made up: 0.1.eur() + 0.2.eur() is 0.30 EUR.
+//
+// Money is a trait; each currency is a struct that implements it: Usd,
+// Eur, Gbp, Jpy, Chf, Cad, Xaf, Xof. A function that takes a Usd takes
+// dollars and nothing else, and adding dollars to euros does not compile.
+// One that takes any amount says so: fn pay<M: Money>(amount: M), or
+// fn describe(amount: Money).
+//
+//     const fee = 500.xaf();                          // Xaf, 500 FCFA
+//     const price = 19.usd();                         // Usd, 19.00 USD
+//     let total = price.times(3) + Usd { amount: 99 };                 // 57.99 USD
+//     let tax = total.multiply(0.1925, Rounding.HalfUp);               // 11.16 USD
+//     let shares = total.allocate([70, 30]);                           // 40.60 and 17.39 USD
+//     println(total.format());                                          // $57.99
+//
+// Wherever a result falls between two amounts the currency can hold, the
+// caller says how to round it. Another currency is a struct of the
+// program that implements Money: see Money below.
+
+import std.strings;
+import std.math;
+import std.ops.{Ordered, Equal, Show, Add, Subtract};
+import std.json;
+import std.json.{Json};
+
+// An amount of money in some currency. What a currency implements is
+// amount, currency and withAmount; the rest comes with the trait.
+//
+//     struct Ngn { amount: Int; }      // the Nigerian naira, in kobo
+//     impl Money for Ngn {
+//         fn amount() -> Int { return self.amount; }
+//         fn currency() -> String { return "NGN"; }
+//         fn withAmount(amount: Int) -> Ngn { return Ngn { amount: amount }; }
+//     }
+pub trait Money {
+    // The amount, in the currency's smallest unit: 1999 for 19.99 USD.
+    fn amount() -> Int;
+
+    // The currency's ISO 4217 code: "USD".
+    fn currency() -> String;
+
+    // Another amount of the same currency, in its smallest unit.
+    fn withAmount(amount: Int) -> Self;
+
+    // How many digits the currency has after its point: 2 for USD, 0 for
+    // JPY and XAF. ISO 4217 says, through money.digits.
+    fn digits() -> Int {
+        return digits(self.currency());
+    }
+
+    // So many of it: 5.usd().times(3) is 15.00 USD.
+    fn times(count: Int) -> Self {
+        return self.withAmount(self.amount() * count);
+    }
+
+    fn negated() -> Self {
+        return self.withAmount(-self.amount());
+    }
+
+    fn abs() -> Self {
+        return self.withAmount(self.amount().abs());
+    }
+
+    fn isZero() -> Bool {
+        return self.amount() == 0;
+    }
+
+    fn isPositive() -> Bool {
+        return self.amount() > 0;
+    }
+
+    fn isNegative() -> Bool {
+        return self.amount() < 0;
+    }
+
+    // It times a factor, rounded as asked: a tax of 19.25 %,
+    // price.multiply(0.1925, Rounding.HalfUp). The factor is read to nine
+    // decimals, and the product is worked out exactly from them.
+    fn multiply(factor: Float, rounding: Rounding) -> Self {
+        let (numerator, denominator) = fraction(factor);
+        return self.withAmount(mulDiv(self.amount(), numerator, denominator, rounding));
+    }
+
+    // It times numerator / denominator, worked out exactly and rounded as
+    // asked: price.ratio(1, 3, Rounding.Down).
+    fn ratio(numerator: Int, denominator: Int, rounding: Rounding) -> Self {
+        if denominator == 0 {
+            panic("cannot divide ${self.decimal()} ${self.currency()} by zero");
+        }
+
+        return self.withAmount(mulDiv(self.amount(), numerator, denominator, rounding));
+    }
+
+    // It shared by ratios, without losing or making up a single cent:
+    // 100.usd().allocate([1, 1, 1]) is 33.34, 33.33 and 33.33. The cents
+    // a share cannot hold whole go one each to the first shares that have
+    // a ratio.
+    fn allocate(ratios: [Int]) -> [Self] {
+        let named = "${self.decimal()} ${self.currency()}";
+
+        if ratios.len() == 0 {
+            panic("cannot allocate ${named} to no shares");
+        }
+
+        let sum = 0;
+
+        for share in ratios {
+            if share < 0 {
+                panic("cannot allocate ${named} by a negative ratio, ${share}");
+            }
+
+            sum += share;
+        }
+
+        if sum == 0 {
+            panic("cannot allocate ${named} by ratios that are all zero");
+        }
+
+        let whole = self.amount().abs();
+        let sign = if self.amount() < 0 { -1 } else { 1 };
+        let parts: [Int] = [];
+        let left = whole;
+
+        for share in ratios {
+            let part = mulDiv(whole, share, sum, Rounding.Down);
+            parts.push(part);
+            left -= part;
+        }
+
+        // Each share lost less than one cent: what is left is fewer cents
+        // than there are shares with a ratio
+        let shares: [Self] = [];
+
+        for i, part in parts {
+            let extra = 0;
+
+            if left > 0 && ratios[i] > 0 {
+                extra = 1;
+                left -= 1;
+            }
+
+            shares.push(self.withAmount(sign * (part + extra)));
+        }
+
+        return shares;
+    }
+
+    // It shared in so many equal parts, the cents left over going one
+    // each to the first: 10.usd().split(3) is 3.34, 3.33, 3.33.
+    fn split(parts: Int) -> [Self] {
+        if parts < 1 {
+            panic("cannot split ${self.decimal()} ${self.currency()} in ${parts} parts");
+        }
+
+        let ratios: [Int] = [];
+
+        for _ in 0..parts {
+            ratios.push(1);
+        }
+
+        return self.allocate(ratios);
+    }
+
+    // The same value in the currency of `into`, whose amount does not
+    // count, at a rate: how much of that currency one unit of this one is
+    // worth. 100.eur().exchanged(money.XAF, 655.957, Rounding.HalfUp) is
+    // 65596 XAF.
+    fn exchanged<T: Money>(into: T, rate: Float, rounding: Rounding) -> T {
+        if rate <= 0.0 {
+            panic("cannot exchange ${self.decimal()} ${self.currency()} at a rate of ${rate}");
+        }
+
+        let (numerator, denominator) = fraction(rate);
+        let up = scale(into.digits());
+        let down = scale(self.digits());
+        let common = up.gcd(down);
+        let n = numerator * (up / common);
+        let d = denominator * (down / common);
+        let g = n.gcd(d);
+
+        return into.withAmount(mulDiv(self.amount(), n / g, d / g, rounding));
+    }
+
+    // The amount as a number with its point and no separators, as a
+    // machine reads it: "1999.50", "-0.05", "500".
+    fn decimal() -> String {
+        return written(self.amount(), self.digits(), "", ".");
+    }
+
+    // The amount as people read it, with the currency's sign: "$1,999.50",
+    // "€12.00", "500 FCFA", "-£0.05". The separators of thousands and of
+    // the fraction may be others: format(".", ",") is "€1.999,50", and
+    // format(" ") is "1 250 000 FCFA".
+    fn format(thousands: String = ",", point: String = ".") -> String {
+        let sign = if self.amount() < 0 { "-" } else { "" };
+        let number = written(self.amount().abs(), self.digits(), thousands, point);
+        let mark = symbol(self.currency());
+
+        return match mark {
+            case "$" | "€" | "£" | "¥" | "CA$": sign + mark + number;
+            default: "${sign}${number} ${mark}";
+        };
+    }
+}
+
+// How an amount that falls between two that the currency can hold is
+// made one of them, as the rounding modes of Java's BigDecimal.
+pub enum Rounding {
+    HalfEven,  // to the nearest, a half to the even neighbour: 2.5 is 2, 3.5 is 4 (banker's rounding)
+    HalfUp,    // to the nearest, a half away from zero: 2.5 is 3, -2.5 is -3
+    HalfDown,  // to the nearest, a half towards zero: 2.5 is 2
+    Up,        // away from zero: 2.1 is 3, -2.1 is -3
+    Down,      // towards zero: 2.9 is 2, -2.9 is -2
+    Ceiling,   // towards the larger: 2.1 is 3, -2.9 is -2
+    Floor,     // towards the smaller: 2.9 is 2, -2.1 is -3
+}
+
+// --- Currencies ---
+
+// How many digits a currency has after its point, as ISO 4217 says: 2
+// for USD, 0 for JPY, XAF and XOF, 3 for KWD. Any code not listed here
+// has 2, as most currencies do.
+pub const fn digits(currency: String) -> Int {
+    return match currency {
+        case "BIF"
+            | "CLP"
+            | "DJF"
+            | "GNF"
+            | "ISK"
+            | "JPY"
+            | "KMF"
+            | "KRW"
+            | "PYG"
+            | "RWF"
+            | "UGX"
+            | "UYI"
+            | "VND"
+            | "VUV"
+            | "XAF"
+            | "XOF"
+            | "XPF": 0;
+
+        case "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND": 3;
+        case "CLF" | "UYW": 4;
+        default: 2;
+    };
+}
+
+// How many of the smallest unit make one of a currency with so many
+// digits: 100 for 2, 1 for 0.
+pub const fn scale(digits: Int) -> Int {
+    if digits < 0 || digits > 12 {
+        panic("a currency cannot have ${digits} digits after its point");
+    }
+
+    let size = 1;
+    let left = digits;
+
+    while left > 0 {
+        size *= 10;
+        left -= 1;
+    }
+
+    return size;
+}
+
+// The sign the currency is written with, or its code when it has none
+// that is told apart from others: $, €, £, ¥, CA$, FCFA, CFA.
+pub fn symbol(currency: String) -> String {
+    return match currency {
+        case "USD": "$";
+        case "EUR": "€";
+        case "GBP": "£";
+        case "JPY": "¥";
+        case "CAD": "CA$";
+        case "XAF": "FCFA";
+        case "XOF": "CFA";
+        default: currency;
+    };
+}
+
+// Nothing, in each currency: what total, parse and exchanged are told
+// the currency by. money.total(lines, money.XAF).
+pub const USD = Usd { amount: 0 };
+pub const EUR = Eur { amount: 0 };
+pub const GBP = Gbp { amount: 0 };
+pub const JPY = Jpy { amount: 0 };
+pub const CHF = Chf { amount: 0 };
+pub const CAD = Cad { amount: 0 };
+pub const XAF = Xaf { amount: 0 };
+pub const XOF = Xof { amount: 0 };
+
+// --- Whole units of the currencies: 20.usd() is 20.00 USD, 500.xaf() is
+// 500 FCFA. For cents, the struct: Usd { amount: 1999 }. ---
+
+impl Int {
+    pub const fn usd() -> Usd {
+        return Usd { amount: self * 100 };
+    }
+
+    pub const fn eur() -> Eur {
+        return Eur { amount: self * 100 };
+    }
+
+    pub const fn gbp() -> Gbp {
+        return Gbp { amount: self * 100 };
+    }
+
+    pub const fn jpy() -> Jpy {
+        return Jpy { amount: self };
+    }
+
+    pub const fn chf() -> Chf {
+        return Chf { amount: self * 100 };
+    }
+
+    pub const fn cad() -> Cad {
+        return Cad { amount: self * 100 };
+    }
+
+    pub const fn xaf() -> Xaf {
+        return Xaf { amount: self };
+    }
+
+    pub const fn xof() -> Xof {
+        return Xof { amount: self };
+    }
+}
+
+// Units with their fraction, to the nearest cent, a half away from zero:
+// 19.99.usd() is 19.99 USD. A Float holds 19.99 only nearly; written as
+// a text, money.parse is exact.
+impl Float {
+    pub fn usd() -> Usd {
+        return Usd { amount: (self * 100.0).round() };
+    }
+
+    pub fn eur() -> Eur {
+        return Eur { amount: (self * 100.0).round() };
+    }
+
+    pub fn gbp() -> Gbp {
+        return Gbp { amount: (self * 100.0).round() };
+    }
+
+    pub fn chf() -> Chf {
+        return Chf { amount: (self * 100.0).round() };
+    }
+
+    pub fn cad() -> Cad {
+        return Cad { amount: (self * 100.0).round() };
+    }
+}
+
+// The United States dollar: 19.99 USD is Usd { amount: 1999 }.
+pub struct Usd {
+    amount: Int;
+}
+
+impl Money for Usd {
+    fn amount() -> Int {
+        return self.amount;
+    }
+
+    fn currency() -> String {
+        return "USD";
+    }
+
+    fn withAmount(amount: Int) -> Usd {
+        return Usd { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "USD"}, the amount in the
+// smallest unit.
+impl json.Encode for Usd {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Usd {
+    static fn fromJson(document: Json) -> Result<Usd, String> {
+        return Ok(Usd { amount: readJson(document, "USD")? });
+    }
+}
+
+impl Add for Usd {
+    const fn plus(other: Usd) -> Usd {
+        return Usd { amount: self.amount + other.amount };
+    }
+}
+
+impl Subtract for Usd {
+    const fn minus(other: Usd) -> Usd {
+        return Usd { amount: self.amount - other.amount };
+    }
+}
+
+impl Equal for Usd {
+    const fn equals(other: Usd) -> Bool {
+        return self.amount == other.amount;
+    }
+}
+
+impl Ordered for Usd {
+    const fn compare(other: Usd) -> Int {
+        return self.amount - other.amount;
+    }
+}
+
+// As written in accounts: 1999.50 USD.
+impl Show for Usd {
+    fn show() -> String {
+        return "${self.decimal()} USD";
+    }
+}
+
+// The euro: 12.50 EUR is Eur { amount: 1250 }.
+pub struct Eur {
+    amount: Int;
+}
+
+impl Money for Eur {
+    fn amount() -> Int {
+        return self.amount;
+    }
+
+    fn currency() -> String {
+        return "EUR";
+    }
+
+    fn withAmount(amount: Int) -> Eur {
+        return Eur { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "EUR"}, the amount in the
+// smallest unit.
+impl json.Encode for Eur {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Eur {
+    static fn fromJson(document: Json) -> Result<Eur, String> {
+        return Ok(Eur { amount: readJson(document, "EUR")? });
+    }
+}
+
+impl Add for Eur {
+    const fn plus(other: Eur) -> Eur {
+        return Eur { amount: self.amount + other.amount };
+    }
+}
+
+impl Subtract for Eur {
+    const fn minus(other: Eur) -> Eur {
+        return Eur { amount: self.amount - other.amount };
+    }
+}
+
+impl Equal for Eur {
+    const fn equals(other: Eur) -> Bool {
+        return self.amount == other.amount;
+    }
+}
+
+impl Ordered for Eur {
+    const fn compare(other: Eur) -> Int {
+        return self.amount - other.amount;
+    }
+}
+
+// As written in accounts: 1999.50 EUR.
+impl Show for Eur {
+    fn show() -> String {
+        return "${self.decimal()} EUR";
+    }
+}
+
+// The pound sterling: 4.99 GBP is Gbp { amount: 499 }.
+pub struct Gbp {
+    amount: Int;
+}
+
+impl Money for Gbp {
+    fn amount() -> Int {
+        return self.amount;
+    }
+
+    fn currency() -> String {
+        return "GBP";
+    }
+
+    fn withAmount(amount: Int) -> Gbp {
+        return Gbp { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "GBP"}, the amount in the
+// smallest unit.
+impl json.Encode for Gbp {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Gbp {
+    static fn fromJson(document: Json) -> Result<Gbp, String> {
+        return Ok(Gbp { amount: readJson(document, "GBP")? });
+    }
+}
+
+impl Add for Gbp {
+    const fn plus(other: Gbp) -> Gbp {
+        return Gbp { amount: self.amount + other.amount };
+    }
+}
+
+impl Subtract for Gbp {
+    const fn minus(other: Gbp) -> Gbp {
+        return Gbp { amount: self.amount - other.amount };
+    }
+}
+
+impl Equal for Gbp {
+    const fn equals(other: Gbp) -> Bool {
+        return self.amount == other.amount;
+    }
+}
+
+impl Ordered for Gbp {
+    const fn compare(other: Gbp) -> Int {
+        return self.amount - other.amount;
+    }
+}
+
+// As written in accounts: 1999.50 GBP.
+impl Show for Gbp {
+    fn show() -> String {
+        return "${self.decimal()} GBP";
+    }
+}
+
+// The Japanese yen, which has no smaller unit: 500 JPY is Jpy { amount: 500 }.
+pub struct Jpy {
+    amount: Int;
+}
+
+impl Money for Jpy {
+    fn amount() -> Int {
+        return self.amount;
+    }
+
+    fn currency() -> String {
+        return "JPY";
+    }
+
+    fn withAmount(amount: Int) -> Jpy {
+        return Jpy { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "JPY"}, the amount in the
+// smallest unit.
+impl json.Encode for Jpy {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Jpy {
+    static fn fromJson(document: Json) -> Result<Jpy, String> {
+        return Ok(Jpy { amount: readJson(document, "JPY")? });
+    }
+}
+
+impl Add for Jpy {
+    const fn plus(other: Jpy) -> Jpy {
+        return Jpy { amount: self.amount + other.amount };
+    }
+}
+
+impl Subtract for Jpy {
+    const fn minus(other: Jpy) -> Jpy {
+        return Jpy { amount: self.amount - other.amount };
+    }
+}
+
+impl Equal for Jpy {
+    const fn equals(other: Jpy) -> Bool {
+        return self.amount == other.amount;
+    }
+}
+
+impl Ordered for Jpy {
+    const fn compare(other: Jpy) -> Int {
+        return self.amount - other.amount;
+    }
+}
+
+// As written in accounts: 500 JPY.
+impl Show for Jpy {
+    fn show() -> String {
+        return "${self.decimal()} JPY";
+    }
+}
+
+// The Swiss franc: 7.20 CHF is Chf { amount: 720 }.
+pub struct Chf {
+    amount: Int;
+}
+
+impl Money for Chf {
+    fn amount() -> Int {
+        return self.amount;
+    }
+
+    fn currency() -> String {
+        return "CHF";
+    }
+
+    fn withAmount(amount: Int) -> Chf {
+        return Chf { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "CHF"}, the amount in the
+// smallest unit.
+impl json.Encode for Chf {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Chf {
+    static fn fromJson(document: Json) -> Result<Chf, String> {
+        return Ok(Chf { amount: readJson(document, "CHF")? });
+    }
+}
+
+impl Add for Chf {
+    const fn plus(other: Chf) -> Chf {
+        return Chf { amount: self.amount + other.amount };
+    }
+}
+
+impl Subtract for Chf {
+    const fn minus(other: Chf) -> Chf {
+        return Chf { amount: self.amount - other.amount };
+    }
+}
+
+impl Equal for Chf {
+    const fn equals(other: Chf) -> Bool {
+        return self.amount == other.amount;
+    }
+}
+
+impl Ordered for Chf {
+    const fn compare(other: Chf) -> Int {
+        return self.amount - other.amount;
+    }
+}
+
+// As written in accounts: 1999.50 CHF.
+impl Show for Chf {
+    fn show() -> String {
+        return "${self.decimal()} CHF";
+    }
+}
+
+// The Canadian dollar: 12.00 CAD is Cad { amount: 1200 }.
+pub struct Cad {
+    amount: Int;
+}
+
+impl Money for Cad {
+    fn amount() -> Int {
+        return self.amount;
+    }
+
+    fn currency() -> String {
+        return "CAD";
+    }
+
+    fn withAmount(amount: Int) -> Cad {
+        return Cad { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "CAD"}, the amount in the
+// smallest unit.
+impl json.Encode for Cad {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Cad {
+    static fn fromJson(document: Json) -> Result<Cad, String> {
+        return Ok(Cad { amount: readJson(document, "CAD")? });
+    }
+}
+
+impl Add for Cad {
+    const fn plus(other: Cad) -> Cad {
+        return Cad { amount: self.amount + other.amount };
+    }
+}
+
+impl Subtract for Cad {
+    const fn minus(other: Cad) -> Cad {
+        return Cad { amount: self.amount - other.amount };
+    }
+}
+
+impl Equal for Cad {
+    const fn equals(other: Cad) -> Bool {
+        return self.amount == other.amount;
+    }
+}
+
+impl Ordered for Cad {
+    const fn compare(other: Cad) -> Int {
+        return self.amount - other.amount;
+    }
+}
+
+// As written in accounts: 1999.50 CAD.
+impl Show for Cad {
+    fn show() -> String {
+        return "${self.decimal()} CAD";
+    }
+}
+
+// The CFA franc of Central Africa (BEAC: Cameroon, Gabon, Chad, Congo,
+// Equatorial Guinea, Central African Republic), which has no smaller
+// unit: 500 FCFA is Xaf { amount: 500 }.
+pub struct Xaf {
+    amount: Int;
+}
+
+impl Money for Xaf {
+    fn amount() -> Int {
+        return self.amount;
+    }
+
+    fn currency() -> String {
+        return "XAF";
+    }
+
+    fn withAmount(amount: Int) -> Xaf {
+        return Xaf { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "XAF"}, the amount in the
+// smallest unit.
+impl json.Encode for Xaf {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Xaf {
+    static fn fromJson(document: Json) -> Result<Xaf, String> {
+        return Ok(Xaf { amount: readJson(document, "XAF")? });
+    }
+}
+
+impl Add for Xaf {
+    const fn plus(other: Xaf) -> Xaf {
+        return Xaf { amount: self.amount + other.amount };
+    }
+}
+
+impl Subtract for Xaf {
+    const fn minus(other: Xaf) -> Xaf {
+        return Xaf { amount: self.amount - other.amount };
+    }
+}
+
+impl Equal for Xaf {
+    const fn equals(other: Xaf) -> Bool {
+        return self.amount == other.amount;
+    }
+}
+
+impl Ordered for Xaf {
+    const fn compare(other: Xaf) -> Int {
+        return self.amount - other.amount;
+    }
+}
+
+// As written in accounts: 500 XAF.
+impl Show for Xaf {
+    fn show() -> String {
+        return "${self.decimal()} XAF";
+    }
+}
+
+// The CFA franc of West Africa (BCEAO: Senegal, Côte d'Ivoire, Mali,
+// Burkina Faso, Benin, Togo, Niger, Guinea-Bissau), which has no smaller
+// unit: 500 CFA is Xof { amount: 500 }.
+pub struct Xof {
+    amount: Int;
+}
+
+impl Money for Xof {
+    fn amount() -> Int {
+        return self.amount;
+    }
+
+    fn currency() -> String {
+        return "XOF";
+    }
+
+    fn withAmount(amount: Int) -> Xof {
+        return Xof { amount: amount };
+    }
+}
+
+// In JSON: {"amount": 1999, "currency": "XOF"}, the amount in the
+// smallest unit.
+impl json.Encode for Xof {
+    fn toJson() -> Json {
+        return writeJson(self);
+    }
+}
+
+impl json.Decode for Xof {
+    static fn fromJson(document: Json) -> Result<Xof, String> {
+        return Ok(Xof { amount: readJson(document, "XOF")? });
+    }
+}
+
+impl Add for Xof {
+    const fn plus(other: Xof) -> Xof {
+        return Xof { amount: self.amount + other.amount };
+    }
+}
+
+impl Subtract for Xof {
+    const fn minus(other: Xof) -> Xof {
+        return Xof { amount: self.amount - other.amount };
+    }
+}
+
+impl Equal for Xof {
+    const fn equals(other: Xof) -> Bool {
+        return self.amount == other.amount;
+    }
+}
+
+impl Ordered for Xof {
+    const fn compare(other: Xof) -> Int {
+        return self.amount - other.amount;
+    }
+}
+
+// As written in accounts: 500 XOF.
+impl Show for Xof {
+    fn show() -> String {
+        return "${self.decimal()} XOF";
+    }
+}
+
+// --- Amounts ---
+
+// The sum of amounts of one currency; zero for none.
+pub fn total<M: Money>(items: [M], currency: M) -> M {
+    let sum = 0;
+
+    for item in items {
+        sum += item.amount();
+    }
+
+    return currency.withAmount(sum);
+}
+
+// An amount written as a person writes it, in the currency of
+// `currency`, whose amount does not count: parse("19.99", money.USD),
+// "-5", "1,250.50", "1 250". The separators of thousands are passed
+// over; more digits after the point than the currency has, or anything
+// else that is not a number, is null.
+pub fn parse<M: Money>(text: String, currency: M) -> M? {
+    let clean = text.trim();
+    let negative = clean.startsWith("-");
+
+    if negative || clean.startsWith("+") {
+        clean = clean.substring(1, clean.len());
+    }
+
+    // 1,250 or 1 250: groups of three after the first, so that 12,50 is
+    // not read as 1250
+    let point = clean.indexOf(".") ?? clean.len();
+    let groups = clean.substring(0, point).replace(" ", ",").replace("_", ",").split(",");
+
+    for i, group in groups {
+        if groups.len() > 1 && (group.len() > 3 || i > 0 && group.len() != 3 || group == "") {
+            return null;
+        }
+    }
+
+    clean = groups.join("") + clean.substring(point, clean.len());
+
+    let parts = clean.split(".");
+    let places = currency.digits();
+
+    if clean == "" || parts.len() > 2 || parts[0] == "" && (parts.len() == 1 || parts[1] == "") {
+        return null;
+    }
+
+    let fraction = if parts.len() == 2 { parts[1] } else { "" };
+
+    if fraction.len() > places || !onlyDigits(parts[0]) || !onlyDigits(fraction) {
+        return null;
+    }
+
+    let whole = if parts[0] == "" { 0 } else { parts[0].parseInt() ?? 0 };
+
+    let cents = if fraction == "" {
+        0
+    } else {
+        (fraction + "0".repeat(places - fraction.len())).parseInt() ?? 0
+    };
+
+    let amount = whole * scale(places) + cents;
+
+    return currency.withAmount(if negative { -amount } else { amount });
+}
+
+fn onlyDigits(text: String) -> Bool {
+    for character in text.chars() {
+        if character < "0" || character > "9" {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// An amount of so many smallest units, written with its point and
+// thousands.
+fn written(amount: Int, places: Int, thousands: String, point: String) -> String {
+    let size = scale(places);
+    let whole = (amount.abs() / size).toString();
+    let grouped = "";
+
+    for i, character in whole.chars() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            grouped += thousands;
+        }
+
+        grouped += character;
+    }
+
+    let sign = if amount < 0 { "-" } else { "" };
+
+    if places == 0 {
+        return sign + grouped;
+    }
+
+    let cents = (amount.abs() % size).toString();
+    return sign + grouped + point + "0".repeat(places - cents.len()) + cents;
+}
+
+// --- JSON ---
+
+// An amount as JSON: its amount in the smallest unit, and its currency.
+fn writeJson(amount: Money) -> Json {
+    return json.object().int("amount", amount.amount()).text("currency", amount.currency()).done();
+}
+
+// The amount of a document written by writeJson, in a currency: one in
+// another currency is refused, and so is one that does not say which.
+fn readJson(document: Json, currency: String) -> Result<Int, String> {
+    let given = document.get("currency")?.text();
+    let amount = document.get("amount")?.int();
+
+    if document.fields() == null {
+        return Err("expected an amount, {\"amount\": 1999, \"currency\": \"${currency}\"}, found ${document}");
+    }
+
+    if given == null {
+        return Err("expected the currency of the amount, \"currency\": \"${currency}\"");
+    }
+
+    if given != currency {
+        return Err("expected an amount in ${currency}, found one in ${given}");
+    }
+
+    if amount == null {
+        return Err("expected the amount as a whole number of the smallest unit of ${currency}, \"amount\": 1999");
+    }
+
+    return Ok(amount);
+}
+
+// --- Exact arithmetic ---
+
+// A factor as a fraction of whole numbers, to nine decimals at most:
+// 0.1925 is (77, 400).
+fn fraction(factor: Float) -> (Int, Int) {
+    let denominator = 1;
+
+    for _ in 0..9 {
+        let scaled = factor * denominator.toFloat();
+
+        // What a Float holds of a decimal is off by far less than this
+        if (scaled - scaled.round().toFloat()).abs()
+            <= scaled.abs() * 0.0000000000001 + 0.000000001
+        {
+            break;
+        }
+
+        denominator *= 10;
+    }
+
+    let numerator = (factor * denominator.toFloat()).round();
+    let common = numerator.gcd(denominator);
+
+    if common > 1 {
+        return (numerator / common, denominator / common);
+    }
+
+    return (numerator, denominator);
+}
+
+// a * b / c, rounded as asked, worked out without an Int bigger than the
+// result: an Int has 48 bits, and a * b alone may not fit in them.
+fn mulDiv(a: Int, b: Int, c: Int, rounding: Rounding) -> Int {
+    let negative = ((a < 0) != (b < 0)) != (c < 0);
+    let x = a.abs();
+    let y = b.abs();
+    let z = c.abs();
+
+    // x * y = (x / z) * y * z + (x % z) * y
+    let quotient = (x / z) * y;
+    let rest = x % z;
+
+    // rest * y by z, a bit of y at a time, the remainder kept below z
+    let q = 0;
+    let r = 0;
+    let bit = 1;
+
+    while bit <= y / 2 {
+        bit *= 2;
+    }
+
+    while bit > 0 {
+        q *= 2;
+        r *= 2;
+
+        if r >= z {
+            r -= z;
+            q += 1;
+        }
+
+        if y >= bit {
+            y -= bit;
+            r += rest;
+
+            if r >= z {
+                r -= z;
+                q += 1;
+            }
+        }
+
+        bit /= 2;
+    }
+
+    quotient += q;
+
+    return if negative {
+        -rounded(quotient, r, z, true, rounding)
+    } else {
+        rounded(quotient, r, z, false, rounding)
+    };
+}
+
+// The magnitude q and r / z of a result, made whole as asked; negative
+// says the result is below zero.
+fn rounded(q: Int, r: Int, z: Int, negative: Bool, rounding: Rounding) -> Int {
+    if r == 0 {
+        return q;
+    }
+
+    let half = (r * 2 - z).sign();  // above a half, a half, below
+
+    let away = match rounding {
+        case Rounding.Up: true;
+        case Rounding.Down: false;
+        case Rounding.Ceiling: !negative;
+        case Rounding.Floor: negative;
+        case Rounding.HalfUp: half >= 0;
+        case Rounding.HalfDown: half > 0;
+        case Rounding.HalfEven: half > 0 || half == 0 && q % 2 == 1;
+    };
+
+    return if away { q + 1 } else { q };
+}

@@ -70,6 +70,7 @@ func prune(prog *ast.Program, onlyBodies bool, info *types.Info) *ast.Program {
 		named:   make(map[string][]ast.Decl),
 		reached: make(map[ast.Decl]bool),
 		kept:    make(map[*ast.FnDecl]bool),
+		statics: make(map[*ast.ImplDecl]bool),
 		types:   make(map[string]bool),
 		members: make(map[string]bool),
 		untyped: make(map[string]bool),
@@ -178,6 +179,24 @@ func prune(prog *ast.Program, onlyBodies bool, info *types.Info) *ast.Program {
 			// requirement on a type parameter, a value of the trait) can
 			// reach its methods.
 			forTrait := impl.TraitName != "" && (!builtin || p.reachedName(impl.TraitName))
+			if forTrait && !p.statics[impl] {
+				// The static fns a trait asks for were taken out of the
+				// impl, as Type::name: called through reflection when the
+				// type is known by the trait (json.decode and fromJson),
+				// they stay with it, and so does the impl, which says the
+				// type implements the trait
+				p.statics[impl] = true
+				for _, decl := range p.named[impl.TraitName] {
+					if trait, ok := decl.(*ast.TraitDecl); ok {
+						for _, method := range trait.Methods {
+							if method.Static {
+								p.name(ast.StaticName(impl.StructName, method.Name))
+								changed = true
+							}
+						}
+					}
+				}
+			}
 			for _, method := range impl.Methods {
 				if p.kept[method] {
 					continue
@@ -242,7 +261,7 @@ func prune(prog *ast.Program, onlyBodies bool, info *types.Info) *ast.Program {
 					methods = append(methods, method)
 				}
 			}
-			if len(methods) > 0 {
+			if len(methods) > 0 || p.statics[d] {
 				slim := *d
 				slim.Methods = methods
 				kept = append(kept, &slim)
@@ -259,8 +278,9 @@ func prune(prog *ast.Program, onlyBodies bool, info *types.Info) *ast.Program {
 }
 
 type pruner struct {
-	named   map[string][]ast.Decl // What a name declares
-	impls   []*ast.ImplDecl       // The impls of the library
+	named   map[string][]ast.Decl  // What a name declares
+	impls   []*ast.ImplDecl        // The impls of the library
+	statics map[*ast.ImplDecl]bool // Those for a trait whose static fns are kept
 	reached map[ast.Decl]bool
 	kept    map[*ast.FnDecl]bool // The methods of the library that stay
 	types   map[string]bool      // The structs and enums that are named

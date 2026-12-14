@@ -92,6 +92,26 @@ impl Entrant for Int {
 7.line()        // "number 7: 7"
 ```
 
+A trait may also ask each type for a **static fn**, a function of the type rather than of a value. Every `impl` writes its own, with `static` too, and it is called on the type:
+
+```rust
+trait Parse {
+    static fn parse(text: String) -> Self;
+}
+
+impl Parse for Cents {
+    static fn parse(text: String) -> Cents { return Cents { n: text.parseInt() ?? 0 }; }
+}
+
+let price = Cents.parse("1250");
+```
+
+*   A static fn of a trait has no body there (`E2013`). An `impl` that writes it as a method, or that writes a method of the trait as a static fn, is `E2013` too.
+*   It is not called on a value, even one known by its trait (`E2015`). Nor is it called on a type parameter, `T.parse(text)`. A program that knows a type only as a `reflect.Type` finds it with `type.method("parse")`, and calls it with `call(null, [text])`.
+*   It is visible from other modules, as the methods of a trait impl are.
+
+That is how `std.json.Decode` lets a type read itself from JSON ([stdlib.md](stdlib.md#stdjson)).
+
 A number or a text gets a method through a trait someone wrote, or through `impl Int { ... }`, `impl String { ... }`: that is how `std.time` gives every number `days()`, so that `2.days()` is a `Duration` ([language-spec.md](spec.md)).
 
 ## Traits with Type Parameters
@@ -215,7 +235,7 @@ The standard library uses them itself: a `List` and a `Dict` take brackets and l
 *   **Traits for tuples, optionals or functions**, and a trait for the arrays of one type only (`impl Sized for [Int]`): what an array holds is not known when the program runs. Methods without a trait are there for all of them: `impl String { ... }`, `impl<T> [T] { ... }`, `impl [Int] { ... }`.
 *   **Two impls of one trait for one type**: `impl Source<Int>` and `impl Source<String>` for the same struct.
 *   **Types a trait leaves to its impls** (`type Item;`): a trait says them as type parameters, `Iterable<T>`.
-*   **Functions of a type rather than of a value** (`Point.origin()`): write a function next to the struct.
+*   **A static fn of a trait called on a type parameter**, `T.parse(text)`: call it on the type, or through `std.reflect`.
 *   **Equality by content inside other values.** Two tuples, or two values of an enum, holding structs are compared by the machine, which does not ask the structs. `Equal` for the outer type, written with a `match`, does (see `Json` in `std.json`).
 *   **Operators beyond the four**: no `%`, no unary `-`, and `a[k] += v` on a struct has to be written out.
 *   **A value of a builtin type tested for a trait when the program runs**: `value is Ordered` is false for a number, though numbers are `Ordered`.
