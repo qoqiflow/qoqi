@@ -217,6 +217,12 @@ func (c *Checker) methodTypeArgs(recv Type, member *ast.MemberExpr, e *ast.CallE
 // struct or trait, or a call of a function stored in a field.
 func (c *Checker) checkMethodCall(e *ast.CallExpr, member *ast.MemberExpr, expected Type) Type {
 	recv := c.checkExpr(member.Expr)
+	if _, isArray := recv.(*ArrayType); isArray && changesInPlace[member.Name] {
+		// RIGHTS.push(x), or through a variable that holds it
+		if root := rootIdent(member.Expr); root != nil {
+			c.refuseChangeOfConstant(member, root)
+		}
+	}
 	if recv != nil && !isUnknown(recv) && ofStruct(recv) {
 		// The method may be one made again for each type it is used with
 		// (see monomorph/methods.go): what it is called on says which,

@@ -40,6 +40,16 @@ func runWith(t *testing.T, heapBytes uint64, src string, prepare func(*runtest.R
 	return out.String(), err
 }
 
+// errorsText is what a compilation reported, one diagnostic after another.
+func errorsText(errs *errors.Handler) string {
+	var text strings.Builder
+	for _, d := range errs.Diagnostics {
+		text.WriteString(d.String())
+		text.WriteString("\n")
+	}
+	return text.String()
+}
+
 func expectLines(t *testing.T, out string, want ...string) {
 	t.Helper()
 	got := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
@@ -1586,9 +1596,27 @@ func TestConstantsCannotBeChanged(t *testing.T) {
 		"an item put in":                      `let xs = PRIMES; xs.insertAt(0, 1);`,
 		"an array emptied":                    `let xs = PRIMES; xs.clear();`,
 	}
+	// Through the constant, or a variable that holds its value, the
+	// compiler refuses the write; through a parameter, a loop or a match,
+	// the machine does
+	atRun := map[string]bool{
+		"a field, in a function":             true,
+		"a field of a struct in a variant":   true,
+		"a field of a struct, from a loop":   true,
+		"an array pushed onto in a function": true,
+	}
 	for name, body := range writes {
 		t.Run(name, func(t *testing.T) {
-			out, err := runWith(t, 16<<20, decls+"fn main() { "+body+" println(RED.r, PRIMES, GRID, PLAIN.margins); }", nil)
+			src := decls + "fn main() { " + body + " println(RED.r, PRIMES, GRID, PLAIN.margins); }"
+			if !atRun[name] {
+				errs := errors.NewHandler()
+				compiler.Compile(src, "test.qi", errs)
+				if !strings.Contains(errorsText(errs), "E2022") {
+					t.Errorf("expected the compiler to refuse the write, got:\n%s", errorsText(errs))
+				}
+				return
+			}
+			out, err := runWith(t, 16<<20, src, nil)
 			if err == nil || !strings.Contains(err.Error(), "cannot change what a constant holds") {
 				t.Errorf("expected the write to be refused, got %q, %v", out, err)
 			}
