@@ -93,7 +93,14 @@ func TestParseConstFns(t *testing.T) {
 const fn double(n: Int) -> Int { return n * 2; }
 impl Model { const fn short(tokens: Int) -> Model { return Model.Short(self, tokens); } }
 const extern fn upper(text: String) -> String;
+impl Point { pub static const fn zero() -> Point { return Point { x: 0 }; } const static fn one() -> Point { return Point { x: 1 }; } }
 `)
+	points := prog.Decls[3].(*ast.ImplDecl)
+	for _, method := range points.Methods {
+		if !method.Static || !method.Const {
+			t.Errorf("expected %s to be a static const fn", method.Name)
+		}
+	}
 	if fn := fnNamed(prog, "upper"); fn == nil || !fn.Const || !fn.Extern {
 		t.Errorf("expected upper to be a const extern fn")
 	}

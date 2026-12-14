@@ -34,6 +34,14 @@ func TestConstFns(t *testing.T) {
 
 		const fn twice(n: Int) -> Int { return n * 2; }
 
+		struct Point { x: Int; y: Int; }
+		impl Point {
+			pub static const fn at(x: Int) -> Point { return Point { x: x, y: 0 }; }
+			const static fn zero() -> Point { return Point.at(0); }
+		}
+		const ORIGIN = Point.zero();
+		const THREE = Point.at(twice(1) + 1);
+
 		const opus = Model.Named("opus");
 		const haiku = Model.Named("haiku").short(twice(400)).orElse(opus).budget(20.0, Per.Day);
 		const LONG = 6.hours();
@@ -41,9 +49,10 @@ func TestConstFns(t *testing.T) {
 	`, `
 		println(haiku.describe());
 		println(LONG.inMinutes(), SIZE);
+		println(ORIGIN.x, THREE.x, Point.at(5).x);
 		let n = 3;
 		println(opus.short(twice(n)).describe());
-	`, "haiku in 800 tokens, else opus, 20$ a day\n360 42\nopus in 6 tokens\n")
+	`, "haiku in 800 tokens, else opus, 20$ a day\n360 42\n0 3 5\nopus in 6 tokens\n")
 }
 
 // The helpers of the library that only compute are const fns: durations,

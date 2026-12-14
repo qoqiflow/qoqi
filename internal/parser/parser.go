@@ -1043,24 +1043,28 @@ func (p *Parser) parseImplBody(decl *ast.ImplDecl) *ast.ImplDecl {
 	for !p.at(token.RBRACE) {
 		annotations := p.parseAnnotations()
 		pub := p.accept(token.PUB)
-		// static fn origin(): a function of the type. The word is a name
-		// anywhere else
-		static, migrate := false, false
-		if p.at(token.IDENT) && p.cur().Literal == "static" && p.peekAt(1).Type == token.FN {
-			p.next()
-			static = true
+		// static fn origin(): a function of the type. const fn short(...):
+		// a method a constant may call. Both, in either order: static
+		// const fn zero(). The word static is a name anywhere else
+		static, migrate, constant := false, false, false
+		for {
+			if !static && p.at(token.IDENT) && p.cur().Literal == "static" && (p.peekAt(1).Type == token.FN || p.peekAt(1).Type == token.CONST) {
+				p.next()
+				static = true
+				continue
+			}
+			if !constant && p.at(token.CONST) && (p.peekAt(1).Type == token.FN || (p.peekAt(1).Type == token.IDENT && p.peekAt(1).Literal == "static" && p.peekAt(2).Type == token.FN)) {
+				p.next()
+				constant = true
+				continue
+			}
+			break
 		}
 		// migrate fn polling(...): a migration of a flow, named after a
 		// stage of the version before
 		if p.at(token.IDENT) && p.cur().Literal == "migrate" && p.peekAt(1).Type == token.FN {
 			p.next()
 			migrate = true
-		}
-		// const fn short(...): a method a constant may call
-		constant := false
-		if p.at(token.CONST) && p.peekAt(1).Type == token.FN {
-			p.next()
-			constant = true
 		}
 		method := p.parseFnDecl(false)
 		method.Const = constant

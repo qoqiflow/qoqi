@@ -51,6 +51,11 @@ func TestConstFnsRejected(t *testing.T) {
 			const N = twice(size());`, ErrNotConstant, "has to be known when the program is compiled"},
 		{"a method that is not const", `struct P { x: Int; } impl P { fn moved() -> P { return P { x: self.x + 1 }; } }
 			const ORIGIN = P { x: 0 }.moved();`, ErrNotConstant, "has to be known when the program is compiled"},
+		{"a static fn that is not const", `struct P { x: Int; } impl P { static fn zero() -> P { return P { x: 0 }; } }
+			const ORIGIN = P.zero();`, ErrNotConstant, "has to be known when the program is compiled"},
+		{"a static const fn that calls a static fn", `struct P { x: Int; } impl P {
+				static fn now() -> P { return P { x: 1 }; }
+				static const fn zero() -> P { return P.now(); } }`, ErrConstFn, "calls P.now, which is not one"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

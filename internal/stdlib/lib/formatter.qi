@@ -1395,12 +1395,16 @@ impl Parser {
                 method.push(space());
             }
 
-            if (self.is("static") || self.is("migrate") || self.is("const"))
-                && self.ahead(1).text == "fn"
+            // static fn origin(): a function of the type; migrate fn
+            // polling(): a migration of a flow; const fn short(): a method
+            // a constant may call; static const fn zero(): both
+            while (self.is("static") || self.is("migrate") || self.is("const"))
+                && (
+                    self.ahead(1).text == "fn"
+                        || self.ahead(1).text == "static"
+                        || self.ahead(1).text == "const"
+                )
             {
-                // static fn origin(): a function of the type; migrate fn
-                // polling(): a migration of a flow; const fn short(): a
-                // method a constant may call
                 method.push(self.take());
                 method.push(space());
             }
