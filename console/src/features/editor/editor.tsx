@@ -62,7 +62,7 @@ export function EditorPage() {
 
   return (
     <div className="grid h-[calc(100svh-3.6rem)] min-h-0 grid-cols-1 md:grid-cols-[15rem_minmax(0,1fr)]">
-      <aside className="hidden min-h-0 flex-col border-r bg-card/40 md:flex">
+      <aside className="hidden min-h-0 flex-col border-r bg-card md:flex">
         <div className="flex items-center justify-between border-b px-3 py-2.5">
           <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Programs</span>
           <Button size="sm" variant="ghost" onClick={() => setParams({ new: '1' })}>
@@ -93,7 +93,7 @@ function ProgramList({ programs, loading, current }: { programs: WorkspaceProgra
         <li key={p.program}>
           <Link
             to={`/editor/${encodeURIComponent(p.program)}`}
-            className={cn('grid gap-0.5 rounded-lg px-2.5 py-2 text-sm', current === p.program ? 'bg-accent' : 'hover:bg-accent/60')}
+            className={cn('grid gap-0.5 rounded-lg px-2.5 py-2 text-sm', current === p.program ? 'bg-primary/10 text-primary' : 'hover:bg-accent/60')}
           >
             <span className="flex items-center gap-2">
               <Workflow className="size-3.5 text-primary" />
@@ -121,10 +121,9 @@ function Welcome({ programs, onNew }: { programs: WorkspaceProgram[]; onNew: () 
     <div className="flex flex-1 items-center justify-center p-6">
       <div className="grid max-w-md gap-4 text-center">
         <FileCode2 className="mx-auto size-10 text-primary" />
-        <h1 className="text-xl font-semibold">Write a program, deploy it from here</h1>
+        <h1 className="text-xl font-semibold">Flow editor</h1>
         <p className="text-sm text-muted-foreground">
-          Open one of those the daemon runs to change it, or start a new one. What you write is kept as a draft until it is deployed; the compiler checks it as
-          you type.
+          Open a program or start from a template. Changes are checked as you type and saved as drafts until deployment.
         </p>
         <div className="flex flex-wrap justify-center gap-2">
           <Button onClick={onNew}>
@@ -132,7 +131,7 @@ function Welcome({ programs, onNew }: { programs: WorkspaceProgram[]; onNew: () 
           </Button>
         </div>
         {programs.length > 0 && (
-          <ul className="flex flex-wrap justify-center gap-2 md:hidden">
+          <ul className="mt-4 grid max-h-64 gap-2 overflow-auto sm:grid-cols-2">
             {programs.map((p) => (
               <li key={p.program}>
                 <Button size="sm" variant="outline" asChild>
@@ -221,11 +220,45 @@ function NewProgram({ open, onClose, taken }: { open: boolean; onClose: () => vo
 
 type Saving = 'saved' | 'saving' | 'unsaved' | 'failed';
 
+// Keep writes in order across navigation. A newly mounted editor reads
+// the server after the previous editor has flushed its last keystrokes.
+const writes = new Map<string, Promise<void>>();
+type Files = Record<string, string>;
+const recoveries = new WeakMap<object, Map<string, Files>>();
+
+function recoveryFor(session: object) {
+  let pending = recoveries.get(session);
+  if (!pending) {
+    pending = new Map();
+    recoveries.set(session, pending);
+  }
+  return pending;
+}
+
+function writeDraft(program: string, write: () => Promise<void>) {
+  const pending = (writes.get(program) ?? Promise.resolve()).then(write);
+  const settled = pending.catch(() => {});
+  writes.set(program, settled);
+  void settled.then(() => {
+    if (writes.get(program) === settled) writes.delete(program);
+  });
+  return pending;
+}
+
 /** A program open: its files, the one being written, what the compiler says. */
 function Workbench({ program }: { program: string }) {
   const client = useQueryClient();
-  const { prefs } = useAuth();
-  const opened = useQuery({ queryKey: ['draft', program], queryFn: () => api.open(program), staleTime: Infinity, retry: false });
+  const { prefs, editingSession } = useAuth();
+  const recovery = recoveryFor(editingSession ?? client);
+  const opened = useQuery({
+    queryKey: ['draft', program],
+    queryFn: async () => {
+      await writes.get(program);
+      return api.open(program);
+    },
+    gcTime: 0,
+    retry: false,
+  });
   const [buffers, setBuffers] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<Record<string, string>>({});
   const [file, setFile] = useState('');
@@ -247,40 +280,70 @@ function Workbench({ program }: { program: string }) {
   // What the daemon has, taken once: from then on the editor has the text
   const loaded = useRef(false);
   useEffect(() => {
-    if (!opened.data || loaded.current) return;
+    if (opened.isFetching || !opened.data || loaded.current) return;
     loaded.current = true;
     const files = Object.fromEntries(opened.data.files.map((f) => [f.file, f.text]));
-    setBuffers(files);
+    const pending = recovery.get(program);
+    setBuffers(pending ? { ...files, ...pending } : files);
     setSaved(files);
+    if (pending) setSaving('failed');
     setFile(files[entry] !== undefined ? entry : (opened.data.files[0]?.file ?? entry));
-  }, [opened.data, entry]);
+  }, [opened.data, opened.isFetching, entry, program, recovery]);
 
   const dirty = useMemo(() => Object.keys(buffers).filter((f) => buffers[f] !== saved[f]), [buffers, saved]);
 
-  // Kept as it is written, a moment after the last key
-  useEffect(() => {
-    if (dirty.length === 0) return;
-    setSaving('unsaved');
-    const timer = setTimeout(() => save(), 900);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buffers]);
+  const latest = useRef(buffers);
+  const confirmed = useRef(saved);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const paused = useRef(false);
+  latest.current = buffers;
+  confirmed.current = saved;
 
   const save = useCallback(async () => {
-    const changed = Object.keys(buffers).filter((f) => buffers[f] !== saved[f]);
-    if (changed.length === 0) return;
+    clearTimeout(timer.current);
+    if (!loaded.current || paused.current) return false;
+    const snapshot = latest.current;
+    const changed = Object.fromEntries(Object.entries(snapshot).filter(([file, text]) => text !== confirmed.current[file]));
+    if (Object.keys(changed).length) recovery.set(program, changed);
     setSaving('saving');
     try {
-      for (const f of changed) await api.saveFile(program, f, buffers[f]);
-      setSaved((s) => ({ ...s, ...Object.fromEntries(changed.map((f) => [f, buffers[f]])) }));
-      setSaving('saved');
-      setDrafted(true);
-      client.invalidateQueries({ queryKey: ['workspace'] });
+      await writeDraft(program, async () => {
+        const changed = Object.keys(snapshot).filter((f) => snapshot[f] !== confirmed.current[f]);
+        if (changed.length === 0) return;
+        for (const f of changed) await api.saveFile(program, f, snapshot[f]);
+        confirmed.current = snapshot;
+        setSaved(snapshot);
+        setDrafted(true);
+        client.invalidateQueries({ queryKey: ['workspace'] });
+      });
+      if (recovery.get(program) === changed) recovery.delete(program);
+      if (snapshot === latest.current) setSaving('saved');
+      return snapshot === latest.current;
     } catch (err) {
       setSaving('failed');
       toast.error('Not saved: ' + (err as Error).message);
+      return false;
     }
-  }, [buffers, saved, program, client]);
+  }, [program, client, recovery]);
+
+  useEffect(() => {
+    if (dirty.length === 0) return;
+    setSaving('unsaved');
+    timer.current = setTimeout(() => void save(), 900);
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      clearTimeout(timer.current);
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [dirty, save]);
+
+  useEffect(() => () => {
+    if (latest.current !== confirmed.current) void save();
+  }, [save]);
 
   // Checked as it is written: what the editor has, saved or not
   useEffect(() => {
@@ -378,7 +441,7 @@ function Workbench({ program }: { program: string }) {
               <Undo2 /> Discard draft
             </Button>
           )}
-          <Button size="sm" onClick={() => setDeploying(true)} disabled={!checked?.ok || checking}>
+          <Button size="sm" onClick={async () => { if (await save()) setDeploying(true); }} disabled={!checked?.ok || checking || saving === 'saving'}>
             <Rocket /> Deploy
           </Button>
         </div>
@@ -497,6 +560,7 @@ function Workbench({ program }: { program: string }) {
         program={program}
         files={buffers}
         onDeployed={async () => {
+          recovery.delete(program);
           setSaved(buffers);
           setDrafted(false);
           loaded.current = false;
@@ -530,8 +594,13 @@ function Workbench({ program }: { program: string }) {
                 const f = removing!;
                 setRemoving(null);
                 try {
-                  if (saved[f] !== undefined) await api.removeFile(program, f);
+                  clearTimeout(timer.current);
+                  await writeDraft(program, async () => {
+                    if (confirmed.current[f] !== undefined) await api.removeFile(program, f);
+                  });
                   const drop = <T,>(m: Record<string, T>) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== f));
+                  const pending = recovery.get(program);
+                  if (pending) recovery.set(program, drop(pending));
                   setBuffers(drop);
                   setSaved(drop);
                   if (file === f) setFile(entry);
@@ -556,11 +625,20 @@ function Workbench({ program }: { program: string }) {
             <AlertDialogCancel>Keep the draft</AlertDialogCancel>
             <AlertDialogAction
               onClick={async () => {
-                await api.discard(program);
-                setDrafted(false);
-                loaded.current = false;
-                await client.invalidateQueries({ queryKey: ['draft', program] });
-                client.invalidateQueries({ queryKey: ['workspace'] });
+                paused.current = true;
+                clearTimeout(timer.current);
+                try {
+                  await writeDraft(program, async () => { await api.discard(program); });
+                  recovery.delete(program);
+                  setDrafted(false);
+                  loaded.current = false;
+                  await client.invalidateQueries({ queryKey: ['draft', program] });
+                  client.invalidateQueries({ queryKey: ['workspace'] });
+                } catch (err) {
+                  toast.error((err as Error).message);
+                } finally {
+                  paused.current = false;
+                }
               }}
             >
               Discard

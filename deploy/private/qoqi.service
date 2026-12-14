@@ -1,0 +1,28 @@
+[Unit]
+Description=Qoqi Flow (private SQLite)
+After=network.target
+
+[Service]
+User=qoqi
+Group=qoqi
+StateDirectory=qoqi
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/qoqi
+UMask=0077
+Environment=QOQI_PATH=/var/lib/qoqi
+Environment=QOQI_SQLITE_SYNC=FULL
+Environment=QOQI_LOG_OUTPUT=0
+Environment=QOQI_JOURNAL_OUTPUT=0
+Environment=QOQI_TRACE=0
+Environment=QOQI_ADMIN_PASSWORD_FILE=/etc/qoqi/initial-password
+ExecStart=/usr/local/bin/qoqi serve --listen 127.0.0.1:7070 --workers 2
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

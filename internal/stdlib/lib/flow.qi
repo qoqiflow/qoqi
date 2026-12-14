@@ -170,10 +170,6 @@ pub fn undone(queue: Queue, step: Any) -> Queue {
 // The name of a step, given as a value: what undoes a step of a queue.
 extern fn stepName(step: Any) -> String;
 
-// The name a daemon serves the program under, what its measures are
-// noted under; "" in a test or a run of its own.
-extern fn served() -> String;
-
 impl Carrier for Queue {
     fn carry(call: Call) -> Result<Json, String> {
         // What the application answered is a value of the program already:
@@ -282,10 +278,10 @@ pub fn done(answer: Result<Json, String>, step: String) {
     }
 }
 
-// --- Measures ---
+// --- Budgets ---
 
-// A length of time a total is counted over: the last hour, the last day,
-// the last 30 days.
+// A length of time a budget is counted over, with trace.total: the last
+// hour, the last day, the last 30 days.
 pub enum Per {
     Hour,
     Day,
@@ -293,6 +289,10 @@ pub enum Per {
 }
 
 impl Per {
+    pub const fn length() -> Duration {
+        return self.milliseconds().milliseconds();
+    }
+
     pub const fn milliseconds() -> Int {
         match self {
             case Hour: {
@@ -309,54 +309,6 @@ impl Per {
         }
     }
 }
-
-// Notes an amount of something a step used, under a name: the tokens a
-// model read, the dollars it cost. Kept in the flows' database with what
-// the step returns, so a step that runs again does not count twice, and
-// under the program: the console shows each program's, and flow.total
-// adds up those of this one. The name, the unit and the attributes follow
-// OpenTelemetry's metric model: "USD", "{token}", "ms", and what tells
-// the amounts apart, {"model": "claude-haiku-5-5"}. Asked outside a step,
-// it stops the program.
-//
-//     flow.measure("llm.dollars", usage.dollars, "USD", {"model": name});
-pub fn measure(name: String, amount: Float, unit: String = "", attributes: Dict<String> = {}) {
-    let tx = store()!;
-    tx.exec(measuresTable)!;
-
-    tx.exec(
-        "INSERT INTO qoqi_measures (program, name, amount, unit, attributes, at, step) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        [
-            Value.Text(served()),
-            Value.Text(name),
-            Value.Float(amount),
-            Value.Text(unit),
-            Value.Text(json.encode(attributes).stringify()),
-            Value.Int(time.now()),
-            Value.Text(key()),
-        ],
-    )!;
-}
-
-// How much of a measure the instances of this program noted over the
-// last hour, day or month, whatever their flow: what a budget is checked
-// against. Another program the daemon serves has its own.
-//
-//     if flow.total("llm.dollars", Per.Day).usd() >= 20.usd() { ... }
-pub fn total(name: String, per: Per) -> Float {
-    let tx = store()!;
-    tx.exec(measuresTable)!;
-
-    let row = tx.one(
-        "SELECT COALESCE(SUM(amount), 0) AS total FROM qoqi_measures WHERE program = ? AND name = ? AND at >= ?",
-        [Value.Text(served()), Value.Text(name), Value.Int(time.now() - per.milliseconds())],
-    )!;
-
-    return row?.float("total") ?? 0.0;
-}
-
-// The daemon reads the same table, for the console
-const measuresTable = "CREATE TABLE IF NOT EXISTS qoqi_measures (program VARCHAR(200) NOT NULL, name VARCHAR(200) NOT NULL, amount DOUBLE PRECISION NOT NULL, unit VARCHAR(50) NOT NULL, attributes TEXT NOT NULL, at BIGINT NOT NULL, step VARCHAR(500) NOT NULL)";
 
 // What `within d` is given as: d is a Duration, 2.hours(). A number alone
 // is not one, and is told so.
@@ -602,6 +554,92 @@ impl<T> Waitable<T> for NextMessage<T> {
 extern fn inboxReady(inbox: String) -> Bool;
 extern fn inboxPeek(inbox: String) -> Any;
 extern fn inboxTake(inbox: String) -> Any;
+
+// --- Applications ---
+
+// An application owns its engine. Copies refer to the same handle.
+pub struct Engine {
+    priv handle: Int;
+}
+
+// Run this program's flows in the background. The store is a SQLite path,
+// a postgres:// or mysql:// URL, or QOQI_STORE (default flows.db).
+// A different version of a program needs an explicit upgrade.
+pub fn open(
+    address: String = "",
+    workers: Int = 2,
+    upgrade: Bool = false,
+) -> Result<Engine, String> {
+    let handle = engineOpen(address, workers, upgrade, false, "")?;
+    return Ok(Engine { handle: handle });
+}
+
+// Use an existing daemon. The program must already be deployed there.
+pub fn connect(address: String = "", token: String = "") -> Result<Engine, String> {
+    let handle = engineOpen(address, 0, false, true, token)?;
+    return Ok(Engine { handle: handle });
+}
+
+impl Engine {
+    // Start a root instance. Reusing an id of this flow gives the same id.
+    pub fn start<T>(id: String, instance: Flow<T>) -> Result<String, String> {
+        engineCall(self.handle, "start", id, "", instance, "", 0)?;
+        return Ok(id);
+    }
+
+    // True for a new delivery, false for a key already delivered.
+    pub fn send(id: String, inbox: String, message: Any, key: String = "") -> Result<Bool, String> {
+        let sent = engineCall(self.handle, "send", id, inbox, message, key, 0)?;
+        return Ok(sent as Bool);
+    }
+
+    pub fn status(id: String) -> Result<String, String> {
+        let state = engineCall(self.handle, "status", id, "", null, "", 0)?;
+        return Ok(state as String);
+    }
+
+    // An unfinished, stopped or cancelled instance gives Err. A flow that
+    // returned null successfully gives Ok(null).
+    pub fn result(id: String, timeout: Duration = 0.seconds()) -> Result<Any, String> {
+        return engineCall(self.handle, "result", id, "", null, "", timeout.inMilliseconds());
+    }
+
+    pub fn cancel(id: String, reason: String = "cancelled from outside") -> Result<Void, String> {
+        engineCall(self.handle, "cancel", id, reason, null, "", 0)?;
+        return Ok(null);
+    }
+
+    // Keep main alive until shutdown, or until another task closes the engine.
+    pub fn serve() -> Result<Void, String> {
+        engineCall(self.handle, "serve", "", "", null, "", 0)?;
+        return Ok(null);
+    }
+
+    // Stop local workers without cancelling durable instances. Closing a
+    // remote handle leaves the daemon running.
+    pub fn close() -> Result<Void, String> {
+        engineCall(self.handle, "close", "", "", null, "", 0)?;
+        return Ok(null);
+    }
+}
+
+extern fn engineOpen(
+    address: String,
+    workers: Int,
+    upgrade: Bool,
+    remote: Bool,
+    token: String,
+) -> Result<Int, String>;
+
+extern fn engineCall(
+    handle: Int,
+    operation: String,
+    id: String,
+    target: String,
+    value: Any,
+    key: String,
+    timeout: Int,
+) -> Result<Any, String>;
 
 // --- Trials ---
 

@@ -1,0 +1,13 @@
+fn main() {
+    let a: [Int] = [];
+    let i = 0;
+    while i < 1024 { a.push(i); i += 1; }
+    let data: Any = a;
+    if data is [Int] {
+        let snapshot = data;
+        let sum = 0;
+        i = 0;
+        while i < 1024 { sum += data[i]; i += 1; }
+        println(sum, snapshot[0]);
+    }
+}

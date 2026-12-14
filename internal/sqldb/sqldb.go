@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/go-sql-driver/mysql"
@@ -90,7 +91,15 @@ func open(address string, shared bool) (*sql.DB, Kind, error) {
 		path := strings.TrimPrefix(address, "sqlite:")
 		options := "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
 		if shared {
-			options += "&_txlock=immediate"
+			// The daemon acknowledges writes that must survive host failure.
+			sync := strings.ToUpper(os.Getenv("QOQI_SQLITE_SYNC"))
+			if sync == "" {
+				sync = "FULL"
+			}
+			if sync != "FULL" && sync != "NORMAL" {
+				return nil, kind, fmt.Errorf("QOQI_SQLITE_SYNC must be FULL or NORMAL")
+			}
+			options = strings.Replace(options, "synchronous(NORMAL)", "synchronous("+sync+")", 1) + "&_txlock=immediate"
 		}
 		db, err = sql.Open("sqlite", path+options)
 		if err == nil && !shared {

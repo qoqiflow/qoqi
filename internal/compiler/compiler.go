@@ -1,12 +1,10 @@
 // Package compiler orchestrates the Qoqi compilation pipeline, from source
-// text to luvm bytecode.
+// text to a deployable IR program.
 package compiler
 
 import (
 	"fmt"
-	"github.com/qoqiflow/qoqi/internal/token"
 	"os"
-	"runtime/debug"
 	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/analysis"
@@ -24,6 +22,7 @@ import (
 	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/resolve"
 	"github.com/qoqiflow/qoqi/internal/stdlib"
+	"github.com/qoqiflow/qoqi/internal/token"
 	"github.com/qoqiflow/qoqi/internal/types"
 )
 
@@ -49,6 +48,27 @@ type Result struct {
 	// Program is the program as it is deployed and run (its IR, its
 	// manifest, its lines), when the whole pipeline succeeded.
 	Program *program.Program
+}
+
+// DeploymentAST preserves the source declarations and their defaults,
+// with each generic step replaced by its concrete wire signatures. An
+// open step stays as it is written: generic only in its carrier, which
+// is not what crosses the boundary, it is known by its own name.
+func (r *Result) DeploymentAST() *ast.Program {
+	out := *r.AST
+	out.Decls = make([]ast.Decl, 0, len(r.AST.Decls))
+	for _, decl := range r.AST.Decls {
+		if f, ok := decl.(*ast.FnDecl); ok && f.Step && !f.Open && (len(f.TypeParams) != 0 || f.CopyOf != "") {
+			continue
+		}
+		out.Decls = append(out.Decls, decl)
+	}
+	for _, decl := range r.Lowered.Decls {
+		if f, ok := decl.(*ast.FnDecl); ok && f.Step && !f.Open && len(f.TypeParams) == 0 && f.CopyOf != "" {
+			out.Decls = append(out.Decls, f)
+		}
+	}
+	return &out
 }
 
 // CompileFile reads and compiles a Qoqi source file.
@@ -146,12 +166,6 @@ func CompileWith(src, file string, read modules.ReadFile, errs *errors.Handler) 
 // CompileOptions is Compile for a program whose modules are not simply
 // next to the entry file: see Options.
 func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Result {
-	// A compilation makes a great many small things and keeps most of
-	// them to its end: collecting as often as a program that runs for
-	// long would is a tenth of its time, for memory that is all given
-	// back when it is over.
-	defer debug.SetGCPercent(debug.SetGCPercent(400))
-
 	if opts.Read == nil {
 		opts.Read = readSourceFile
 	}
@@ -272,8 +286,12 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	if failed() {
 		return result
 	}
-	table, typeInfo = reanalyze(prog)
+	// All copies, including those requested by reflection, now exist.
+	table, typeInfo = reanalyzeReporting(prog, errs, types.ErrStepNotData)
 
+	if flows.Compose(prog, table, errs, lines) {
+		table, typeInfo = reanalyze(prog)
+	}
 	// The one rule of a flow: the world goes through steps
 	flows.Check(prog, table, typeInfo, errs, lines, opts.Queues, lockOf(file, opts))
 	if failed() {

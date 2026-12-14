@@ -65,8 +65,8 @@ fn helper() {
 `,
 		"F0002 10: stage late is inside a defer",
 		"F0005 13: stage counted is written twice in Poll.run, first on line 19",
-		"F0005 16: stage inside is written in the run of a flow itself",
-		"F0005 24: stage nowhere is written in the run of a flow itself",
+		"F0005 16: stage inside must belong to a flow run",
+		"F0005 24: stage nowhere must belong to a flow run",
 		"F0005 7: stage start is the beginning of run, which has that name already")
 }
 
@@ -247,4 +247,29 @@ impl Flow<Int> for Deaf {
 	if strings.Join(unheard, "\n") != want {
 		t.Errorf("expected:\n  %s\ngot:\n  %s", want, strings.Join(unheard, "\n  "))
 	}
+}
+
+func TestStagedCallsNeedResumePositions(t *testing.T) {
+	for _, site := range []string{
+		"return 1 + helper();",
+		"let f = helper; return f();",
+		"let f = fn() -> Int { return helper(); }; return f();",
+		"let x = helper(); let y = helper(); return x + y;",
+	} {
+		got := staged(t, `
+fn helper() -> Int { stage checkpoint; return 7; }
+struct A {}
+impl Flow<Int> for A { fn run() -> Int { `+site+` } }
+`)
+		if len(got) == 0 || !strings.HasPrefix(got[0], "F0005") {
+			t.Errorf("expected F0005 for %q, got %v", site, got)
+		}
+	}
+	expectStaged(t, `
+fn helper() -> Int { stage checkpoint; return 7; }
+struct A {}
+struct B {}
+impl Flow<Int> for A { fn run() -> Int { return helper(); } }
+impl Flow<Int> for B { fn run() -> Int { let x = helper(); return x + 1; } }
+`)
 }

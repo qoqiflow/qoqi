@@ -871,6 +871,8 @@ func (s *DeferStmt) String() string { return "defer " + s.Body.String() }
 // value. Without one (Value is nil) the statements always leave: they end
 // in return, break, continue or panic, and no value is needed.
 type BlockExpr struct {
+	// Inline identifies a staged helper whose returns end this expression.
+	Inline *FnDecl
 	BaseNode
 	Stmts []Stmt
 	Value Expr

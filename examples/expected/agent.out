@@ -1,0 +1,7 @@
+Before approval: waiting
+script  tools=["delivery"]  tokens=40 in, 10 out
+script  tools=["escalate"]  tokens=40 in, 10 out
+script  tools=[]  tokens=40 in, 10 out
+Answer: A support case is open for your order.
+Reviews: ["escalate Approved by reviewer"]
+Total: 120 in, 30 out

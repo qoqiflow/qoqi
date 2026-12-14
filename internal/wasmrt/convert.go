@@ -3,6 +3,7 @@ package wasmrt
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/qoqiflow/qoqi/internal/codes"
 	"github.com/qoqiflow/qoqi/internal/natives"
@@ -90,7 +91,10 @@ func (m *Machine) toGo(v uint64, depth int) (natives.Value, error) {
 		return o, nil
 	case tFunc:
 		i := m.u32(at + 8)
-		f := &natives.Func{Name: m.stringAt(kindHeap | uint64(m.u32(at+16)))}
+		name := m.stringAt(kindHeap | uint64(m.u32(at+16)))
+		// A function written in an expression has a name only for this
+		// build (irgen/closure.go): never data, even with no captures
+		f := &natives.Func{Name: name, Closure: m.u32(at+20) != 0 || isLambda(name)}
 		if int(i) < len(m.res.Funcs) {
 			f.Signature, f.Step = m.res.Funcs[i].Signature, m.res.Funcs[i].Step
 		}
@@ -112,6 +116,13 @@ func (m *Machine) toGo(v uint64, depth int) (natives.Value, error) {
 		return ix, nil
 	}
 	return nil, errNoBridge
+}
+
+func isLambda(name string) bool {
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		name = name[i+1:]
+	}
+	return strings.HasPrefix(name, "lambda_")
 }
 
 // fromGo copies a value of Go into the program's memory, the collector
@@ -165,6 +176,17 @@ func (m *Machine) fromGo(v natives.Value) uint64 {
 			m.rtCall("rt_dict_index_put", ix, m.newString(key), boxInt(int64(at)))
 		}
 		return ix
+	case *natives.Func:
+		// A named function kept as data: the function of that name, if
+		// the program still has it with the same signature
+		fn, err := m.funcNamed(v.Name)
+		if err != nil {
+			return nullBits
+		}
+		if i := m.funcIndex[v.Name]; v.Signature != "" && m.res.Funcs[i].Signature != v.Signature {
+			return nullBits
+		}
+		return fn
 	}
-	return nullBits // a function: the natives give none
+	return nullBits
 }

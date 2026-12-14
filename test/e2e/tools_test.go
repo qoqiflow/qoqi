@@ -409,3 +409,12 @@ func TestExampleTests(t *testing.T) {
 		t.Errorf("expected the tests by the words of their names:\n%s", res.stdout)
 	}
 }
+
+// Reuse one machine across files. GC during a captured parameter's
+// cell allocation must resume with the same receiver (Parser.primaryType).
+func TestFmtAcrossCollections(t *testing.T) {
+	res := runQoqiIn(t, repoRoot, "", "fmt", "--check", "internal/stdlib/lib", "examples")
+	if res.exit != 0 {
+		t.Fatalf("fmt across files: %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+}

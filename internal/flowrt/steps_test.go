@@ -110,6 +110,24 @@ func TestRetry(t *testing.T) {
 	}
 }
 
+// No sleep or machine restart separates the attempts.
+func TestImmediateRetry(t *testing.T) {
+	chunk := compiled(t, strings.Replace(retrying, "10.milliseconds()", "0.milliseconds()", 1))
+	var out bytes.Buffer
+	store := flowrt.NewMemory()
+	rt := flowrt.New(chunk, store, &out)
+	if _, err := rt.Start("x", "Fetch", []byte(`{"$type":"Fetch","url":"example.com"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.RunUntilIdle(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	inst, _, _ := store.Get("x")
+	if string(inst.Result) != `"got example.com on attempt 3"` || strings.Count(out.String(), "WORLD fetch") != 3 {
+		t.Fatalf("expected exactly three attempts, got %s, %q", inst.Result, out.String())
+	}
+}
+
 // A step that never answers is given so many attempts, then the instance
 // stops, saying why.
 func TestRetryGivesUp(t *testing.T) {

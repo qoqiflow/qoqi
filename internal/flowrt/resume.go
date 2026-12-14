@@ -126,7 +126,7 @@ func (r *Runtime) backToStage(inst, w *Instance) (*Instance, error) {
 	}
 	w.Drawn = nil
 	if at != nil {
-		w.AtStage, w.Pass = at, at.Pass
+		w.AtStage, w.Pass, w.LastStage = at, at.Pass, at.Name
 		if at.Vars["self"] != nil {
 			w.Fields = at.Vars["self"]
 		}
@@ -136,7 +136,7 @@ func (r *Runtime) backToStage(inst, w *Instance) (*Instance, error) {
 		}
 	} else {
 		// Before its first stage: from the beginning of run
-		w.Pass, w.Undos = 0, nil
+		w.Pass, w.Undos, w.LastStage = 0, nil, ""
 	}
 	return w, nil
 }
@@ -239,7 +239,9 @@ func (r *Runtime) dryRun(w *Instance, forget []string) (*DryRun, error) {
 			report.given = append(report.given, msg.Seq)
 		}
 	}
-	dry := &Runtime{Name: r.Name, Program: r.Program, Store: store, Out: io.Discard, Now: r.Now, MaxTries: r.MaxTries, Replace: r.Replace, dry: report}
+	// Simulate the same deployment identity. Consume trace records here
+	// so a preview neither publishes them nor falls back to stderr.
+	dry := &Runtime{Name: r.Name, Program: r.Program, Trace: func(*Instance, string, string, string) {}, Store: store, Out: io.Discard, Now: r.Now, MaxTries: r.MaxTries, Replace: r.Replace, dry: report}
 	if err := dry.take(w.ID); err != nil && !errors.Is(err, errDry) {
 		return nil, err
 	}

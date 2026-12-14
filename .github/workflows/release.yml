@@ -21,6 +21,19 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Check module integrity and dependency advisories
+        run: |
+          go mod verify
+          (cd cmd/qoqi && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -scan module)
+      - name: Test offline recovery
+        run: python3 -B -m unittest discover -s deploy/private
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check console dependencies and rebuild assets
+        run: |
+          (cd console && npm audit --audit-level=high)
+          make console
       - name: Test
         run: make build test
       - name: Build the binaries

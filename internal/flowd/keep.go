@@ -4,7 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/qoqiflow/qoqi/internal/sqldb"
 )
@@ -17,8 +20,13 @@ import (
 
 // Keep is the console's tables, in a database.
 type Keep struct {
-	db   *sql.DB
-	kind sqldb.Kind
+	searchFields  map[string]bool
+	journalOutput bool
+	disableTrace  bool
+	revokeMu      sync.Mutex
+	changed       chan struct{}
+	db            *sql.DB
+	kind          sqldb.Kind
 }
 
 // User is a person who signs in to the console.
@@ -214,7 +222,7 @@ func OpenKeep(db *sql.DB, kind sqldb.Kind) (*Keep, error) {
 	case sqldb.MySQL:
 		schema = keepMySQL
 	}
-	for _, statement := range strings.Split(schema, ";") {
+	for _, statement := range strings.Split(schema+journalSchema(kind), ";") {
 		if strings.TrimSpace(statement) == "" {
 			continue
 		}
@@ -226,7 +234,24 @@ func OpenKeep(db *sql.DB, kind sqldb.Kind) (*Keep, error) {
 	_, _ = db.Exec(`ALTER TABLE console_users ADD COLUMN renew INTEGER NOT NULL DEFAULT 0`)
 	// Users from before roles were changed code and people: admins still
 	_, _ = db.Exec(`ALTER TABLE console_users ADD COLUMN operator INTEGER NOT NULL DEFAULT 0`)
-	return &Keep{db: db, kind: kind}, nil
+	// Measures from before they were told apart by program and attributes
+	_, _ = db.Exec(`ALTER TABLE console_measures ADD COLUMN program VARCHAR(255) NOT NULL DEFAULT ''`)
+	_, _ = db.Exec(`ALTER TABLE console_measures ADD COLUMN attributes VARCHAR(2000) NOT NULL DEFAULT ''`)
+	if _, err := db.Exec("ALTER TABLE console_sessions ADD COLUMN last_seen BIGINT NOT NULL DEFAULT 0"); err != nil {
+		if _, probe := db.Exec("UPDATE console_sessions SET last_seen=last_seen WHERE 1=0"); probe != nil {
+			return nil, fmt.Errorf("migrate sessions: %w", err)
+		}
+	}
+	k := &Keep{db: db, kind: kind, changed: make(chan struct{}), journalOutput: os.Getenv("QOQI_JOURNAL_OUTPUT") == "1", disableTrace: os.Getenv("QOQI_TRACE") == "0", searchFields: make(map[string]bool)}
+	for _, field := range strings.Split(os.Getenv("QOQI_SEARCH_FIELDS"), ",") {
+		if field = strings.TrimSpace(field); field != "" && !strings.HasPrefix(field, "$") {
+			k.searchFields[field] = true
+		}
+	}
+	if err := k.applyIndexPolicy(); err != nil {
+		return nil, fmt.Errorf("console index policy: %w", err)
+	}
+	return k, nil
 }
 
 func (k *Keep) q(query string) string { return k.kind.Rebind(query) }
@@ -324,11 +349,40 @@ const DefaultAdmin = "admin"
 // password, admin, is changed before anything else is done. It says
 // whether it made it.
 func (k *Keep) EnsureAdmin(now int64) (bool, error) {
+	return k.EnsureAdminFromFile(now, "")
+}
+
+// EnsureAdminFromFile reads the initial password only for an empty console.
+// A configured file must be readable and contain a valid password.
+func (k *Keep) EnsureAdminFromFile(now int64, path string) (bool, error) {
 	n, err := k.CountUsers()
 	if err != nil || n > 0 {
 		return false, err
 	}
-	hash, err := HashPassword(DefaultAdmin)
+	if k.kind == sqldb.SQLite && path == "" {
+		var reset int
+		if err := k.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='console_require_bootstrap'").Scan(&reset); err != nil {
+			return false, err
+		}
+		if reset != 0 {
+			return false, errors.New("set QOQI_ADMIN_PASSWORD_FILE to bootstrap the restored console")
+		}
+	}
+	password := DefaultAdmin
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false, fmt.Errorf("reading the initial admin password: %w", err)
+		}
+		password = strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+		if strings.ContainsAny(password, "\r\n") {
+			return false, errors.New("the initial admin password must be a single line")
+		}
+		if err := CheckPasswordStrength(password); err != nil {
+			return false, fmt.Errorf("initial admin password: %w", err)
+		}
+	}
+	hash, err := HashPassword(password)
 	if err != nil {
 		return false, err
 	}
@@ -338,15 +392,7 @@ func (k *Keep) EnsureAdmin(now int64) (bool, error) {
 // SetPassword gives a person another password, theirs from then on
 // unless renew says it is to be changed again: their sessions end.
 func (k *Keep) SetPassword(name, hash string, renew bool) error {
-	res, err := k.db.Exec(k.q(`UPDATE console_users SET hash = ?, renew = ? WHERE name = ?`), hash, flag(renew), name)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNoUser
-	}
-	_, err = k.db.Exec(k.q(`DELETE FROM console_sessions WHERE who = ?`), name)
-	return err
+	return k.changeAccount(name, "UPDATE console_users SET hash = ?, renew = ? WHERE name = ?", hash, flag(renew), name)
 }
 
 // SetPrefs keeps a person's choices of the pages.
@@ -357,15 +403,50 @@ func (k *Keep) SetPrefs(name, prefs string) error {
 
 // RemoveUser takes a person away, and their sessions.
 func (k *Keep) RemoveUser(name string) error {
-	res, err := k.db.Exec(k.q(`DELETE FROM console_users WHERE name = ?`), name)
+	return k.changeAccount(name, "DELETE FROM console_users WHERE name = ?", name)
+}
+
+func (k *Keep) changeAccount(name, query string, args ...any) error {
+	tx, err := k.db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	res, err := tx.Exec(k.q(query), args...)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
 		return ErrNoUser
 	}
-	_, err = k.db.Exec(k.q(`DELETE FROM console_sessions WHERE who = ?`), name)
-	return err
+	if _, err := tx.Exec(k.q("DELETE FROM console_sessions WHERE who = ?"), name); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	k.revoked()
+	return nil
+}
+
+// A session change wakes long-lived event streams without waiting for
+// the heartbeat. Streams recheck their own session before resuming.
+func (k *Keep) revoked() {
+	k.revokeMu.Lock()
+	defer k.revokeMu.Unlock()
+	if k.changed != nil {
+		close(k.changed)
+	}
+	k.changed = make(chan struct{})
+}
+func (k *Keep) changes() <-chan struct{} {
+	k.revokeMu.Lock()
+	defer k.revokeMu.Unlock()
+	return k.changed
 }
 
 // PutSession keeps a session.
@@ -376,11 +457,27 @@ func (k *Keep) PutSession(s Session) error {
 
 // Session is a session by its id, if it has not expired by now.
 func (k *Keep) Session(id string, now int64) (Session, bool) {
+	return k.session(id, now, false)
+}
+
+const sessionIdle = 30 * time.Minute
+
+func (k *Keep) session(id string, now int64, touch bool) (Session, bool) {
 	var s Session
-	err := k.db.QueryRow(k.q(`SELECT s.id, s.who, s.created, s.expires, COALESCE(u.renew, 0), COALESCE(u.operator, 1) FROM console_sessions s
-		LEFT JOIN console_users u ON u.name = s.who WHERE s.id = ?`), id).Scan(&s.ID, &s.User, &s.Created, &s.Expires, &s.Renew, &s.Operator)
-	if err != nil || s.Expires <= now {
-		return s, false
+	var last int64
+	err := k.db.QueryRow(k.q(`SELECT s.id,s.who,s.created,s.expires,u.renew,u.operator,s.last_seen
+ FROM console_sessions s JOIN console_users u ON u.name=s.who WHERE s.id=?`), id).Scan(&s.ID, &s.User, &s.Created, &s.Expires, &s.Renew, &s.Operator, &last)
+	if err != nil || s.Expires <= now || max(last, s.Created)+sessionIdle.Milliseconds() <= now {
+		return Session{}, false
+	}
+	if touch && now-last >= time.Minute.Milliseconds() {
+		result, err := k.db.Exec(k.q("UPDATE console_sessions SET last_seen=? WHERE id=? AND last_seen<=?"), now, id, now)
+		if err != nil {
+			return Session{}, false
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			return k.session(id, now, false)
+		}
 	}
 	return s, true
 }
@@ -388,6 +485,9 @@ func (k *Keep) Session(id string, now int64) (Session, bool) {
 // EndSession ends a session, and those that expired by now.
 func (k *Keep) EndSession(id string, now int64) error {
 	_, err := k.db.Exec(k.q(`DELETE FROM console_sessions WHERE id = ? OR expires <= ?`), id, now)
+	if err == nil {
+		k.revoked()
+	}
 	return err
 }
 
@@ -438,10 +538,10 @@ func (k *Keep) RemoveDraft(program, file string) error {
 	return err
 }
 
-// Record keeps that an instance reached a status, the first time only:
+// recordStatus keeps that an instance reached a status, the first time only:
 // daemons that share a store all see it, and keep it once.
-func (k *Keep) Record(h Happened) error {
-	_, err := k.db.Exec(k.insertOnce("console_happened", "instance, birth, status, flow, program, at", "instance, birth, status"),
+func (k *Keep) recordStatus(tx *sql.Tx, h Happened) error {
+	_, err := tx.Exec(k.insertOnce("console_happened", "instance, birth, status, flow, program, at", "instance, birth, status"),
 		h.Instance, h.Birth, h.Status, h.Flow, h.Program, h.At)
 	return err
 }
@@ -464,13 +564,13 @@ func (k *Keep) Since(at int64) ([]Happened, error) {
 	return out, rows.Err()
 }
 
-// CountStep counts n runs of a step that left, in its hour.
-func (k *Keep) CountStep(hour, flow, step string, n int64) error {
+// countStep projects one batch of step events into hourly totals.
+func (k *Keep) countStep(tx *sql.Tx, hour, flow, step string, n int64) error {
 	query := k.q(`INSERT INTO console_steps (hour, flow, step, runs) VALUES (?, ?, ?, ?) ON CONFLICT (hour, flow, step) DO UPDATE SET runs = console_steps.runs + excluded.runs`)
 	if k.kind == sqldb.MySQL {
 		query = `INSERT INTO console_steps (hour, flow, step, runs) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE runs = runs + VALUES(runs)`
 	}
-	_, err := k.db.Exec(query, hour, flow, step, n)
+	_, err := tx.Exec(query, hour, flow, step, n)
 	return err
 }
 

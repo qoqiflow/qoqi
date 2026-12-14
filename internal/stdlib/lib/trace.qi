@@ -1,0 +1,337 @@
+// Structured diagnostics for ordinary programs and durable flows.
+// Only explicit events and span attributes become application data.
+import std.context;
+import std.dict;
+import std.dict.{Dict};
+import std.http;
+import std.io;
+import std.json;
+import std.json.{Json, Object};
+import std.path;
+import std.random;
+import std.reflect;
+import std.runtime;
+import std.strings;
+import std.time;
+import std.time.{Duration};
+import std.url;
+
+struct Sink {
+    write: fn(Json) -> Void;
+}
+
+// Redirect records for a call and the tasks it starts.
+pub fn withSink<R>(write: fn(Json) -> Void, action: fn() -> R) -> R {
+    return context.with(Sink { write: write }, action);
+}
+
+fn send(record: Json) {
+    let sink = context.get<Sink>();
+
+    if sink != null {
+        sink.write(record);
+        return;
+    }
+
+    let line = bounded(record);
+
+    if !publish(line) {
+        io.printError(line + "\n");
+    }
+}
+
+fn bounded(record: Json) -> String {
+    let line = record.stringify();
+
+    // Never put a partial JSON document in the journal.
+    if line.byteLength() > 16384 {
+        line = "{\"kind\":\"event\",\"name\":\"Record too large\",\"limitBytes\":16384}";
+    }
+
+    return line;
+}
+
+// Give each top-level call its own session. Use only the configured
+// daemon's credentials. Never send a local token to a URL from the env.
+struct Console {
+    priv endpoint: String;
+    priv token: String;
+    priv available: Bool = true;
+}
+
+fn destination() -> Console? {
+    let address = (io.env("QOQI_URL") ?? "").trim();
+    let token = (io.env("QOQI_TOKEN") ?? "").trim();
+
+    if address == "" {
+        let home = (io.env("QOQI_PATH") ?? "").trim();
+
+        if home == "" {
+            let user = io.env("HOME") ?? io.env("USERPROFILE") ?? "";
+
+            if user == "" {
+                return null;
+            }
+
+            home = path.inside(user, ".qoqi");
+        }
+
+        let source = io.readFile(path.inside(home, "daemon.json")).value();
+
+        if source == null {
+            return null;
+        }
+
+        let config = json.parse(source).value();
+
+        if config == null {
+            return null;
+        }
+
+        address = config.get("url")?.text() ?? "";
+
+        if token == "" {
+            token = config.get("token")?.text() ?? "";
+        }
+    }
+
+    let base = url.parse(address).value();
+
+    if base == null || token == "" {
+        return null;
+    }
+
+    if base.user != null || base.host == "" || base.fragment != null || !base.query.isEmpty() {
+        return null;
+    }
+
+    let local = base.host == "127.0.0.1" || base.host == "localhost" || base.host == "::1";
+
+    if base.scheme != "https" && !(local && base.scheme == "http") {
+        return null;
+    }
+
+    let prefix = base.path;
+
+    if !prefix.endsWith("/") {
+        prefix = prefix + "/";
+    }
+
+    let endpoint = base.withPath(prefix + "api/traces/" + random.uuid()).toString();
+    return Console { endpoint: endpoint, token: token };
+}
+
+impl Console {
+    fn write(record: Json) {
+        let line = bounded(record);
+
+        if self.available {
+            let answer = http.to(http.Method.Post, self.endpoint)
+                .header("Authorization", "Bearer " + self.token)
+                .header("Content-Type", "application/json")
+                .body(line)
+                .timeout(2000)
+                .send();
+
+            if answer is Ok(response) {
+                if response.status == 204 {
+                    return;
+                }
+            }
+
+            self.available = false;
+            io.printError("trace: console did not accept the record, using stderr\n");
+        }
+
+        io.printError(line + "\n");
+    }
+}
+
+// Send this call's traces and those of its tasks to qoqi serve.
+// A missing or unreachable console must not prevent the action from running.
+pub fn withConsole<R>(action: fn() -> R) -> R {
+    if runtime.inFlow() || io.env("QOQI_TRACE") == "0" {
+        return action();
+    }
+
+    let console = destination();
+
+    if console == null {
+        io.printError("trace: no console configured, using the current destination\n");
+        return action();
+    }
+
+    return withSink(
+        fn(record: Json) {
+            console.write(record);
+        },
+        action,
+    );
+}
+
+// Attach the execution and source location at the point of emission
+// (for spans, at the point of creation). Omit cancellation reasons.
+fn record(kind: String, name: String, at: Int, ctx: runtime.Context) -> Object {
+    let out = json.object().text("kind", kind).text("name", name).int("at", at);
+    out.set("program", json.encode(ctx.program));
+    out.set("task", json.encode(ctx.task));
+
+    if ctx.flow != null {
+        out.set("flow", json.encode(ctx.flow));
+    }
+
+    if ctx.step != null {
+        out.set("step", json.encode(ctx.step));
+    }
+
+    if ctx.caller != null {
+        out.set("caller", json.encode(ctx.caller));
+    }
+
+    return out;
+}
+
+// An event is named after its declared type. Use a struct to give its
+// fields names and the usual JSON annotations.
+pub fn emit<T>(value: T) {
+    let out = record("event", reflect.typeOf<T>().name(), time.now(), runtime.context(1));
+    event(out, json.encode<T>(value));
+}
+
+// An amount of something the program used, under a name: the tokens a
+// model read, the dollars it cost. The name, the unit and the attributes
+// follow OpenTelemetry's metric model: "USD", "{token}", "ms", and what
+// tells the amounts apart, given by withAttributes around the call. In a
+// flow, the console counts the first value per instance, step, name, unit
+// and key: a step that runs again counts once. Give distinct samples of
+// one step distinct keys, stable across retries.
+//
+//     trace.withAttributes({"model": name}, fn() {
+//         trace.measure("llm.dollars", dollars, "USD");
+//     });
+pub fn measure(name: String, value: Float, unit: String = "", key: String = "") {
+    let out = record("measure", name, time.now(), runtime.context(1));
+    let data = json.object().number("value", value).text("unit", unit).text("key", key);
+    let labels = context.get<Labels>();
+
+    if labels != null {
+        data.set("attributes", json.encode(labels.values));
+    }
+
+    event(out, data.done());
+}
+
+// The attributes of the measures traced in a call and the tasks it
+// starts. Those of an outer call are kept, an inner one's value of the
+// same name wins.
+struct Labels {
+    values: Dict<String>;
+}
+
+pub fn withAttributes<R>(attributes: Dict<String>, action: fn() -> R) -> R {
+    let values = dict.empty<String>();
+    let outer = context.get<Labels>();
+
+    if outer != null {
+        for (name, value) in outer.values.entries() {
+            values.set(name, value);
+        }
+    }
+
+    for (name, value) in attributes.entries() {
+        values.set(name, value);
+    }
+
+    return context.with(Labels { values: values }, action);
+}
+
+// How much of a measure the instances of this program traced over the
+// last length of time, whatever their flow: what a budget is checked
+// against. It is read in a step. Outside a flow, nothing was traced.
+//
+//     if trace.total("llm.dollars", 1.days()).usd() >= 20.usd() { ... }
+pub fn total(name: String, over: Duration) -> Float {
+    return totalSince(name, time.now() - over.inMilliseconds());
+}
+
+extern fn totalSince(name: String, since: Int) -> Float;
+
+fn event(out: Object, data: Json) {
+    let active = current();
+
+    if active != null {
+        out.text("spanId", active.id);
+    }
+
+    send(out.set("data", data).done());
+}
+
+pub struct Span {
+    priv id: String;
+    priv started: Int;
+    priv header: Object;
+    priv fields: Object;
+    priv ended: Bool = false;
+}
+
+impl Span {
+    pub fn set<T>(key: String, value: T) {
+        if !self.ended {
+            self.fields.set(key, json.encode<T>(value));
+        }
+    }
+
+    // Idempotent, including when a deferred end follows an explicit end.
+    pub fn end() {
+        if self.ended {
+            return;
+        }
+
+        self.ended = true;
+        let elapsed = time.now() - self.started;
+        self.header.int("durationMs", if elapsed < 0 { 0 } else { elapsed });
+        send(self.header.set("data", self.fields.done()).done());
+    }
+}
+
+struct Active {
+    span: Span;
+}
+
+pub fn current() -> Span? {
+    return context.get<Active>()?.span;
+}
+
+fn begin(name: String, ctx: runtime.Context) -> Span {
+    let id = random.uuid();
+    let started = time.now();
+    let header = record("span", name, started, ctx).text("spanId", id);
+    let parent = current();
+
+    if parent != null {
+        header.text("parentSpanId", parent.id);
+    }
+
+    return Span { id: id, started: started, header: header, fields: json.object() };
+}
+
+// A manual measurement. Use defer span.end() to close it on every exit.
+pub fn span(name: String) -> Span {
+    return begin(name, runtime.context(1));
+}
+
+// Make this span the parent of events and nested spans in action.
+pub fn withSpan<R>(name: String, action: fn(Span) -> R) -> R {
+    let scope = begin(name, runtime.context(1));
+    defer scope.end();
+
+    return context.with(
+        Active { span: scope },
+        fn() -> R {
+            return action(scope);
+        },
+    );
+}
+
+// Only the host knows whether an execution observer is attached.
+extern fn publish(line: String) -> Bool;

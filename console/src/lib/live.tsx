@@ -1,65 +1,29 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { headers } from './api';
-import type { Event, View } from './types';
+import type { Event } from './types';
 
 // The console stays current by reading GET /api/events, a stream of what
-// happens: an instance that changed is written into what the page holds,
-// at once, and the page of an instance asks again for its detail. Read
+// happens: active pages refresh in batches, older pages stay in place. Read
 // with fetch rather than EventSource, so that the token goes in a header.
 
 export type Connection = 'connecting' | 'live' | 'offline' | 'refused';
 
 const ConnectionContext = createContext<Connection>('connecting');
 
-/** The last things that happened, newest first, for the activity feeds. */
-class Feed {
-  private events: Event[] = [];
-  private listeners = new Set<() => void>();
-
-  push(event: Event) {
-    this.events = [event, ...this.events].slice(0, 300);
-    this.listeners.forEach((listener) => listener());
-  }
-
-  subscribe = (listener: () => void) => {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  };
-
-  snapshot = () => this.events;
-}
-
-export const feed = new Feed();
-
-export function useFeed(): Event[] {
-  return useSyncExternalStore(feed.subscribe, feed.snapshot);
-}
-
 export function useConnection(): Connection {
   return useContext(ConnectionContext);
 }
 
 function apply(client: QueryClient, event: Event, refresh: (id: string) => void) {
-  if (event.kind === 'instance' && event.instance) {
-    const changed = event.instance;
-    client.setQueryData<View[]>(['instances'], (list) => {
-      if (!list) return list;
-      const at = list.findIndex((v) => v.id === changed.id);
-      if (at < 0) return [changed, ...list];
-      const next = list.slice();
-      next[at] = changed;
-      return next;
-    });
-  }
   if (event.kind === 'deploy') {
     // A new version: the program is what it says now
     client.invalidateQueries({ queryKey: ['program'] });
     client.invalidateQueries({ queryKey: ['deployments'] });
     client.invalidateQueries({ queryKey: ['source'] });
   }
-  if (event.id) refresh(event.id);
-  if (event.kind !== 'output' || event.text) feed.push(event);
+  if (event.id && client.getQueryState(['instance', event.id])) refresh(event.id);
+  if (event.kind === 'indexed' || event.kind === 'deploy') refresh('');
 }
 
 export function LiveProvider({ children }: { children: ReactNode }) {
@@ -79,10 +43,17 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       if (timers.has(id)) return;
       timers.set(
         id,
-        setTimeout(() => {
-          timers.delete(id);
-          client.invalidateQueries({ queryKey: ['instance', id] });
-        }, 150),
+        setTimeout(
+          () => {
+            timers.delete(id);
+            if (id) client.invalidateQueries({ queryKey: ['instance', id] });
+            else
+              for (const key of ['run-counts', 'runs', 'history', 'agents']) {
+                client.invalidateQueries({ queryKey: [key] }, { cancelRefetch: false });
+              }
+          },
+          id ? 200 : 550,
+        ),
       );
     };
 
@@ -90,7 +61,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       while (!stopped) {
         controller = new AbortController();
         try {
-          const response = await fetch('/api/events', {
+          const response = await fetch('/api/events?compact=1', {
             headers: headers(),
             credentials: 'same-origin',
             signal: controller.signal,

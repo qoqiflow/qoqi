@@ -14,6 +14,7 @@ import (
 	"github.com/qoqiflow/qoqi/internal/compiler"
 	"github.com/qoqiflow/qoqi/internal/core"
 	"github.com/qoqiflow/qoqi/internal/errors"
+	"github.com/qoqiflow/qoqi/internal/flowd"
 	_ "github.com/qoqiflow/qoqi/internal/flowtest" // The trials of std.flow
 	"github.com/qoqiflow/qoqi/internal/formatter"
 	_ "github.com/qoqiflow/qoqi/internal/inspect" // The natives of std.compiler
@@ -349,7 +350,7 @@ func cmdRun(inputFile string) {
 	if len(os.Args) > 3 {
 		args = os.Args[3:]
 	}
-	value, err := runner.Run(result.Program, runner.Limits{HeapMB: heapMB, MaxDepth: maxDepth}, args, programFile, exit)
+	value, err := execute(result, args)
 	if err != nil {
 		if _, ok := err.(*core.RuntimeError); !ok && !core.Leaving(err) {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -363,7 +364,11 @@ func cmdRun(inputFile string) {
 // execute runs the main of a program compiled, with its arguments: what it
 // returned, or how it failed.
 func execute(result *compiler.Result, args []string) (core.Value, error) {
-	return runner.Run(result.Program, runner.Limits{HeapMB: heapMB, MaxDepth: maxDepth}, args, programFile, exit)
+	file := programFile
+	return runner.Run(result.Program, runner.Limits{HeapMB: heapMB, MaxDepth: maxDepth}, args, file, exit, func() (*flowd.Package, error) {
+		pkg, _, err := compiledPackage(file, result)
+		return pkg, err
+	})
 }
 
 // runTool runs a Qoqi program kept in the binary, with what follows the

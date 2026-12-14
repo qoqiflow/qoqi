@@ -75,6 +75,10 @@ type Func struct {
 	Name      string
 	Signature string
 	Step      bool
+	// Closure is a function that captured variables of the code around
+	// it. Only a function without captures can be kept as data: it is
+	// found again by its name and signature.
+	Closure bool
 }
 
 // Index is the index of a dictionary: where each key is in its keys.
@@ -155,7 +159,6 @@ var ofTheMachine = map[string]bool{
 	"std.flow.answerKept":          true,
 	"std.flow.keptAnswer":          true,
 	"std.flow.stepName":            true,
-	"std.flow.served":              true,
 	"std.flow.noteUndo":            true,
 	"std.flow.watchInstance":       true,
 	"std.json.typed":               true,
@@ -168,6 +171,10 @@ var ofTheMachine = map[string]bool{
 	"std.reflect.fieldsOf":         true,
 	"std.reflect.get":              true,
 	"std.reflect.identical":        true,
+	"std.reflect.functionName":     true,
+	"std.reflect.callable0":        true,
+	"std.reflect.callable1":        true,
+	"std.reflect.callable2":        true,
 	"std.reflect.invoked":          true,
 	"std.reflect.kindOf":           true,
 	"std.reflect.look":             true,
@@ -184,6 +191,9 @@ var ofTheMachine = map[string]bool{
 	"std.result.failure":           true,
 	"std.result.outcome":           true,
 	"std.result.protect":           true,
+	"std.trace.publish":            true,
+	"std.trace.totalSince":         true,
+	"std.runtime.snapshot":         true,
 	"std.task.alive":               true,
 	"std.task.fault":               true,
 	"std.task.resume":              true,
@@ -353,9 +363,11 @@ type Context struct {
 	// Done is closed when the program ends: what waits gives up
 	Done <-chan struct{}
 
+	// Engines is installed by the application runner, never by an instance or a draft.
+	Engines Engines
+
 	// For a program run for a flow
-	// Served is the name a daemon serves the program under: what
-	// flow.measure notes a measure of; "" elsewhere
+	// Served is the name a daemon serves the program under; "" elsewhere
 	Served   string
 	Store    func() (*sql.DB, sqldb.Kind, error)
 	FlowHost FlowHost

@@ -24,18 +24,20 @@ var computing = []string{
 // taken up, and the program's own output, which costs nothing to write
 // twice and is how a flow says what it does.
 var computingNatives = map[string]bool{
-	"std.time.now":       true,
-	"std.time.ticks":     true,
-	"std.time.fields":    true,
-	"std.time.moment":    true,
-	"std.time.read":      true,
-	"std.random.seed":    true,
-	"std.random.below":   true,
-	"std.random.float":   true,
-	"std.random.uuid":    true,
-	"std.random.token":   true,
-	"std.random.between": true,
-	"std.io.printError":  true,
+	"std.trace.publish":    true,
+	"std.runtime.snapshot": true,
+	"std.time.now":         true,
+	"std.time.ticks":       true,
+	"std.time.fields":      true,
+	"std.time.moment":      true,
+	"std.time.read":        true,
+	"std.random.seed":      true,
+	"std.random.below":     true,
+	"std.random.float":     true,
+	"std.random.uuid":      true,
+	"std.random.token":     true,
+	"std.random.between":   true,
+	"std.io.printError":    true,
 }
 
 // reachesWorld reports whether a native function reaches outside the
@@ -43,6 +45,9 @@ var computingNatives = map[string]bool{
 // the host provides is taken to.
 func reachesWorld(decl *ast.FnDecl) bool {
 	name := decl.Name
+	if name == "std.flow.engineOpen" || name == "std.flow.engineCall" {
+		return true
+	}
 	if computingNatives[name] {
 		return false
 	}

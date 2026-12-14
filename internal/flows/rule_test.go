@@ -296,7 +296,8 @@ fn record(text: String, times: Int) {
 }`, "F0001 16: a flow reaches files outside a step | 'record' is called by Reminder.run")
 }
 
-// What a step is given and returns is data.
+// What a step is given and returns is data; a trait is when every type
+// that implements it is.
 func TestStepsTakeData(t *testing.T) {
 	expectFound(t, `
 import std.task.{Task, Channel};
@@ -317,14 +318,18 @@ step fn takesWrapped(w: Wrapped) -> Int { return 1; }
 step fn takesNamed(n: Named) -> Int { return 1; }
 step fn givesChannel() -> Channel<Int> { return task.channel<Int>(1); }
 step fn generic<T>(x: T) -> Int { return 1; }
-step fn anything(x: Any) -> Int { return 1; }`,
+step fn anything(x: Any) -> Int { return 1; }
+impl Named for Bad { fn name() -> String { return "bad"; } }
+trait Labeled { fn label() -> String; }
+struct Tag { text: String; }
+impl Labeled for Tag { fn label() -> String { return self.text; } }
+step fn takesLabeled(l: Labeled) -> Int { return 1; }`,
 		"F0004 13: what a step is given is kept with the flow, and has to be data: 'f' is a function",
 		"F0004 14: what a step is given is kept with the flow, and has to be data: 't' is a std.task.Task<Int>, which stands for something alive in the running program",
 		"F0004 15: what a step is given is kept with the flow, and has to be data: 'b' is a function, in the field 'callback' of Bad",
 		"F0004 16: what a step is given is kept with the flow, and has to be data: 'w' is a function, in the field 'callback' of Bad, in Wrapped.Hook",
-		"F0004 17: what a step is given is kept with the flow, and has to be data: 'n' is a Named, a trait: what it holds is only known when the program runs",
+		"F0004 17: what a step is given is kept with the flow, and has to be data: 'n' is a Named, a trait Bad implements, and Bad holds a function, in the field 'callback' of Bad",
 		"F0004 18: what a step returns is kept with the flow, and has to be data: this is a std.task.Channel<Int>, which stands for something alive in the running program",
-		"F0004 19: a step has no type parameters: what it is given and returns is kept, and is of a type known where it is written",
 		"F0004 20: what a step is given is kept with the flow, and has to be data: 'x' is Any, which may hold anything",
 	)
 }
@@ -641,4 +646,14 @@ impl Flow<Void> for Reminder {
 	if len(got) != 0 {
 		t.Errorf("expected nothing found, got:\n  %s", strings.Join(got, "\n  "))
 	}
+}
+
+func TestGenericStepChecksSpecializedData(t *testing.T) {
+	expectFound(t, `
+struct Handler { run: fn(Int) -> Int; }
+step fn identity<T>(value: T) -> T { return value; }
+fn use(h: Handler) -> Handler { return identity(h); }
+`,
+		"F0004 3: what a step is given is kept with the flow, and has to be data: 'value' is a function, in the field 'run' of Handler",
+		"F0004 3: what a step returns is kept with the flow, and has to be data: this is a function, in the field 'run' of Handler")
 }

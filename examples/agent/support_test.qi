@@ -1,0 +1,317 @@
+import std.agent;
+import std.flow;
+import std.json;
+import std.llm;
+import std.money.{Usd};
+import std.test;
+import support;
+
+fn delayed(
+    budget: agent.Budget = agent.Budget { turns: 6, toolCalls: 8 },
+) -> flow.Trial<agent.Outcome<support.Resolution>> {
+    return withDesk(
+        flow.test(support.Support {
+            order: "1042",
+            question: "Where is my parcel?",
+            budget: budget,
+        }),
+    );
+}
+
+fn scripted(
+    replies: [llm.Reply],
+    budget: agent.Budget = agent.Budget {},
+) -> flow.Trial<agent.Outcome<support.Resolution>> {
+    return withDesk(
+        flow.test(support.Support {
+            order: "1042",
+            question: "Where is my parcel?",
+            model: llm.script(replies),
+            budget: budget,
+        }),
+    );
+}
+
+// The support desk's application, as a trial has it.
+fn withDesk(
+    t: flow.Trial<agent.Outcome<support.Resolution>>,
+) -> flow.Trial<agent.Outcome<support.Resolution>> {
+    return t.replace("openCase", fn(order: String, _summary: String) -> Result<String, String> {
+        return Ok("case-${order}");
+    });
+}
+
+fn caseCall(id: String) -> llm.ToolCall {
+    return llm.ToolCall {
+        id: id,
+        name: "escalate",
+        input: json.encode(support.Escalation { summary: "Please check" }),
+    };
+}
+
+fn testApprovedAfterEveryCrash() {
+    delayed().everyCrash(fn(t: flow.Trial<agent.Outcome<support.Resolution>>) {
+        t.go();
+        test.equal(t.status(), "waiting");
+        test.equal(t.calls("openCase"), 0);
+        t.advance(2.hours());
+        t.send("approvals", agent.approve("case", "ana"));
+        test.equal(t.status(), "done");
+        let outcome = t.result().expect("outcome");
+
+        test.equal(
+            outcome.answer.expect("answer").message,
+            "A support case is open for your order.",
+        );
+
+        test.equal(outcome.reviews[0].decision, agent.Decision.Approved);
+        test.equal(outcome.reviews[0].by, "ana");
+        test.equal(outcome.turns[1].tools, ["escalate"]);
+        test.equal(outcome.usage.input, 120);
+        test.equal(outcome.usage.output, 30);
+    });
+}
+
+fn testDenied() {
+    let t = delayed().go().send("approvals", agent.deny("case", "not yet"));
+    let outcome = t.result().expect("outcome");
+    test.equal(outcome.reviews[0].decision, agent.Decision.Denied);
+    test.equal(outcome.reviews[0].note, "not yet");
+    test.equal(outcome.turns[1].errors, 1);
+    test.equal(t.calls("openCase"), 0);
+}
+
+fn testAnswerToAnotherCallApprovesNothing() {
+    let t = delayed().go().send("approvals", agent.approve("an earlier call"));
+    test.equal(t.status(), "waiting");
+    t.advance(24.hours());
+    let outcome = t.result().expect("outcome");
+    test.equal(outcome.reviews[0].decision, agent.Decision.Expired);
+    test.equal(t.calls("openCase"), 0);
+}
+
+fn testTimeout() {
+    let t = delayed().go().advance(24.hours());
+    test.equal(t.result().expect("outcome").reviews[0].decision, agent.Decision.Expired);
+    test.equal(t.calls("openCase"), 0);
+}
+
+fn testCancelledDuringReview() {
+    let t = delayed().go().cancel("withdrawn");
+    test.equal(t.status(), "failed");
+    test.equal(t.calls("openCase"), 0);
+}
+
+fn testTurnLimit() {
+    let t = delayed(agent.Budget { turns: 2 }).go();
+    test.equal(t.result().expect("outcome").answer.reason(), agent.Stop.Turns);
+    test.equal(t.calls("openCase"), 0);
+}
+
+fn testOutputLimit() {
+    let t = delayed(agent.Budget { outputTokens: 10 }).go();
+    test.equal(t.result().expect("outcome").answer.reason(), agent.Stop.OutputTokens);
+    test.equal(t.calls(agent.complete), 1);
+}
+
+fn testNoPartialBatch() {
+    let t = scripted(
+        [llm.asking([caseCall("one"), caseCall("two")])],
+        agent.Budget { toolCalls: 1 },
+    ).go();
+
+    test.equal(t.result().expect("outcome").answer.reason(), agent.Stop.ToolCalls);
+    test.equal(t.calls("openCase"), 0);
+}
+
+fn testDuplicateId() {
+    let t = scripted([llm.asking([caseCall("same"), caseCall("same")])]).go();
+    test.equal(t.result().expect("outcome").answer.reason(), agent.Stop.InvalidReply);
+    test.equal(t.calls("openCase"), 0);
+}
+
+fn testToolErrorsAndAnswerCorrection() {
+    let t = scripted([
+        llm.asking([
+            llm.ToolCall {
+                id: "a",
+                name: "escalate",
+                input: json.object().int("summary", 3).done(),
+            },
+            llm.ToolCall { id: "b", name: "other", input: json.object().done() },
+        ]),
+        llm.answer("not json"),
+        agent.answers(support.Resolution { message: "fixed" }),
+    ]).go();
+
+    let outcome = t.result().expect("outcome");
+    test.equal(outcome.turns[0].errors, 2);
+    test.equal(outcome.answer.expect("answer").message, "fixed");
+    test.equal(t.calls(agent.complete), 3);
+    test.equal(t.calls("openCase"), 0);
+}
+
+fn testCompletedTurnsStayRecorded() {
+    let t = delayed().go();
+    test.equal(t.calls(agent.complete), 2);
+    test.equal(t.calls(support.delivery), 1);
+    t.send("approvals", agent.approve("case"));
+    test.equal(t.calls(agent.complete), 3);
+    test.equal(t.calls("openCase"), 1);
+}
+
+fn testProviderFailure() {
+    let t = delayed();
+
+    t.replace(agent.complete, fn(
+        _model: llm.Model,
+        _request: llm.Request,
+    ) -> Result<llm.Reply, llm.Error> {
+        return Err(llm.Error { kind: llm.ErrorKind.Auth, message: "no key" });
+    });
+
+    t.go();
+
+    test.equal(
+        t.result().expect("outcome").answer.reason(),
+        agent.Stop.Provider(llm.ErrorKind.Auth),
+    );
+}
+
+fn testDeclineCannotBeBypassedByAnotherCall() {
+    let t = scripted([
+        llm.asking([caseCall("first"), caseCall("another")]),
+        agent.answers(support.Resolution { message: "done" }),
+    ]);
+
+    t.go().send("approvals", agent.deny("first"));
+    test.equal(t.status(), "waiting");
+    t.send("approvals", agent.deny("another"));
+    let outcome = t.result().expect("outcome");
+
+    test.equal(outcome.reviews.map(r -> r.decision), [
+        agent.Decision.Denied,
+        agent.Decision.Denied,
+    ]);
+
+    test.equal(outcome.turns[0].errors, 2);
+    test.equal(t.calls("openCase"), 0);
+}
+
+fn testOutputAllowanceDecreases() {
+    let t = delayed(agent.Budget { outputTokens: 50 });
+    let caps: [Int] = [];
+
+    t.replace(agent.complete, fn(
+        _model: llm.Model,
+        request: llm.Request,
+    ) -> Result<llm.Reply, llm.Error> {
+        caps.push(request.maxTokens);
+
+        if request.messages.len() == 1 {
+            return Ok(llm.Reply { text: "invalid", usage: llm.Usage { output: 20 } });
+        }
+
+        return Ok(llm.answer("{\"message\":\"done\"}"));
+    });
+
+    t.go();
+    test.equal(caps, [50, 30]);
+    test.equal(t.result().expect("outcome").answer.expect("answer").message, "done");
+}
+
+fn testTokenLimitBeforeTool() {
+    let t = delayed(agent.Budget { tokens: 50 }).go();
+    let outcome = t.result().expect("outcome");
+    test.equal(outcome.answer.reason(), agent.Stop.Tokens);
+    test.equal(outcome.turns[0].tools.len(), 0);
+    test.equal(t.calls(agent.complete), 1);
+}
+
+fn testMissingPriceStopsAfterTheFirstReply() {
+    let t = delayed(agent.Budget { cost: 1.usd() }).go();
+    test.equal(t.result().expect("outcome").answer.reason(), agent.Stop.MissingPrice);
+    test.equal(t.calls(agent.complete), 1);
+    test.equal(t.calls(support.delivery), 0);
+}
+
+fn testTimeLimitDuringApproval() {
+    let t = delayed(agent.Budget { time: 10.seconds() }).go();
+    test.equal(t.status(), "waiting");
+    t.advance(11.seconds());
+    test.equal(t.status(), "done");
+    test.equal(t.calls("openCase"), 0);
+    test.equal(t.result().expect("outcome").answer.reason(), agent.Stop.Time);
+}
+
+fn testCostLimitAndTracing() {
+    // Each reply costs 0.6 cents. The second goes past the cent of the
+    // budget before the case is asked for.
+    let t = withDesk(
+        flow.test(support.Support {
+            order: "1042",
+            question: "Where?",
+            budget: agent.Budget { cost: Usd { amount: 1 } },
+            trace: agent.Trace.Summary,
+        }),
+    );
+
+    let replies = [
+        agent.calls("delivery", null, "read"),
+        agent.calls("escalate", support.Escalation { summary: "Late" }, "case"),
+    ];
+
+    t.replace(agent.complete, fn(
+        _model: llm.Model,
+        request: llm.Request,
+    ) -> Result<llm.Reply, llm.Error> {
+        let reply = replies[request.messages.len() / 2];
+        reply.usage = llm.Usage { input: 1000, output: 100 };
+        reply.dollars = 0.006;
+        return Ok(reply);
+    });
+
+    t.go();
+    let outcome = t.result().expect("outcome");
+    test.equal(outcome.answer.reason(), agent.Stop.Cost);
+    test.equal(outcome.dollars, 0.012);
+    test.equal(outcome.cost(), Usd { amount: 2 });
+    test.equal(t.calls("openCase"), 0);
+}
+
+fn testTheFlowEndsAfterTooManyToolErrors() {
+    let t = scripted([
+        agent.calls("unknown"),
+        agent.calls("unknown"),
+        agent.calls("unknown"),
+        agent.answers(support.Resolution { message: "never asked" }),
+    ]).go();
+
+    let outcome = t.result().expect("outcome");
+    test.equal(outcome.answer, Err(agent.Stop.Ended));
+    test.equal(outcome.turns.len(), 3);
+}
+
+fn testRunTurnByTurn() {
+    let model = llm.script([agent.calls("unknown"), agent.answers("Done")]);
+
+    let run = agent.start<String, Void>(agent.new(model), "Go");
+    test.equal(run.going(), true);
+    test.equal(run.last(), null);
+    run.next();
+    test.equal(run.toolErrors(), 1);
+    test.equal(run.going(), true);
+    run.next();
+    test.equal(run.going(), false);
+    run.next();
+    test.equal(run.turns().len(), 2);
+    test.equal(run.outcome().answer, Ok("Done"));
+}
+
+fn testRunEndedEarly() {
+    let run = agent.start<String, Void>(agent.new(llm.script([agent.calls("unknown")])), "Go");
+    run.next();
+    run.end();
+    test.equal(run.going(), false);
+    test.equal(run.outcome().answer, Err(agent.Stop.Ended));
+}

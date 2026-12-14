@@ -79,7 +79,13 @@ func (r *Runtime) MoveAll(dry bool) []Move {
 // their program, before it is deployed: nothing is written. shapes, when
 // given, are the stages of the versions this qoqi cannot read (Shapes).
 func WouldMove(chunk *program.Program, store Store, shapes func(string) (Shapes, bool)) []Move {
+	return WouldMoveNamed("", chunk, store, shapes)
+}
+
+// WouldMoveNamed supplies the same program name as the live deployment.
+func WouldMoveNamed(name string, chunk *program.Program, store Store, shapes func(string) (Shapes, bool)) []Move {
 	dry := New(chunk, &dryStore{Store: store, instances: map[string]*Instance{}, forgotten: map[string]bool{}}, io.Discard)
+	dry.Name = name
 	dry.Shapes = shapes
 	return dry.MoveAll(true)
 }

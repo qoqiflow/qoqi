@@ -1,3 +1,4 @@
+import { useAuth } from '@/auth/auth';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ChevronLeft, Code2, Play, Workflow } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -8,7 +9,7 @@ import { StatusDot } from '@/components/status';
 import { ActivityOf } from '@/features/activity/activity';
 import { InstanceList } from '@/features/instances/instances';
 import { useLaunch } from '@/features/instances/launch';
-import { emptyCounts, useCounts, useFlowPrograms, useInstances, useProgram } from '@/lib/queries';
+import { emptyCounts, useCounts, useFlowPrograms, useProgram } from '@/lib/queries';
 import { statuses } from '@/lib/types';
 import { shortName } from '@/lib/utils';
 import { FieldList, FlowDetail } from './reference';
@@ -20,11 +21,12 @@ const tabs = ['overview', 'instances', 'activity', 'code'] as const;
 
 export function FlowPage() {
   const { name = '', tab = 'overview' } = useParams();
+  const {me} = useAuth();
   const navigate = useNavigate();
   const program = useProgram();
   const launch = useLaunch();
   const programs = useFlowPrograms();
-  const { byFlow } = useCounts(useInstances().data);
+  const { byFlow } = useCounts();
 
   if (program.isLoading) return <Skeleton className="h-96 rounded-xl" />;
   const flow = program.data?.flows.find((f) => f.name === name);
@@ -67,7 +69,7 @@ export function FlowPage() {
             </p>
           </div>
           <div className="flex gap-2">
-            {deployed && (
+            {deployed && !me.operator && (
               <Button variant="outline" asChild>
                 <Link to={`/editor/${encodeURIComponent(deployed.program)}`}>
                   <Code2 /> Edit
@@ -84,15 +86,15 @@ export function FlowPage() {
       <Tabs value={current} onValueChange={(t) => navigate(`/flows/${encodeURIComponent(flow.name)}${t === 'overview' ? '' : '/' + t}`, { replace: true })}>
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="instances">Instances</TabsTrigger>
-          <TabsTrigger value="activity">Activity</TabsTrigger>
+          <TabsTrigger value="instances">Executions</TabsTrigger>
+          <TabsTrigger value="activity">Analytics</TabsTrigger>
           <TabsTrigger value="code">Code</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="mt-5">
           <FlowDetail flow={flow} />
           {(flow.inboxes?.length ?? 0) > 0 && (
             <section className="mt-6 grid gap-2 rounded-xl border bg-card p-5">
-              <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Its inboxes</h2>
+              <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Inboxes</h2>
               <FieldList fields={flow.inboxes} />
             </section>
           )}

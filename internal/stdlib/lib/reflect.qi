@@ -598,6 +598,19 @@ pub fn shapeOf(value: Any) -> Shape? {
 // Numbers and truths that are equal are the one value; so may two texts.
 pub extern fn identical(a: Any, b: Any) -> Bool;
 
+// The name of a function declared with a name, as the program knows it
+// (support.delivery), or null for a function that captures variables.
+// Only a named function is data: kept with a flow, it is found again by
+// its name and signature.
+pub extern fn functionName(f: Any) -> String?;
+
+// A function as a function of one or two arguments of any type, without
+// testing its signature: for a library that tested it when it was given
+// the function, with its type parameters, and kept it as Any.
+pub extern fn callable0(f: Any) -> fn() -> Any;
+pub extern fn callable1(f: Any) -> fn(Any) -> Any;
+pub extern fn callable2(f: Any) -> fn(Any, Any) -> Any;
+
 // Provided by the runtime (see internal/vm/native_reflect.go). A type is
 // the text of its code there: "Int", "[Point]", "std.dict.Dict<Int>".
 extern fn codeOf<T>() -> String;

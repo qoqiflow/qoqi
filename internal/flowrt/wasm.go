@@ -46,6 +46,7 @@ type wasmMachine struct {
 	served  string
 	out     io.Writer
 	host    core.FlowHost
+	info    *core.FlowContext
 	queues  core.Queues
 	onStage func(m Machine, name string) error
 	onDraw  func(m Machine, fresh core.Drawn) core.Drawn
@@ -60,6 +61,7 @@ func (a *wasmMachine) SetStore(open func() (*sql.DB, sqldb.Kind, error))  { a.op
 func (a *wasmMachine) SetServed(name string)                              { a.served = name }
 func (a *wasmMachine) SetOutput(w io.Writer)                              { a.out = w }
 func (a *wasmMachine) SetFlowHost(host core.FlowHost)                     { a.host = host }
+func (a *wasmMachine) SetFlowContext(info *core.FlowContext)              { a.info = info }
 func (a *wasmMachine) SetQueues(queues core.Queues)                       { a.queues = queues }
 func (a *wasmMachine) SetOnStage(hook func(m Machine, name string) error) { a.onStage = hook }
 func (a *wasmMachine) SetOnDraw(hook func(m Machine, fresh core.Drawn) core.Drawn) {
@@ -108,7 +110,7 @@ func (a *wasmMachine) config(prog *program.Program) wasmrt.Config {
 	if out == nil {
 		out = os.Stdout
 	}
-	return wasmrt.Config{Out: out, SourceLine: prog.SourceLine}
+	return wasmrt.Config{Out: out, SourceLine: prog.SourceLine, Program: prog, Flow: a.info}
 }
 
 // run runs a program on a wasm machine.

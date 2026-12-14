@@ -1,0 +1,139 @@
+// Application values scoped to a call and the tasks it starts.
+//
+//     struct Tenant { id: String; }
+//     context.with(Tenant { id: "north" }, fn() {
+//         println(context.get<Tenant>()?.id);
+//     });
+//
+// A type is a key. An inner binding of the same type hides the outer
+// one until the call returns or fails. Use distinct types for distinct
+// meanings. Bindings are immutable, the values keep their usual semantics.
+import std.dict;
+import std.ops.{Show};
+import std.task;
+
+// The wrapper carries the exact type, even for null or an empty array.
+// Looking at the value alone would lose that distinction.
+struct Slot<T> {
+    value: T;
+}
+
+struct Binding {
+    slot: Any;
+    outer: Binding?;
+}
+
+// Only active scopes have entries. The task number is local to the
+// running program. A suspended task keeps its entry across a wait.
+let active = dict.empty<Binding?>();
+
+// A snapshot of the bindings, shared safely by parent and child tasks.
+// Adding a binding produces another context with the same outer chain.
+pub struct Context {
+    priv head: Binding? = null;
+}
+
+// Do not print application data when logging a context.
+impl Show for Context {
+    fn show() -> String {
+        return if self.head == null { "Context {}" } else { "Context { ... }" };
+    }
+}
+
+// An empty scope, for work that should inherit nothing.
+pub fn empty() -> Context {
+    return Context {};
+}
+
+// The bindings of the calling task, captured at this point.
+pub fn current() -> Context {
+    return Context { head: head() };
+}
+
+fn head() -> Binding? {
+    if active.isEmpty() {
+        return null;
+    }
+
+    return active.get(toString(task.current()));
+}
+
+// Whether the current task has any bindings.
+pub fn isEmpty() -> Bool {
+    return head() == null;
+}
+
+fn lookup<T>(first: Binding?) -> Slot<T>? {
+    let item = first;
+
+    while item != null {
+        let slot = item.slot;
+
+        if slot is Slot<T> {
+            return slot;
+        }
+
+        item = item.outer;
+    }
+
+    return null;
+}
+
+fn install(id: String, item: Binding?) {
+    if item != null {
+        active.set(id, item);
+    } else if active.has(id) {
+        // Large dictionaries defer compaction. Release the value now.
+        active.set(id, null);
+        active.remove(id);
+    }
+}
+
+impl Context {
+    pub fn with<T>(value: T) -> Context {
+        return Context {
+            head: Binding { slot: Slot<T> { value: value }, outer: self.head },
+        };
+    }
+
+    pub fn get<T>() -> T? {
+        return lookup<T>(self.head)?.value;
+    }
+
+    pub fn has<T>() -> Bool {
+        return lookup<T>(self.head) != null;
+    }
+
+    // Install exactly this context for the duration of action.
+    pub fn run<R>(action: fn() -> R) -> R {
+        let id = toString(task.current());
+        let previous = active.get(id);
+        install(id, self.head);
+        defer install(id, previous);
+        return action();
+    }
+}
+
+// Run action with one extra binding and return its result.
+pub fn with<T, R>(value: T, action: fn() -> R) -> R {
+    return current().with<T>(value).run<R>(action);
+}
+
+// The nearest binding for the declared type T, or null.
+pub fn get<T>() -> T? {
+    return lookup<T>(head())?.value;
+}
+
+// Whether T is bound, even if its value is null.
+pub fn has<T>() -> Bool {
+    return lookup<T>(head()) != null;
+}
+
+// Give a callback the current bindings even when it runs later.
+pub fn bind<R>(action: fn() -> R) -> fn() -> R {
+    let captured = current();
+
+    return fn() -> R {
+        return captured.run<R>(action);
+    };
+}

@@ -57,6 +57,30 @@ func init() {
 		"std.reflect.codeOf": func(m *Machine, args []uint64) (uint64, error) {
 			return args[0], nil
 		},
+		// functionName(f): the name of a function that captures nothing,
+		// or null for a closure
+		"std.reflect.functionName": func(m *Machine, args []uint64) (uint64, error) {
+			v, err := m.toGo(args[0], 0)
+			if err != nil {
+				return nullBits, nil
+			}
+			f, ok := v.(*natives.Func)
+			if !ok || f.Closure {
+				return nullBits, nil
+			}
+			return m.newString(f.Name), nil
+		},
+		// callable1(f) and callable2(f): the function itself, for a caller
+		// that checked its signature when the function was registered
+		"std.reflect.callable0": func(m *Machine, args []uint64) (uint64, error) {
+			return args[0], nil
+		},
+		"std.reflect.callable1": func(m *Machine, args []uint64) (uint64, error) {
+			return args[0], nil
+		},
+		"std.reflect.callable2": func(m *Machine, args []uint64) (uint64, error) {
+			return args[0], nil
+		},
 		"std.reflect.identical": func(m *Machine, args []uint64) (uint64, error) {
 			return boolBits(args[0] == args[1]), nil
 		},

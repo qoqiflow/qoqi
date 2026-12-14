@@ -88,6 +88,22 @@ func (p *Schema) conformStruct(value any, name string, fields []*Field, path str
 
 func (p *Schema) conform(value any, t *Type, path string) (any, error) {
 	switch t.Kind {
+	case "union":
+		// Prefer an exact JSON scalar over a conversion (Int over Float,
+		// String over a duration). Otherwise use declaration order.
+		for _, member := range t.Of {
+			if member.Kind == "int" || member.Kind == "string" || member.Kind == "bool" {
+				if v, err := p.conform(value, member, path); err == nil {
+					return v, nil
+				}
+			}
+		}
+		for _, member := range t.Of {
+			if v, err := p.conform(value, member, path); err == nil {
+				return v, nil
+			}
+		}
+		return nil, fmt.Errorf("%s must match %s, got %s", path, t.Text, show(value))
 	case "int":
 		n, ok := value.(json.Number)
 		i, err := n.Int64()

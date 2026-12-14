@@ -10,8 +10,8 @@ import (
 // runs. A function that calls another, or that loops, counts itself in
 // DEPTH as it starts, and out again whichever way it leaves; it fails when
 // calls already nest DEPTH_LIMIT deep, a failure attempt catches. It and
-// each turn of its loops burn a unit of FUEL; when FUEL runs out (or the
-// host empties it to interrupt the program: STOP), the program stops, and
+// each turn of its loops burn a unit of FUEL; when the host refuses
+// another slice of fuel, the program stops, and
 // nothing catches that (runtime/rt.h).
 
 // Fixed places in memory the guards read (runtime/rt.h).

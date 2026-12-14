@@ -14,10 +14,10 @@
 //     qoqi start Reminder reminder:1 '{"invoice": {"id": "F-12", "customer": "Awa", "cents": 42000, "days": 12}, "patience": "1m"}'
 //     qoqi send reminder:1 payments '"paid by transfer"' --key pay-1
 //
-// What the reminders cost is measured as they are written, as
+// What the reminders cost is traced as they are written, as
 // "llm.dollars": the console's Measures page shows them, and
-// flow.total("llm.dollars", Per.Day), what the budget reads, adds up the
-// last day.
+// trace.total("llm.dollars", Per.Day.length()), what the budget reads,
+// adds up the last day.
 
 import std.flow;
 import std.flow.{Flow, Inbox, Per};

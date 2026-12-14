@@ -166,6 +166,8 @@ var hostClasses = map[string]class{
 	"print":               cThrow,
 	"print_line":          cThrow,
 	"panic":               cThrow,
+	"__array_ref":         cThrow,
+	"__array_copy":        cThrow,
 	"__cast":              cThrow,
 	"__is":                cThrow,
 	"__carry":             cThrow,

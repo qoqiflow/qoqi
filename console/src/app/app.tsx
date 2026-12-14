@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AuthGate } from '@/auth/auth';
+import { AgentsPage } from '@/features/agents/agents';
 import { ActivityPage } from '@/features/activity/activity';
 import { VersionsPage } from '@/features/deployments/versions';
 import { FlowPage } from '@/features/flows/flow';
@@ -34,6 +35,8 @@ export function App() {
                 <Route path="flows/:name/:tab" element={<FlowPage />} />
                 <Route path="instances" element={<InstancesPage />} />
                 <Route path="instances/:id" element={<InstancePage />} />
+                <Route path="agents" element={<AgentsPage />} />
+                <Route path="agents/:key" element={<AgentsPage />} />
                 <Route path="activity" element={<ActivityPage />} />
                 <Route path="measures" element={<MeasuresPage />} />
                 <Route path="logs" element={<LogsPage />} />

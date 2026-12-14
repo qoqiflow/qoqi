@@ -1,0 +1,112 @@
+// A delivery assistant. The order comes from the application: the model
+// never chooses it, and a reviewer approves each case before it opens.
+// The support desk's own application opens the case: openCase is an open
+// step, carried out by the desk's queue.
+import std.agent;
+import std.agent.{Outcome};
+import std.flow;
+import std.llm;
+
+// What every tool of this agent is given. The model never sees it.
+pub struct Ticket {
+    order: String;
+}
+
+pub struct Resolution {
+    message: String;
+}
+
+pub struct Escalation {
+    @llm.Describe { text: "A short summary for the support team" }
+    summary: String;
+}
+
+// The queue of the support desk's application, in qoqi.json.
+const desk = flow.queue("desk").within(2.minutes());
+
+// In production the model is a constant, as any carrier:
+//
+//     const sonnet = llm.Model.Anthropic("claude-sonnet-5-5")
+//         .orElse(llm.Model.Anthropic("claude-haiku-5-5"))
+//         .budget(20.usd(), Per.Day);
+//
+// Here it is data of the flow, so that a test gives a script.
+pub struct Support {
+    order: String;
+    question: String;
+    model: llm.Model = demo();
+    budget: agent.Budget = agent.Budget { turns: 6, toolCalls: 8 };
+    trace: agent.Trace = agent.Trace.Off;
+    maxToolErrors: Int = 2;  // tool calls that failed, all turns together
+    approvals: flow.Inbox<agent.Review> = flow.inbox<agent.Review>(1);
+}
+
+impl flow.Flow<Outcome<Resolution>> for Support {
+    fn run() -> Outcome<Resolution> {
+        let support = agent.withContext(self.model, Ticket { order: self.order })
+            .named("support")
+            .instructions("Check delivery before answering. Open at most one support case, and only claim success after the tool confirms it.")
+            .actionWith(delivery, "Read the current shipment status")
+            .toolWith(escalate, "Open a support case", agent.approvedBy(self.approvals, 24.hours()))
+            .budget(self.budget)
+            .trace(self.trace);
+
+        // agent.answer(support, self.question) is this loop: written out,
+        // the program sees each turn and may end the answer early.
+        let run = agent.start<Resolution, Ticket>(support, self.question);
+
+        while run.going() {
+            stage turn;
+            run.next();
+
+            if run.toolErrors() > self.maxToolErrors {
+                run.end();
+            }
+        }
+
+        return run.outcome();
+    }
+}
+
+pub step fn delivery(ticket: Ticket) -> String {
+    // A real program asks the carrier here.
+    return if ticket.order == "1042" { "delayed" } else { "delivered" };
+}
+
+// Opens a case at the support desk, and answers its ticket: what the
+// desk's application is sent is the order and the summary.
+pub step fn openCase(order: String, summary: String) -> Result<String, String>;
+
+// The tool the model calls: the summary is checked here, then the desk
+// opens the case.
+pub fn escalate(ticket: Ticket, args: Escalation) -> Result<String, String> {
+    if args.summary.trim() == "" || args.summary.len() > 300 {
+        return Err("Provide a summary of 1 to 300 characters");
+    }
+
+    return openCase(ticket.order, args.summary) by desk;
+}
+
+// The offline model of the demonstration: it reads the delivery, asks
+// for a case, then reports what the tool said.
+pub fn demo() -> llm.Model {
+    return llm.script(
+        costing([
+            agent.calls("delivery", null, "read"),
+            agent.calls("escalate", Escalation { summary: "Check the delayed shipment" }, "case"),
+            agent.answers(Resolution { message: "A support case is open for your order." }),
+        ]),
+    );
+}
+
+// What each reply of the script used, as a model would say.
+fn costing(replies: [llm.Reply]) -> [llm.Reply] {
+    return replies.map(
+        reply -> llm.Reply {
+            text: reply.text,
+            calls: reply.calls,
+            stop: reply.stop,
+            usage: llm.Usage { input: 40, output: 10 },
+        },
+    );
+}

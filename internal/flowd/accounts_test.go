@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -624,5 +625,39 @@ func TestAnOperatorReadsNoSecret(t *testing.T) {
 	_, said := op.do(t, "GET", "/api/workspace/greet", "")
 	if strings.Contains(said, "s3cr3t-literal") || !strings.Contains(said, "hidden") || !strings.Contains(said, "env:MAIL_SECRET") {
 		t.Errorf("op reads: %s", said)
+	}
+}
+
+func TestFirstAdminPasswordFile(t *testing.T) {
+	d, _ := kept(t)
+	path := filepath.Join(t.TempDir(), "initial")
+	now := time.Now().UnixMilli()
+	if _, err := d.Keep.EnsureAdminFromFile(now, path); err == nil {
+		t.Fatal("missing file accepted")
+	}
+	for _, password := range []string{"admin", "two passwords\nare not allowed"} {
+		if err := os.WriteFile(path, []byte(password), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Keep.EnsureAdminFromFile(now, path); err == nil {
+			t.Fatal("invalid file accepted")
+		}
+	}
+	const password = "initial admin password"
+	if err := os.WriteFile(path, []byte(password+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if made, err := d.Keep.EnsureAdminFromFile(now, path); !made || err != nil {
+		t.Fatalf("first admin %v, %v", made, err)
+	}
+	u, err := d.Keep.User("admin")
+	if err != nil || !u.Renew || !flowd.CheckPassword(u.Hash, password) || flowd.CheckPassword(u.Hash, "admin") {
+		t.Fatal("wrong first password or renewal policy")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if made, err := d.Keep.EnsureAdminFromFile(now, path); made || err != nil {
+		t.Fatalf("existing account %v, %v", made, err)
 	}
 }

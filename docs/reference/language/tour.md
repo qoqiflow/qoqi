@@ -940,6 +940,9 @@ fn main() -> Int {
 | `std.map` | `Map<K, V>`: values by a key of any type; `{(1, 2): "seat"}` |
 | `std.option` | Chaining on values that may be `null`: `map`, `then`, `mapOr`, `orElse`, ... |
 | `std.result` | `Result<T, E>` for failures with a reason; `attempt` to survive one that stops the program |
+| `std.runtime` | `context()` for the current task and call site, `inFlow()` and `inStep()` |
+| `std.context` | `with(value, action)` and `get<T>()` for typed values scoped to a call |
+| `std.trace` | `emit(value)` for structured events and `withSpan(name, action)` for timed operations |
 | `std.io` | `readLine`, `readFile`, `writeFile`, `exists`, `env`, ... |
 | `std.time` | `now`, `sleep`, `stopwatch` |
 | `std.random` | `below`, `between`, `pick`, `shuffle`, `seed` |

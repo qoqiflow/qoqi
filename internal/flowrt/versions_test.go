@@ -505,3 +505,54 @@ func TestAStructChangedUnderItsNameChangesTheShape(t *testing.T) {
 		t.Errorf("ask is %s %s %s, on %s", inst.Status, inst.Result, inst.Stopped, inst.Version)
 	}
 }
+
+// Both the caller's and helper's n are live. The replacement must enter
+// the nested helper, reuse the saved step and return to its caller.
+func TestMoveThroughStagedHelpers(t *testing.T) {
+	const src = `
+import std.flow.{Flow};
+import std.time;
+struct Chain { base: Int; }
+step fn read<T>(v: T) -> T { println("WORLD read", v); return v; }
+fn inner<T>(n: T) -> T {
+    stage readValue;
+    let value = read(n);
+    wait time.after(30.milliseconds());
+    return value;
+}
+fn outer(n: Int) -> Int {
+    let result = inner(n + 1);
+    return result + n;
+}
+impl Flow<Int> for Chain {
+    fn run() -> Int {
+        let n = self.base;
+        let delta = outer(4);
+        return n + delta;
+    }
+}
+fn main() {}
+`
+	var out bytes.Buffer
+	store := flowrt.NewMemory()
+	rt := flowrt.New(compiled(t, src), store, &out)
+	if _, err := rt.Start("test", "Chain", []byte(`{"base":10}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.RunDue(); err != nil {
+		t.Fatal(err)
+	}
+	inst, _, _ := store.Get("test")
+	if inst.Status != flowrt.Waiting || inst.AtStage == nil || inst.AtStage.Name != "readValue" {
+		t.Fatalf("not waiting: %s %s", inst.Status, inst.Stopped)
+	}
+	newer := compiled(t, strings.Replace(src, "result + n", "result + n + 100", 1))
+	rt = flowrt.New(newer, store, &out)
+	if err := rt.RunUntilIdle(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	inst, _, _ = store.Get("test")
+	if inst.Status != flowrt.Done || string(inst.Result) != "119" || inst.Version != newer.Fingerprint() || strings.Count(out.String(), "WORLD read") != 1 {
+		t.Fatalf("result %s, status %s, reason %s, output %s", inst.Result, inst.Status, inst.Stopped, out.String())
+	}
+}

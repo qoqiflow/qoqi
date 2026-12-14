@@ -1,0 +1,1185 @@
+// Agents: a model, what it is told, the tools it may use and what it may
+// spend, kept as data.
+//
+//     const sonnet = llm.Model.Anthropic("claude-sonnet-5-5").budget(20.usd(), Per.Day);
+//     const desk = flow.queue("support-desk");
+//
+//     struct Ticket { order: String; }
+//
+//     step fn delivery(ticket: Ticket) -> String { ... }
+//     step fn openCase(order: String, summary: String) -> Result<String, String>;
+//
+//     fn escalate(ticket: Ticket, args: Escalation) -> Result<String, String> {
+//         return openCase(ticket.order, args.summary) by desk;
+//     }
+//
+//     let support = agent.withContext(sonnet, Ticket { order: self.order })
+//         .instructions("Check delivery before answering. Open at most one case.")
+//         .actionWith(delivery, "Read the current shipment status")
+//         .toolWith(escalate, "Open one support case", agent.approvedBy(self.approvals, 24.hours()))
+//         .budget(agent.Budget { turns: 6, cost: Usd { amount: 5 } });
+//
+//     return agent.answer(support, self.question);
+//
+// The model is an llm.Model: short, another when it fails, within a
+// budget over the day, as any step a model carries out. What each call
+// used is traced by llm, as "llm.tokens" and "llm.dollars", under the
+// attributes "model" and "agent".
+//
+// A tool is a named function, never a closure: a named function is data,
+// so the agent is kept with the flow as it is, through a crash and a new
+// version. A step fn as a tool is a step: kept, keyed and replaceable in
+// a trial; an open step called by a tool is carried out by what it is
+// called `by`, a queue of the project or a model. In a flow, agent.answer
+// passes a stage on each turn; elsewhere agent.ask does the same without
+// stages.
+import std.flow;
+import std.flow.{Inbox};
+import std.io;
+import std.json;
+import std.json.{Json};
+import std.llm;
+import std.llm.{Message, Reply, Request, ToolCall, ToolResult, ToolSpec, Usage};
+import std.money;
+import std.money.{Usd};
+import std.random;
+import std.reflect;
+import std.result;
+import std.runtime;
+import std.strings;
+import std.time;
+import std.time.{Duration};
+import std.trace;
+
+// --- Models ---
+
+// A scripted reply that calls a tool, with its arguments, for
+// llm.script. The id defaults to the tool's name and the turn: give one
+// to approve the call in a test.
+//
+//     llm.script([
+//         agent.calls("delivery"),
+//         agent.calls("open_case", Escalation { summary: "Late" }, "case"),
+//         agent.answers(Resolution { message: "Case opened" }),
+//     ])
+pub fn calls(tool: String, args: Any = null, id: String = "") -> Reply {
+    let input = if args == null { json.object().done() } else { json.encode(args) };
+    return llm.asking([ToolCall { id: id, name: tool, input: input }]);
+}
+
+// A scripted final answer: a value of the type asked for, or a text.
+pub fn answers(value: Any) -> Reply {
+    if value is String {
+        return llm.answer(value as String);
+    }
+
+    return llm.answer(json.encode(value).stringify());
+}
+
+// One call of the model. A step: in a flow its reply is kept, and a
+// failure for a while is tried again later with flow.retry, without
+// holding the process.
+pub step fn complete(
+    model: llm.Model,
+    request: Request,
+) -> Result<Reply, llm.Error> within 5.minutes() {
+    let answer = model.complete(request);
+
+    if !runtime.inStep() {
+        return answer;
+    }
+
+    if answer is Err(problem) {
+        if problem.retryable() && flow.attempt() < 5 {
+            let pause = problem.retryAfter ?? 1000 * flow.attempt();
+            flow.retry("the model did not answer: ${problem.message}", pause.milliseconds());
+        }
+    }
+
+    return answer;
+}
+
+// --- Tools ---
+
+// A reviewer's answer to a tool call waiting for approval.
+pub struct Review {
+    call: String;  // the id of the tool call
+    approve: Bool;
+    note: String = "";
+    by: String = "";
+}
+
+pub fn approve(call: String, by: String = "") -> Review {
+    return Review { call: call, approve: true, by: by };
+}
+
+pub fn deny(call: String, note: String = "", by: String = "") -> Review {
+    return Review { call: call, approve: false, note: note, by: by };
+}
+
+// Where a tool's calls wait for a reviewer, and for how long.
+pub struct Approval {
+    inbox: Inbox<Review>;
+    within: Duration;
+}
+
+pub fn approvedBy(inbox: Inbox<Review>, within: Duration = 24.hours()) -> Approval {
+    return Approval { inbox: inbox, within: within };
+}
+
+// What a tool call waiting for approval is, as the trace says it.
+pub struct ApprovalRequest {
+    call: String;
+    tool: String;
+    input: Json;
+    until: Int;
+}
+
+enum Shape { Nothing, Args, Context, ContextArgs }
+
+// A function the model may call, as data.
+pub struct Tool {
+    name: String;
+    description: String;
+    schema: Json;
+    approval: Approval? = null;
+    priv call: Any;
+    priv input: reflect.Type? = null;
+    priv shape: Shape;
+}
+
+fn toolOf(
+    f: Any,
+    input: reflect.Type?,
+    shape: Shape,
+    description: String,
+    approval: Approval?,
+) -> Tool {
+    let name = reflect.functionName(f);
+
+    if name == null {
+        panic("a tool is a named function: a function that captures variables is not data, and cannot be kept with the agent");
+    }
+
+    let schema = if input == null {
+        json.object().text("type", "object").set("properties", json.object().done()).done()
+    } else {
+        llm.schemaOfType(input)
+    };
+
+    return Tool {
+        name: snake(name),
+        description: description,
+        schema: schema,
+        approval: approval,
+        call: f,
+        input: input,
+        shape: shape,
+    };
+}
+
+// openCase as the model is told it: open_case. The module and the type
+// arguments of a generic function are left out.
+fn snake(name: String) -> String {
+    let short = name;
+    let dot = short.lastIndexOf(".");
+
+    if dot != null {
+        short = short.from(dot + 1);
+    }
+
+    let dollar = short.indexOf("$");
+
+    if dollar != null {
+        short = short.substring(0, dollar);
+    }
+
+    let out = "";
+
+    for c in short.chars() {
+        if c.upper() == c && c.lower() != c {
+            if out != "" {
+                out = out + "_";
+            }
+
+            out = out + c.lower();
+        } else {
+            out = out + c;
+        }
+    }
+
+    return out;
+}
+
+// --- Budgets ---
+
+// What one answer may take. A limit of 0 is no limit.
+pub struct Budget {
+    turns: Int = 8;
+    toolCalls: Int = 16;
+    outputTokens: Int = 8192;
+    tokens: Int = 0;
+    time: Duration? = null;
+    cost: Usd? = null;  // by the prices llm knows of the models
+}
+
+// Why an answer ended without one.
+pub enum Stop {
+    Turns,
+    ToolCalls,
+    OutputTokens,
+    Tokens,
+    Time,
+    Cost,
+    MissingPrice,  // a cost is limited, and llm knows no price of the model
+    Provider(llm.ErrorKind),
+    Refused,
+    InvalidReply,
+    Ended,         // the program ended it: Run.end, or an outcome asked for early
+}
+
+// What the trace says of each turn.
+pub enum Trace {
+    Off,
+    Summary,  // usage, budget and tools, no content
+    Content,  // also the question, the answer and the tools' input and output
+}
+
+// --- Agents ---
+
+pub struct Agent<C> {
+    model: llm.Model;
+    name: String = "agent";  // its attribute in what llm traces
+    instructions: String = "";
+    maxTokens: Int = 4096;   // per reply
+    effort: String = "";     // "low" to "max"; "" for the model's own
+    cache: Bool = false;
+    context: C? = null;
+    tools: [Tool] = [];
+    budget: Budget = Budget {};
+    trace: Trace = Trace.Off;
+}
+
+// An agent whose tools are given only what the model asks with.
+pub fn new(model: llm.Model) -> Agent<Void> {
+    let made: Agent<Void> = Agent { model: model };
+    return made;
+}
+
+// An agent whose tools may also be given a context the model never
+// chooses, the order a conversation is about.
+pub fn withContext<C>(model: llm.Model, context: C) -> Agent<C> {
+    return Agent { model: model, context: context };
+}
+
+impl<C> Agent<C> {
+    pub fn instructions(text: String) -> Agent<C> {
+        self.instructions = text;
+        return self;
+    }
+
+    // A tool given what the model asks with: A, a struct whose fields are
+    // the arguments, described with @llm.Describe.
+    pub fn tool<A, R>(
+        f: fn(A) -> R,
+        description: String = "",
+        approval: Approval? = null,
+    ) -> Agent<C> {
+        return self.adding(toolOf(f, reflect.typeOf<A>(), Shape.Args, description, approval));
+    }
+
+    // A tool without arguments.
+    pub fn action<R>(
+        f: fn() -> R,
+        description: String = "",
+        approval: Approval? = null,
+    ) -> Agent<C> {
+        return self.adding(toolOf(f, null, Shape.Nothing, description, approval));
+    }
+
+    // A tool given the context, then what the model asks with.
+    pub fn toolWith<A, R>(
+        f: fn(C, A) -> R,
+        description: String = "",
+        approval: Approval? = null,
+    ) -> Agent<C> {
+        return self.adding(
+            toolOf(f, reflect.typeOf<A>(), Shape.ContextArgs, description, approval),
+        );
+    }
+
+    // A tool given only the context.
+    pub fn actionWith<R>(
+        f: fn(C) -> R,
+        description: String = "",
+        approval: Approval? = null,
+    ) -> Agent<C> {
+        return self.adding(toolOf(f, null, Shape.Context, description, approval));
+    }
+
+    // The agent's name in what llm traces, "agent" unless named.
+    pub fn named(name: String) -> Agent<C> {
+        self.name = name;
+        return self;
+    }
+
+    // At most that many tokens in a reply: 4096 unless said.
+    pub fn maxTokens(count: Int) -> Agent<C> {
+        self.maxTokens = count;
+        return self;
+    }
+
+    // The model thinking as much as that: "low" to "max".
+    pub fn effort(effort: String) -> Agent<C> {
+        self.effort = effort;
+        return self;
+    }
+
+    // The instructions and tools kept in the provider's cache.
+    pub fn cached() -> Agent<C> {
+        self.cache = true;
+        return self;
+    }
+
+    pub fn budget(budget: Budget) -> Agent<C> {
+        self.budget = budget;
+        return self;
+    }
+
+    pub fn trace(trace: Trace) -> Agent<C> {
+        self.trace = trace;
+        return self;
+    }
+
+    fn adding(tool: Tool) -> Agent<C> {
+        if self.tools.any(t -> t.name == tool.name) {
+            panic("the agent has a tool called ${tool.name} already");
+        }
+
+        self.tools.push(tool);
+        return self;
+    }
+}
+
+// --- Outcomes ---
+
+pub struct Invocation {
+    name: String;
+    durationMs: Int;
+    failed: Bool;
+    input: String = "";
+    output: String = "";
+}
+
+pub struct Turn {
+    model: String;
+    usage: Usage;
+    modelMs: Int;
+    tools: [String] = [];
+    errors: Int = 0;
+    calls: [Invocation] = [];
+}
+
+pub enum Decision { Approved, Denied, Expired }
+
+// What became of a tool call that waited for approval.
+pub struct Reviewed {
+    call: String;
+    tool: String;
+    decision: Decision;
+    note: String = "";
+    by: String = "";
+}
+
+// The answer, and what it took. A flow can return it as it is.
+pub struct Outcome<T> {
+    answer: Result<T, Stop>;
+    usage: Usage;
+    dollars: Float;  // what the models cost, by the prices llm knows
+    turns: [Turn];
+    reviews: [Reviewed];
+}
+
+impl<T> Outcome<T> {
+    // What the models cost, to the next cent.
+    pub fn cost() -> Usd {
+        return Usd { amount: (self.dollars * 100.0).ceil() };
+    }
+
+    pub fn tokens() -> Int {
+        return self.usage.input + self.usage.output + self.usage.cacheRead + self.usage.cacheWrite;
+    }
+
+    // The number of tools called, all turns together.
+    pub fn toolCalls() -> Int {
+        let n = 0;
+
+        for turn in self.turns {
+            n = n + turn.calls.len();
+        }
+
+        return n;
+    }
+}
+
+// --- Answering ---
+
+// The agent answers a question, in a flow: a stage on each turn, so that
+// an instance moves to a new version between two turns. Write it as
+// `return agent.answer(a, question);` or `let outcome = agent.answer(a, question);`
+// in run. It is the loop of agent.start, written out:
+//
+//     let run = agent.start<Resolution, Ticket>(support, self.question);
+//
+//     while run.going() {
+//         stage turn;
+//         run.next();
+//     }
+//
+//     return run.outcome();
+pub fn answer<T, C>(agent: Agent<C>, question: String) -> Outcome<T> {
+    let answering = start<T, C>(agent, question);
+
+    while answering.going() {
+        stage turn;
+        answering.next();
+    }
+
+    return answering.outcome();
+}
+
+// The same, anywhere: in main, a test, or a function a flow calls.
+pub fn ask<T, C>(agent: Agent<C>, question: String) -> Outcome<T> {
+    let answering = start<T, C>(agent, question);
+
+    while answering.going() {
+        answering.next();
+    }
+
+    return answering.outcome();
+}
+
+// An answer turn by turn, for a loop of the program's own: to look at
+// each turn, or to end it early. In a flow, put a stage in the loop, so
+// that an instance moves to a new version between two turns:
+//
+//     let run = agent.start<Resolution, Ticket>(support, self.question);
+//
+//     while run.going() {
+//         stage turn;
+//         run.next();
+//
+//         if run.toolErrors() > 2 {
+//             run.end();
+//         }
+//     }
+//
+//     return run.outcome();
+pub fn start<T, C>(agent: Agent<C>, question: String) -> Run<T> {
+    return Run {
+        plan: planOf(agent),
+        state: begin(question),
+        shape: shapeOf<T>(),
+    };
+}
+
+// Where an answer is, between turns, T being what the answer is. Only
+// data: a flow keeps it through a crash and a new version.
+pub struct Run<T> {
+    priv plan: Plan;
+    priv state: State;
+    priv shape: AnswerShape;
+    priv progress: Progress = Progress.Going;
+}
+
+impl<T> Run<T> {
+    // Whether another turn is to come: no answer yet, no limit reached.
+    pub fn going() -> Bool {
+        return self.progress == Progress.Going;
+    }
+
+    // One turn: the model, the tools it asks for, their approvals, the
+    // budget. Nothing once the answer is given or stopped.
+    pub fn next() {
+        if self.going() {
+            self.progress = advance(self.plan, self.state, self.shape);
+        }
+    }
+
+    // Ends the answer before the next turn, without one: its outcome
+    // stops with Stop.Ended.
+    pub fn end() {
+        if self.going() {
+            self.progress = Progress.Stopped(Stop.Ended);
+        }
+    }
+
+    // The turns so far.
+    pub fn turns() -> [Turn] {
+        return self.state.turns;
+    }
+
+    // The last turn, none before the first.
+    pub fn last() -> Turn? {
+        let count = self.state.turns.len();
+
+        if count == 0 {
+            return null;
+        }
+
+        return self.state.turns[count - 1];
+    }
+
+    // The tool calls that failed so far, all turns together.
+    pub fn toolErrors() -> Int {
+        let n = 0;
+
+        for turn in self.state.turns {
+            n = n + turn.errors;
+        }
+
+        return n;
+    }
+
+    // The tokens used so far.
+    pub fn usage() -> Usage {
+        return self.state.usage;
+    }
+
+    // What the models cost so far, to the next cent.
+    pub fn cost() -> Usd {
+        return Usd { amount: (self.state.dollars * 100.0).ceil() };
+    }
+
+    // The answer and what it took. Before it is given or stopped, the
+    // outcome stops with Stop.Ended.
+    pub fn outcome() -> Outcome<T> {
+        match self.progress {
+            case Progress.Going: return finish<T>(self.plan, self.state, Stop.Ended);
+            case Progress.Answered: return finish<T>(self.plan, self.state, null);
+            case Progress.Stopped(stop): return finish<T>(self.plan, self.state, stop);
+        }
+    }
+}
+
+// The agent without its type: what one turn needs.
+struct Plan {
+    model: llm.Model;
+    name: String;
+    instructions: String;
+    maxTokens: Int;
+    effort: String;
+    cache: Bool;
+    context: Any;
+    tools: [Tool];
+    budget: Budget;
+    trace: Trace;
+}
+
+fn planOf<C>(agent: Agent<C>) -> Plan {
+    return Plan {
+        model: agent.model,
+        name: agent.name,
+        instructions: agent.instructions,
+        maxTokens: agent.maxTokens,
+        effort: agent.effort,
+        cache: agent.cache,
+        context: agent.context,
+        tools: agent.tools,
+        budget: agent.budget,
+        trace: agent.trace,
+    };
+}
+
+// Where an answer is, between turns. Only data.
+struct State {
+    id: String;
+    started: Int;
+    messages: [Message];
+    turns: [Turn] = [];
+    usage: Usage = Usage {};
+    dollars: Float = 0.0;
+    unpriced: Bool = false;  // a model llm knows no price of answered
+    callIds: [String] = [];
+    reviews: [Reviewed] = [];
+    given: String? = null;   // the text of the answer, once given
+}
+
+fn begin(question: String) -> State {
+    return State { id: random.uuid(), started: time.now(), messages: [llm.user(question)] };
+}
+
+// How the answer is asked for: null for a text.
+struct AnswerShape {
+    schema: Json?;
+    text: Bool;
+}
+
+fn shapeOf<T>() -> AnswerShape {
+    if reflect.typeOf<T>().code() == "String" {
+        return AnswerShape { schema: null, text: true };
+    }
+
+    return AnswerShape { schema: llm.schemaOf<T>(), text: false };
+}
+
+fn finish<T>(plan: Plan, state: State, stop: Stop?) -> Outcome<T> {
+    let answer: Result<T, Stop> = Err(stop ?? Stop.InvalidReply);
+
+    if stop == null && state.given != null {
+        if reflect.typeOf<T>().code() == "String" {
+            let text: Any = state.given;
+            answer = Ok(text as T);
+        } else {
+            match json.decode<T>(state.given!) {
+                case Ok(value): answer = Ok(value);
+                case Err(_): answer = Err(Stop.InvalidReply);
+            }
+        }
+    }
+
+    return Outcome {
+        answer: answer,
+        usage: state.usage,
+        dollars: state.dollars,
+        turns: state.turns,
+        reviews: state.reviews,
+    };
+}
+
+// The cost in millionths of a dollar, rounded up, as the console reads it.
+fn costMicros(state: State) -> Int {
+    return (state.dollars * 1000000.0).ceil();
+}
+
+fn tokensOf(state: State) -> Int {
+    return state.usage.input + state.usage.output + state.usage.cacheRead + state.usage.cacheWrite;
+}
+
+fn elapsed(state: State) -> Int {
+    return time.now() - state.started;
+}
+
+fn timeLimit(plan: Plan) -> Int {
+    return plan.budget.time?.inMilliseconds() ?? 0;
+}
+
+// What stops the answer now, when something does. A final answer may
+// reach a limit exactly; a step towards one may not.
+fn exhausted(plan: Plan, state: State, last: Bool) -> Stop? {
+    let limit = timeLimit(plan);
+
+    if limit > 0 && elapsed(state) >= limit {
+        return Stop.Time;
+    }
+
+    let max = plan.budget.tokens;
+    let total = tokensOf(state);
+
+    if max > 0 && (total > max || (!last && total == max)) {
+        return Stop.Tokens;
+    }
+
+    let most = plan.budget.cost;
+
+    if most != null {
+        if state.unpriced {
+            return Stop.MissingPrice;
+        }
+
+        let allowed = most.amount() * 10000;  // in millionths of a dollar
+        let cost = costMicros(state);
+
+        if cost > allowed || (!last && cost == allowed) {
+            return Stop.Cost;
+        }
+    }
+
+    return null;
+}
+
+// Where a turn leaves the answer.
+enum Progress {
+    Going,
+    Answered,
+    Stopped(Stop),
+}
+
+// One turn. The text of an answer given is in state.given.
+fn advance(plan: Plan, state: State, shape: AnswerShape) -> Progress {
+    let index = state.turns.len();
+    let first = state.messages.len();
+
+    let ended = if plan.trace == Trace.Off {
+        turnOf(plan, state, shape)
+    } else {
+        trace.withSpan("agent.turn", fn(span: trace.Span) -> Progress {
+            span.set("sessionId", state.id);
+            span.set("index", index + 1);
+            return turnOf(plan, state, shape);
+        })
+    };
+
+    if plan.trace != Trace.Off {
+        report(plan, state, ended, index, first);
+    }
+
+    return ended;
+}
+
+// A compact record of each turn. The instructions, credentials and
+// provider payloads never enter it; the content only with Trace.Content.
+pub struct Activity {
+    sessionId: String;
+    index: Int;
+    status: String;
+    turn: Turn;
+    limits: Limits;
+    tokens: Int;
+    outputTokens: Int;
+    calls: Int;
+    costMicros: Int;
+    elapsedMs: Int;
+    prompt: String;
+    answer: String;
+}
+
+// The budget as the console reads it.
+pub struct Limits {
+    turns: Int;
+    calls: Int;
+    outputTokens: Int;
+    totalTokens: Int;
+    elapsedMs: Int;
+    costMicros: Int;
+}
+
+fn report(plan: Plan, state: State, ended: Progress, index: Int, first: Int) {
+    let status = match ended {
+        case Progress.Going: "running";
+        case Progress.Answered: "done";
+        case Progress.Stopped(stop): "${stop}";
+    };
+
+    let turn = Turn { model: "", usage: Usage {}, modelMs: 0 };
+
+    if state.turns.len() > index {
+        turn = state.turns[index];
+    }
+
+    let prompt = "";
+    let answer = "";
+
+    if plan.trace == Trace.Content {
+        if first > 0 {
+            prompt = state.messages[first - 1].text;
+        }
+
+        if state.messages.len() > first {
+            answer = state.messages[first].text;
+        }
+    }
+
+    let activity = Activity {
+        sessionId: state.id,
+        index: index + 1,
+        status: status,
+        turn: turn,
+        limits: Limits {
+            turns: plan.budget.turns,
+            calls: plan.budget.toolCalls,
+            outputTokens: plan.budget.outputTokens,
+            totalTokens: plan.budget.tokens,
+            elapsedMs: timeLimit(plan),
+            costMicros: (plan.budget.cost?.amount() ?? 0) * 10000,
+        },
+        tokens: tokensOf(state),
+        outputTokens: state.usage.output,
+        calls: state.callIds.len(),
+        costMicros: costMicros(state),
+        elapsedMs: elapsed(state),
+        prompt: prompt,
+        answer: answer,
+    };
+
+    // Keep the budget and the calls when the text would crowd out the
+    // record. Never cut the JSON in the middle.
+    if json.encode(activity).stringify().byteLength() > 12000 {
+        activity.prompt = "";
+        activity.answer = "";
+
+        activity.turn = Turn {
+            model: turn.model,
+            usage: turn.usage,
+            modelMs: turn.modelMs,
+            tools: turn.tools,
+            errors: turn.errors,
+            calls: turn.calls.map(
+                c -> Invocation { name: c.name, durationMs: c.durationMs, failed: c.failed },
+            ),
+        };
+    }
+
+    // What the turn used is traced by llm, under the agent's name
+    trace.emit(activity);
+}
+
+fn turnOf(plan: Plan, state: State, shape: AnswerShape) -> Progress {
+    if state.turns.len() >= plan.budget.turns {
+        return Progress.Stopped(Stop.Turns);
+    }
+
+    let blocked = exhausted(plan, state, false);
+
+    if blocked != null {
+        return Progress.Stopped(blocked);
+    }
+
+    let left = plan.budget.outputTokens - state.usage.output;
+
+    if plan.budget.tokens > 0 && plan.budget.tokens - tokensOf(state) < left {
+        left = plan.budget.tokens - tokensOf(state);
+    }
+
+    if plan.maxTokens > 0 && plan.maxTokens < left {
+        left = plan.maxTokens;
+    }
+
+    if left <= 0 {
+        return Progress.Stopped(Stop.OutputTokens);
+    }
+
+    let request = Request {
+        system: plan.instructions,
+        messages: state.messages,
+        tools: plan.tools.map(
+            t -> ToolSpec { name: t.name, description: t.description, schema: t.schema },
+        ),
+        shape: shape.schema,
+        maxTokens: left,
+        effort: plan.effort,
+        cache: plan.cache,
+    };
+
+    let started = time.now();
+
+    let made = trace.withAttributes({ "agent": plan.name }, fn() -> Result<Reply, llm.Error> {
+        if plan.trace == Trace.Off {
+            return complete(plan.model, request);
+        }
+
+        return trace.withSpan("agent.model", fn(span: trace.Span) -> Result<Reply, llm.Error> {
+            return complete(plan.model, request);
+        });
+    });
+
+    if made is Err(problem) {
+        state.turns.push(Turn {
+            model: "",
+            usage: Usage {},
+            modelMs: time.now() - started,
+            errors: 1,
+        });
+
+        return Progress.Stopped(Stop.Provider(problem.kind));
+    }
+
+    let reply = made.expect("a reply");
+    let turn = Turn { model: reply.model, usage: reply.usage, modelMs: time.now() - started };
+    let index = state.turns.len() + 1;
+    state.turns.push(turn);
+    state.usage = state.usage.plus(reply.usage);
+    state.dollars = state.dollars + reply.dollars;
+
+    if reply.dollars == 0.0 && reply.usage.input + reply.usage.output > 0 {
+        state.unpriced = true;
+    }
+
+    // A call a script gives without an id is known by its tool and turn
+    let calls: [ToolCall] = [];
+
+    for call in reply.calls {
+        if call.id == "" {
+            call.id = "${call.name}-${index}";
+        }
+
+        calls.push(call);
+    }
+
+    reply.calls = calls;
+
+    match reply.stop {
+        case llm.Stop.Refusal: return Progress.Stopped(Stop.Refused);
+        case llm.Stop.MaxTokens: return Progress.Stopped(Stop.OutputTokens);
+        case llm.Stop.Other(_): return Progress.Stopped(Stop.InvalidReply);
+
+        case llm.Stop.End: {
+            if !reply.calls.isEmpty() {
+                return Progress.Stopped(Stop.InvalidReply);
+            }
+        }
+
+        case llm.Stop.ToolUse: {
+            if reply.calls.isEmpty() {
+                return Progress.Stopped(Stop.InvalidReply);
+            }
+        }
+    }
+
+    if state.usage.output > plan.budget.outputTokens {
+        return Progress.Stopped(Stop.OutputTokens);
+    }
+
+    let exceeded = exhausted(plan, state, reply.calls.isEmpty());
+
+    if exceeded != null {
+        return Progress.Stopped(exceeded);
+    }
+
+    state.messages.push(reply.message());
+
+    if reply.calls.isEmpty() {
+        if fits(shape, reply.text) {
+            state.given = reply.text;
+            return Progress.Answered;
+        }
+
+        if state.turns.len() >= plan.budget.turns {
+            return Progress.Stopped(Stop.InvalidReply);
+        }
+
+        state.messages.push(llm.user("Answer again with JSON that matches the requested schema."));
+        return Progress.Going;
+    }
+
+    let stop = useTools(plan, state, reply.calls, turn);
+
+    if stop != null {
+        return Progress.Stopped(stop);
+    }
+
+    return Progress.Going;
+}
+
+// A JSON answer is checked against the type when the answer is decoded;
+// here only that it is JSON, or any text for a String.
+fn fits(shape: AnswerShape, text: String) -> Bool {
+    return shape.text || json.parse(text) is Ok;
+}
+
+fn useTools(plan: Plan, state: State, calls: [ToolCall], turn: Turn) -> Stop? {
+    // Leave room to report what happened after acting.
+    if state.turns.len() >= plan.budget.turns {
+        return Stop.Turns;
+    }
+
+    if state.usage.output >= plan.budget.outputTokens {
+        return Stop.OutputTokens;
+    }
+
+    // The whole batch is checked before the first call acts.
+    if state.callIds.len() + calls.len() > plan.budget.toolCalls {
+        return Stop.ToolCalls;
+    }
+
+    let pending: [String] = [];
+
+    for call in calls {
+        if call.id == "" || state.callIds.contains(call.id) || pending.contains(call.id) {
+            return Stop.InvalidReply;
+        }
+
+        pending.push(call.id);
+    }
+
+    let results: [ToolResult] = [];
+
+    for call in calls {
+        let blocked = exhausted(plan, state, false);
+
+        if blocked != null {
+            return blocked;
+        }
+
+        state.callIds.push(call.id);
+        let start = time.now();
+
+        let given = if plan.trace == Trace.Off {
+            carryOut(plan, state, call)
+        } else {
+            trace.withSpan("agent.tool", fn(span: trace.Span) -> ToolResult {
+                span.set("tool", call.name);
+                return carryOut(plan, state, call);
+            })
+        };
+
+        let content = plan.trace == Trace.Content;
+
+        turn.calls.push(Invocation {
+            name: call.name,
+            durationMs: time.now() - start,
+            failed: given.isError,
+            input: if content { call.input.stringify() } else { "" },
+            output: if content { given.content } else { "" },
+        });
+
+        turn.tools.push(call.name);
+
+        if given.isError {
+            turn.errors++;
+        }
+
+        results.push(given);
+    }
+
+    state.messages.push(Message { role: llm.Role.User, results: results });
+    return exhausted(plan, state, false);
+}
+
+fn carryOut(plan: Plan, state: State, call: ToolCall) -> ToolResult {
+    let tool = plan.tools.find(t -> t.name == call.name);
+
+    if tool == null {
+        return ToolResult {
+            id: call.id,
+            isError: true,
+            content: "there is no tool called ${call.name}",
+        };
+    }
+
+    let found = tool;
+    let args: Any = null;
+
+    if found.input != null {
+        match json.decodeType(found.input, call.input) {
+            case Ok(value): args = value;
+
+            case Err(wrong): {
+                return ToolResult {
+                    id: call.id,
+                    isError: true,
+                    content: "the input does not fit: ${wrong.describe()}",
+                };
+            }
+        }
+    }
+
+    if found.approval != null {
+        let refused = review(plan, state, found, call);
+
+        if refused != null {
+            return ToolResult { id: call.id, isError: true, content: refused };
+        }
+    }
+
+    let context = plan.context;
+
+    match result.attempt(() -> invoke(found, context, args)) {
+        case Ok(value): return resultOf(call.id, value);
+
+        case Err(failure): {
+            return ToolResult {
+                id: call.id,
+                isError: true,
+                content: "the tool failed: ${failure.message}",
+            };
+        }
+    }
+}
+
+fn invoke(tool: Tool, context: Any, args: Any) -> Any {
+    return match tool.shape {
+        case Shape.Nothing: reflect.callable0(tool.call)();
+        case Shape.Args: reflect.callable1(tool.call)(args);
+        case Shape.Context: reflect.callable1(tool.call)(context);
+        case Shape.ContextArgs: reflect.callable2(tool.call)(context, args);
+    };
+}
+
+// What a tool returned, as the model is told it: a Result's Err is an
+// error, a text is itself, anything else JSON.
+fn resultOf(id: String, value: Any) -> ToolResult {
+    let given = value;
+    let failed = false;
+
+    if reflect.typeOfValue(value).name() == "std.result.Result" {
+        match value as Result<Any, Any> {
+            case Ok(inner): given = inner;
+
+            case Err(reason): {
+                given = reason;
+                failed = true;
+            }
+        }
+    }
+
+    let text = if given is String { given as String } else { json.encode(given).stringify() };
+    return ToolResult { id: id, content: text, isError: failed };
+}
+
+// Waits for a reviewer, within the approval's time and the budget's.
+// Null when approved, or why not.
+fn review(plan: Plan, state: State, tool: Tool, call: ToolCall) -> String? {
+    let approval = tool.approval!;
+    let until = time.now() + approval.within.inMilliseconds();
+    let limit = timeLimit(plan);
+
+    if limit > 0 && state.started + limit < until {
+        until = state.started + limit;
+    }
+
+    if plan.trace != Trace.Off {
+        let input = if plan.trace == Trace.Content { call.input } else { json.object().done() };
+        trace.emit(ApprovalRequest { call: call.id, tool: tool.name, input: input, until: until });
+    }
+
+    while true {
+        let remaining = until - time.now();
+
+        if remaining <= 0 {
+            break;
+        }
+
+        let reply = wait match {
+            case let given = approval.inbox.receive(): given;
+            case time.after(remaining.milliseconds()): null;
+        };
+
+        if reply == null {
+            break;
+        }
+
+        let given = reply;
+
+        // An answer to another call approves nothing here.
+        if given.call != call.id {
+            continue;
+        }
+
+        if given.approve {
+            state.reviews.push(Reviewed {
+                call: call.id,
+                tool: tool.name,
+                decision: Decision.Approved,
+                note: given.note,
+                by: given.by,
+            });
+
+            return null;
+        }
+
+        state.reviews.push(Reviewed {
+            call: call.id,
+            tool: tool.name,
+            decision: Decision.Denied,
+            note: given.note,
+            by: given.by,
+        });
+
+        let because = if given.note == "" { "" } else { ": ${given.note}" };
+        return "the reviewer declined${because}";
+    }
+
+    state.reviews.push(Reviewed { call: call.id, tool: tool.name, decision: Decision.Expired });
+    return "no reviewer answered in time";
+}

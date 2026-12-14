@@ -46,7 +46,9 @@ const flowUsage = `Usage:
                               mysql://user:pass@host/db. --hosts are the names it is
                               reached by from elsewhere. --public-url (or QOQI_PUBLIC_URL)
                               is where providers reach it, behind a proxy: the addresses
-                              inboxes give with url start there. Its console is at its address
+                              inboxes give with url start there. Its console is at its address.
+                              QOQI_ADMIN_PASSWORD_FILE sets the first admin password
+                              from a file when the console has no users
   qoqi deploy <program or folder> [--dry] [--watch]
                               A new version to the daemon, served at once: what runs ends
                               its turn, an instance that waits moves to it at once when it
@@ -397,7 +399,10 @@ func flowServe(options map[string]string) {
 	if n, err := strconv.Atoi(options["workers"]); err == nil && n > 0 {
 		workers = n
 	}
-	out := &lockedOut{w: io.MultiWriter(os.Stdout, logs("flows.log"))}
+	var out io.Writer = io.Discard
+	if os.Getenv("QOQI_LOG_OUTPUT") != "0" {
+		out = &lockedOut{w: io.MultiWriter(os.Stdout, logs("flows.log"))}
+	}
 
 	// The daemon serves what was deployed to the store: each program on
 	// tables named after it
@@ -407,7 +412,7 @@ func flowServe(options map[string]string) {
 	}
 	daemon.Log = say
 	daemon.Open = func(name string) (flowrt.Store, error) {
-		program, err := store.Program(name)
+		program, err := store.DaemonProgram(name)
 		if err != nil {
 			return nil, err
 		}
@@ -445,7 +450,8 @@ func flowServe(options map[string]string) {
 	if daemon.Token, err = flowd.HomeToken(home); err != nil {
 		fatal(err)
 	}
-	madeAdmin, err := daemon.Keep.EnsureAdmin(time.Now().UnixMilli())
+	passwordFile := os.Getenv("QOQI_ADMIN_PASSWORD_FILE")
+	madeAdmin, err := daemon.Keep.EnsureAdminFromFile(time.Now().UnixMilli(), passwordFile)
 	if err != nil {
 		fatal(err)
 	}
@@ -487,7 +493,9 @@ func flowServe(options map[string]string) {
 	} else if len(daemon.Held()) == 0 {
 		sayf("no program yet: qoqi deploy <program> gives it one")
 	}
-	if madeAdmin {
+	if madeAdmin && passwordFile != "" {
+		sayf("the console is at %s: sign in as admin with the configured initial password and choose another", address.URL)
+	} else if madeAdmin {
 		sayf("the console is at %s: sign in as admin, password admin, and choose another", address.URL)
 	}
 	if err := daemon.Run(ctx, 50*time.Millisecond); err != nil {

@@ -117,6 +117,8 @@ The natives that wait are compiled as functions that can suspend (`wasmrt.Waits`
 
 ### Flows
 
+A step keeps its function index and metadata when passed as a value. Its WebAssembly table slot leads to a generated helper that uses the same step dispatch as a direct call. The named export still leads to the body, which lets the runtime execute a scheduled attempt without dispatching it again.
+
 A call of a step asks the host first (`$step_ask`): the `OnStep` hook may answer it, with what the step returned once, or have the program call it. The hook may wait for the step to come back, or for the clock, on its goroutine. `stage name;` tells the `OnStage` hook (`$stage`), with the variables alive there; `StartAtStage` makes the frame the function has at that call (the generator says where each variable is, `wasmgen.StageInfo`) and rewinds it. A step runs in a task of its own (`RunStep`); in the newest version, when it has the step as it was, in a machine of that module. The runtime of flows is handed values of Go (`core.Value`), copied out of the machine's memory (`Machine.Out`).
 
 `flowrt/wasm.go` gives the runtime of flows its machines. A version of a program is its IR (`internal/program`: the IR encoded as `qoqi.ir/1`, its manifest, the lines of source its places name), which is what is deployed and kept in the store; its fingerprint is the hash of its code. The module of a version is made of its IR where it runs, once (`wasmrt.ModuleOf`, kept with the program and, by fingerprint, for the few versions made last); a deploy compiles it first (`flowrt.Prepare`), and a program this daemon cannot compile is refused.

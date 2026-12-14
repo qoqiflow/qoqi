@@ -35,8 +35,9 @@ type SQL struct {
 	kind sqldb.Kind
 	// prefix is put before the names of its tables: each program a
 	// daemon serves from a folder has tables of its own in one database
-	prefix string
-	owner  bool // whether closing it closes the database
+	prefix      string
+	globalNames bool // daemon API addresses instances across programs
+	owner       bool // whether closing it closes the database
 	// holder names the daemon, among those that share the store, that
 	// runs its instances under their leases; "" for a store one process
 	// has alone
@@ -91,6 +92,61 @@ func (s *SQL) Program(name string) (*SQL, error) {
 		return nil, fmt.Errorf("cannot make the tables of %s: %v", name, err)
 	}
 	return program, nil
+}
+
+// ErrNameOwned indicates a conflicting name across daemon programs.
+var ErrNameOwned = errors.New("instance name belongs to another program")
+
+// DaemonProgram opts into the daemon's shared namespace. Standalone
+// runtimes retain independent namespaces on the same database.
+func (s *SQL) DaemonProgram(name string) (*SQL, error) {
+	p, err := s.Program(name)
+	if err != nil || s.kind != sqldb.SQLite {
+		return p, err
+	}
+	err = p.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS qoqi_instance_names (id TEXT PRIMARY KEY, owner TEXT NOT NULL)"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(p.q("INSERT OR IGNORE INTO qoqi_instance_names(id, owner) SELECT id, ? FROM instances"), p.prefix); err != nil {
+			return err
+		}
+		var id string
+		err := tx.QueryRow(p.q("SELECT i.id FROM instances i JOIN qoqi_instance_names n ON i.id=n.id WHERE n.owner<>? LIMIT 1"), p.prefix).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %s, resolve duplicates before serving %s", ErrNameOwned, id, name)
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.globalNames = true
+	return p, nil
+}
+
+func (s *SQL) claimName(tx *sql.Tx, id string) error {
+	if !s.globalNames {
+		return nil
+	}
+	r, err := tx.Exec("INSERT OR IGNORE INTO qoqi_instance_names(id,owner) VALUES(?,?)", id, s.prefix)
+	if err != nil {
+		return err
+	}
+	if n, err := r.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	var owner string
+	if err := tx.QueryRow("SELECT owner FROM qoqi_instance_names WHERE id=?", id).Scan(&owner); err != nil {
+		return err
+	}
+	if owner != s.prefix {
+		return ErrNameOwned
+	}
+	return nil
 }
 
 // TablesOf is what the names of a program's tables start with: its name
@@ -377,27 +433,29 @@ func (s *SQL) write() error {
 
 // row is the part of an instance kept as JSON.
 type row struct {
-	Birth    string           `json:"birth"`
-	Fields   json.RawMessage  `json:"fields"`
-	State    json.RawMessage  `json:"state,omitempty"`
-	Counts   map[string]int   `json:"counts,omitempty"`
-	Tries    map[string]int   `json:"tries,omitempty"`
-	Retried  map[string]int64 `json:"retried,omitempty"`
-	Working  map[string]int64 `json:"working,omitempty"`
-	Result   json.RawMessage  `json:"result,omitempty"`
-	Stopped  string           `json:"stopped,omitempty"`
-	Phase    string           `json:"phase,omitempty"`
-	Undos    []core.Undo      `json:"undos,omitempty"`
-	Parent   string           `json:"parent,omitempty"`
-	Children []string         `json:"children,omitempty"`
-	Awaits   []string         `json:"awaits,omitempty"`
-	Pass     int              `json:"pass,omitempty"`
-	Version  string           `json:"version,omitempty"`
-	Taken    bool             `json:"cancelTaken,omitempty"`
-	Found    []string         `json:"found,omitempty"`
-	Replay   bool             `json:"replaying,omitempty"`
-	Ended    string           `json:"ended,omitempty"`
-	AtStage  *AtStage         `json:"atStage,omitempty"`
+	Started   int64            `json:"started,omitempty"`
+	Birth     string           `json:"birth"`
+	Fields    json.RawMessage  `json:"fields"`
+	State     json.RawMessage  `json:"state,omitempty"`
+	Counts    map[string]int   `json:"counts,omitempty"`
+	Tries     map[string]int   `json:"tries,omitempty"`
+	Retried   map[string]int64 `json:"retried,omitempty"`
+	Working   map[string]int64 `json:"working,omitempty"`
+	Result    json.RawMessage  `json:"result,omitempty"`
+	Stopped   string           `json:"stopped,omitempty"`
+	Phase     string           `json:"phase,omitempty"`
+	Undos     []core.Undo      `json:"undos,omitempty"`
+	Parent    string           `json:"parent,omitempty"`
+	Children  []string         `json:"children,omitempty"`
+	Awaits    []string         `json:"awaits,omitempty"`
+	Pass      int              `json:"pass,omitempty"`
+	LastStage string           `json:"lastStage,omitempty"`
+	Version   string           `json:"version,omitempty"`
+	Taken     bool             `json:"cancelTaken,omitempty"`
+	Found     []string         `json:"found,omitempty"`
+	Replay    bool             `json:"replaying,omitempty"`
+	Ended     string           `json:"ended,omitempty"`
+	AtStage   *AtStage         `json:"atStage,omitempty"`
 	// Absent from what was written before values drawn were kept: such
 	// an instance is replayed with the time and random numbers new
 	Drawn  map[string][]core.Drawn `json:"drawn,omitempty"`
@@ -405,7 +463,7 @@ type row struct {
 }
 
 func rowOf(inst *Instance) (string, error) {
-	r := row{Birth: inst.Birth, Fields: inst.Fields, State: inst.State, Counts: inst.Counts, Tries: inst.Tries, Retried: inst.Retried, Working: inst.Working, Result: inst.Result, Stopped: inst.Stopped, Phase: inst.Phase, Undos: inst.Undos, Parent: inst.Parent, Children: inst.Children, Awaits: inst.Awaits, Pass: inst.Pass, AtStage: inst.AtStage, Version: inst.Version, Replay: inst.Replaying, Found: inst.Found, Ended: inst.Ended, Taken: inst.CancelTaken, Drawn: inst.Drawn, Giving: inst.Giving}
+	r := row{Started: inst.Started, Birth: inst.Birth, Fields: inst.Fields, State: inst.State, Counts: inst.Counts, Tries: inst.Tries, Retried: inst.Retried, Working: inst.Working, Result: inst.Result, Stopped: inst.Stopped, Phase: inst.Phase, Undos: inst.Undos, Parent: inst.Parent, Children: inst.Children, Awaits: inst.Awaits, Pass: inst.Pass, LastStage: inst.LastStage, AtStage: inst.AtStage, Version: inst.Version, Replay: inst.Replaying, Found: inst.Found, Ended: inst.Ended, Taken: inst.CancelTaken, Drawn: inst.Drawn, Giving: inst.Giving}
 	data, err := json.Marshal(r)
 	return string(data), err
 }
@@ -416,9 +474,9 @@ func instanceOf(id, flow, status string, wakeAt int64, data, cancel string) (*In
 		return nil, fmt.Errorf("instance %s: %v", id, err)
 	}
 	return &Instance{
-		ID: id, Birth: r.Birth, Flow: flow, Status: Status(status), WakeAt: wakeAt,
+		ID: id, Started: r.Started, Birth: r.Birth, Flow: flow, Status: Status(status), WakeAt: wakeAt,
 		Fields: r.Fields, State: r.State, Counts: r.Counts, Tries: r.Tries, Retried: r.Retried, Working: r.Working,
-		Result: r.Result, Stopped: r.Stopped, Phase: r.Phase, Undos: r.Undos, Cancel: cancel, Parent: r.Parent, Children: r.Children, Awaits: r.Awaits, Pass: r.Pass, AtStage: r.AtStage, Version: r.Version, Replaying: r.Replay, Found: r.Found, Ended: r.Ended, CancelTaken: r.Taken, Drawn: r.Drawn, Giving: r.Giving,
+		Result: r.Result, Stopped: r.Stopped, Phase: r.Phase, Undos: r.Undos, Cancel: cancel, Parent: r.Parent, Children: r.Children, Awaits: r.Awaits, Pass: r.Pass, LastStage: r.LastStage, AtStage: r.AtStage, Version: r.Version, Replaying: r.Replay, Found: r.Found, Ended: r.Ended, CancelTaken: r.Taken, Drawn: r.Drawn, Giving: r.Giving,
 	}, nil
 }
 
@@ -433,8 +491,19 @@ func (s *SQL) Create(inst *Instance) (bool, *Instance, error) {
 	if err != nil {
 		return false, nil, err
 	}
-	n, err := s.exec(s.q(`INSERT INTO instances (id, flow, status, wake_at, row, changed) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`),
-		inst.ID, inst.Flow, string(inst.Status), inst.WakeAt, data, changeStamp())
+	var n int64
+	err = s.tx(func(tx *sql.Tx) error {
+		if err := s.claimName(tx, inst.ID); err != nil {
+			return err
+		}
+		res, err := tx.Exec(s.q(`INSERT INTO instances (id, flow, status, wake_at, row, changed) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`),
+			inst.ID, inst.Flow, string(inst.Status), inst.WakeAt, data, changeStamp())
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
 	if err != nil {
 		return false, nil, err
 	}
@@ -462,6 +531,10 @@ func (s *SQL) Save(inst *Instance) error {
 	}
 	return s.tx(func(tx *sql.Tx) error {
 		if err := s.stillHeld(tx, inst.ID, time.Now().UnixMilli()); err != nil {
+			return err
+		}
+		// Save also accepts a newly created instance in the storage API.
+		if err := s.claimName(tx, inst.ID); err != nil {
 			return err
 		}
 		// A cancellation asked while it ran makes one that sleeps or
@@ -513,6 +586,9 @@ func (s *SQL) Save(inst *Instance) error {
 // fails the save, if the instance took it for its child: taken up again
 // from its last write, it finds the name taken.
 func (s *SQL) makeStarted(tx *sql.Tx, by string, child *Instance) error {
+	if err := s.claimName(tx, child.ID); err != nil {
+		return err
+	}
 	data, err := rowOf(child)
 	if err != nil {
 		return err
@@ -732,12 +808,19 @@ func (s *SQL) Keys(prefix string) []string {
 }
 
 func (s *SQL) List(flow string, status Status) []*Instance {
+	list, _ := s.Inventory(flow, status)
+	return list
+}
+
+// Inventory returns a complete read or an error. Version changes must
+// never infer that an unreadable instance has already ended.
+func (s *SQL) Inventory(flow string, status Status) ([]*Instance, error) {
 	rows, err := s.db.Query(s.q(`SELECT id, flow, status, wake_at, row, cancel FROM instances
 		WHERE (? = '' OR flow = ?) AND (? = '' OR status = ?) ORDER BY id`), flow, flow, string(status), string(status))
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return instancesOf(rows)
+	return readInstances(rows)
 }
 
 // ChangedSince gives the instances written since a moment, by the index
@@ -761,19 +844,28 @@ const changedSince = `SELECT id, flow, status, wake_at, row, cancel FROM instanc
 
 // instancesOf reads the instances of a query of List or ChangedSince.
 func instancesOf(rows *sql.Rows) []*Instance {
+	out, _ := readInstances(rows)
+	return out
+}
+func readInstances(rows *sql.Rows) ([]*Instance, error) {
 	defer rows.Close()
-	var out []*Instance
+	out := []*Instance{}
 	for rows.Next() {
 		var id, f, st, data, cancel string
 		var wakeAt int64
-		if rows.Scan(&id, &f, &st, &wakeAt, &data, &cancel) != nil {
-			continue
+		if err := rows.Scan(&id, &f, &st, &wakeAt, &data, &cancel); err != nil {
+			return nil, err
 		}
-		if inst, err := instanceOf(id, f, st, wakeAt, data, cancel); err == nil {
-			out = append(out, inst)
+		inst, err := instanceOf(id, f, st, wakeAt, data, cancel)
+		if err != nil {
+			return nil, fmt.Errorf("reading instance %q: %w", id, err)
 		}
+		out = append(out, inst)
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *SQL) PutVersion(fingerprint string, bytecode []byte) error {
@@ -952,22 +1044,42 @@ func untilTaken(inst *Instance) string {
 
 // PutDeployment keeps a deploy of a program, after those before it.
 func (s *SQL) PutDeployment(d Deployed) (int64, error) {
-	var seq int64
+	seqs, err := s.PutDeployments([]Deployed{d})
+	if err != nil {
+		return 0, err
+	}
+	return seqs[0], nil
+}
+
+// PutDeployments commits the complete batch before activation.
+func (s *SQL) PutDeployments(ds []Deployed) ([]int64, error) {
+	seqs := make([]int64, len(ds))
 	err := s.tx(func(tx *sql.Tx) error {
-		query := `INSERT INTO deploys (name, version, at, package, lock, report) VALUES (?, ?, ?, ?, ?, ?)`
-		args := []any{d.Name, d.Version, d.At, d.Package, string(d.Lock), string(d.Report)}
-		if s.kind == sqldb.Postgres {
-			// Postgres says the number it gave only when asked
-			return tx.QueryRow(s.q(query+` RETURNING seq`), args...).Scan(&seq)
+		for i, d := range ds {
+			query := `INSERT INTO deploys (name, version, at, package, lock, report) VALUES (?, ?, ?, ?, ?, ?)`
+			args := []any{d.Name, d.Version, d.At, d.Package, string(d.Lock), string(d.Report)}
+			if s.kind == sqldb.Postgres {
+				// Postgres says the number it gave only when asked
+				if err := tx.QueryRow(s.q(query+` RETURNING seq`), args...).Scan(&seqs[i]); err != nil {
+					return err
+				}
+				continue
+			}
+			result, err := tx.Exec(s.q(query), args...)
+			if err != nil {
+				return err
+			}
+			seqs[i], err = result.LastInsertId()
+			if err != nil {
+				return err
+			}
 		}
-		result, err := tx.Exec(s.q(query), args...)
-		if err != nil {
-			return err
-		}
-		seq, err = result.LastInsertId()
-		return err
+		return nil
 	})
-	return seq, err
+	if err != nil {
+		return nil, err
+	}
+	return seqs, nil
 }
 
 // Deployments are the last deploy of each program, by name.

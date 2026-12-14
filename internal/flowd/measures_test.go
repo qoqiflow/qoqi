@@ -10,6 +10,7 @@ import (
 
 const measured = `import std.flow;
 import std.flow.{Flow};
+import std.trace;
 
 struct Paid { cents: Int; }
 
@@ -22,8 +23,10 @@ impl Flow<String> for Paid {
 }
 
 step fn charge(cents: Int, region: String) {
-    flow.measure("shop.revenue", cents.toFloat() / 100.0, "USD", {"region": region});
-    flow.measure("shop.charges", 1.0);
+    trace.withAttributes({"region": region}, fn() {
+        trace.measure("shop.revenue", cents.toFloat() / 100.0, "USD", region);
+    });
+    trace.measure("shop.charges", 1.0, "", region);
 }
 
 fn main() {}
@@ -32,6 +35,7 @@ fn main() {}
 // Another program, that notes a measure of the same name: its own
 const tilled = `import std.flow;
 import std.flow.{Flow, Per};
+import std.trace;
 
 struct Rung { times: Int; }
 
@@ -42,15 +46,15 @@ impl Flow<Float> for Rung {
 }
 
 step fn ring(times: Int) -> Float {
-    flow.measure("shop.charges", times.toFloat());
-    return flow.total("shop.charges", Per.Day);
+    trace.measure("shop.charges", times.toFloat());
+    return trace.total("shop.charges", Per.Day.length());
 }
 
 fn main() {}
 `
 
-// What steps measure is in the console, by program, by day and by
-// attributes; flow.total adds up those of its own program.
+// What steps trace with trace.measure is in the console, by program, by
+// day and by attributes; trace.total adds up those of its own program.
 func TestMeasuresInTheConsole(t *testing.T) {
 	d, server := kept(t)
 	body, _ := json.Marshal(map[string]string{"text": measured})
@@ -96,7 +100,7 @@ func TestMeasuresInTheConsole(t *testing.T) {
 		t.Fatalf("start: %d %s", status, said)
 	}
 	if _, result := call(t, d, server, "GET", "/api/instances/r/result?wait=10s", ""); !strings.Contains(result, "10") || strings.Contains(result, "14") {
-		t.Errorf("expected flow.total to add up the measures of till alone, 10: %s", result)
+		t.Errorf("expected trace.total to add up the measures of till alone, 10: %s", result)
 	}
 	_, said := call(t, d, server, "GET", "/api/measures?days=3", "")
 	got = flowd.Measures{}

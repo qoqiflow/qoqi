@@ -48,8 +48,20 @@ impl Flow<Decision> for Expense {
 
 `stage name;` is a named place in `run`. When an instance passes it, a newer version of its flow exists, and `run` is its only task alive, it goes on in the newer version, from the same stage.
 
-*   A stage is written in `run` itself, not in a function it calls, and each has its own name (`F0005`); not inside a `defer` (`F0002`).
+*   A stage belongs to `run` or a free function it calls directly. Every stage must have a unique name in the expanded flow (`F0005`). A stage inside a `defer` is an error (`F0002`).
 *   A loop of `run` that waits with no stage in it is warned of (`W0011`): such an instance keeps everything it did since it started, and moves to a new version only by being played again from its start, all of it.
+
+A library can own a checkpoint. Call its function as a complete statement, a `let` initializer or the value of a `return`. Helpers can call other helpers the same way. You can also keep the stage in the flow itself. The [support example](../../examples/agent/support.qi) uses `stage turn;` before building its tools and calling the model on each pass.
+
+```qoqi
+fn pause<T>(value: T) -> T {
+    stage pending;
+    wait time.after(1.seconds());
+    return value;
+}
+```
+
+In `run`, write `let answer = pause(42);` and use `answer` on the next line. The compiler places the helper in the same resumable frame. A return from the helper continues at its caller. The lock includes both the caller's variables and the helper's parameters and locals under prefixed names. Keep them serializable and rebuild callbacks after the stage. Closures, recursion and nested expressions such as `1 + pause(42)` cannot host a staged call. Calling the same staged helper twice at different sites would repeat its stage name. A loop can pass the same site repeatedly.
 
 Code changed before a stage has run already, and changing it never breaks an instance at the stage. Only what is still to run matters.
 

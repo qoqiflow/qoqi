@@ -462,7 +462,7 @@ func (m *Memory) ChangedSince(since int64) []*Instance {
 func (m *Memory) List(flow string, status Status) []*Instance {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []*Instance
+	out := []*Instance{}
 	for _, id := range sortedIDs(m.instances) {
 		inst := m.instances[id]
 		if (flow == "" || inst.Flow == flow) && (status == "" || inst.Status == status) {
@@ -660,10 +660,22 @@ type Deployments interface {
 func (m *Memory) PutDeployment(d Deployed) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.appendDeployment(d), nil
+}
+func (m *Memory) PutDeployments(ds []Deployed) ([]int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seqs := make([]int64, len(ds))
+	for i, d := range ds {
+		seqs[i] = m.appendDeployment(d)
+	}
+	return seqs, nil
+}
+func (m *Memory) appendDeployment(d Deployed) int64 {
 	d.Seq = int64(len(m.deployed) + 1)
 	d.Package = append([]byte(nil), d.Package...)
 	m.deployed = append(m.deployed, d)
-	return d.Seq, nil
+	return d.Seq
 }
 
 func (m *Memory) Deployments() ([]Deployed, error) {

@@ -69,7 +69,7 @@ test-e2e:
 	@$(GO) test -timeout $(TEST_TIMEOUT) ./test/e2e ./test/fuzz ./test/bench ./test/deploy
 
 test-race:
-	@$(GO) test -race -timeout 900s ./internal/wasmrt ./internal/natives ./internal/stdlib ./internal/memguard ./internal/flowrt ./internal/flowtest ./internal/flowd ./pkg/... ./test/e2e
+	@$(GO) test -race -timeout 900s ./internal/wasmrt ./internal/natives ./internal/stdlib ./internal/memguard ./internal/flowrt ./internal/flowtest ./internal/flowd ./pkg/... ./test/e2e ./test/fuzz
 
 test: test-unit test-e2e
 
@@ -84,7 +84,7 @@ FUZZ_TIME := 60s
 
 fuzz:
 	@$(GO) test ./test/fuzz -run '^$$' -fuzz FuzzSource -fuzztime $(FUZZ_TIME) -parallel 4 -timeout 900s
-	@$(GO) test ./test/fuzz -run '^$$' -fuzz FuzzBytecode -fuzztime $(FUZZ_TIME) -parallel 4 -timeout 900s
+	@$(GO) test ./test/fuzz -run '^$$' -fuzz FuzzProgram -fuzztime $(FUZZ_TIME) -parallel 4 -timeout 900s
 
 # qoqi.dev: the landing page, and the documentation made from docs/ by
 # website/, a module of its own. Its links are checked as it is built.

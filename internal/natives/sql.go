@@ -94,6 +94,28 @@ func (s *sqlState) forget(id int64) {
 	delete(s.handles, id)
 }
 
+// AbortStoreTxs releases store transactions of steps interrupted before
+// the runtime could take their answers. Never replay a SQLite log here.
+func (c *Context) AbortStoreTxs() {
+	s := c.sqlState
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	var pending []*sql.Tx
+	for step, id := range s.steps {
+		if h := s.handles[id]; h != nil && h.tx != nil {
+			pending = append(pending, h.tx)
+		}
+		delete(s.steps, step)
+		delete(s.handles, id)
+	}
+	s.mu.Unlock()
+	for _, tx := range pending {
+		tx.Rollback()
+	}
+}
+
 // TakeStoreTx gives the transaction the step of a key opened with
 // flow.store(), nil if it opened none, and forgets it: the runtime
 // commits it with what the step gave, or rolls it back. ended says the

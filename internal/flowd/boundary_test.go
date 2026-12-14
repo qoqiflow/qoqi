@@ -136,6 +136,45 @@ func TestAnAnswerReadAgainstItsStep(t *testing.T) {
 	}
 }
 
+func TestGenericStepSchema(t *testing.T) {
+	errs := lerrors.NewHandler()
+	result := compiler.Compile(`
+import std.flow.{Flow};
+step fn keep<T>(value: T) -> T { return value; }
+struct Example {}
+impl Flow<String> for Example {
+    fn run() -> String { let i = keep(42); return keep("${i}"); }
+}
+fn main() {}
+`, "example.qi", errs)
+	if result.Program == nil {
+		t.Fatal(errs.Diagnostics)
+	}
+	steps := flowd.SchemaOf("example.qi", result.DeploymentAST(), nil).Steps
+	if len(steps) != 2 || steps[0].Name != "keep$Int" || steps[0].Params[0].Type.Text != "Int" || steps[1].Name != "keep$String" || steps[1].Returns.Text != "String" {
+		t.Fatalf("unexpected schema: %+v", steps)
+	}
+}
+
+func TestLibraryRecordKeepsTypeWhenStartingFlow(t *testing.T) {
+	errs := lerrors.NewHandler()
+	result := compiler.Compile(`
+import std.flow.{Flow};
+import std.agent.{Limits};
+struct Example { limits: Limits; }
+impl Flow<Int> for Example { fn run() -> Int { return self.limits.turns; } }
+fn main() {}
+`, "example.qi", errs)
+	if result.Program == nil {
+		t.Fatal(errs.Diagnostics)
+	}
+	schema := flowd.SchemaOf("example.qi", result.DeploymentAST(), nil)
+	fields, err := schema.Conform("Example", json.RawMessage(`{"limits":{"turns":6,"calls":8,"outputTokens":100,"elapsedMs":0,"costMicros":0,"totalTokens":0}}`))
+	if err != nil || !strings.Contains(string(fields), "std.agent.Limits") {
+		t.Fatalf("limits need a type for reflection: %v %s", err, fields)
+	}
+}
+
 // An open step carried by a queue is in the schema as the queue sees it:
 // what it is given, the carrier left out, and the queue its call names.
 func TestAnOpenStepByAQueueInTheSchema(t *testing.T) {
@@ -169,7 +208,9 @@ fn main() {}
 			t.Fatalf("unexpected diagnostic:\n%s", d.String())
 		}
 	}
-	schema := flowd.SchemaOf("shop.qi", result.AST, nil)
+	// As a deployment has it: the step known by its own name, not by the
+	// copy for the type of its carrier
+	schema := flowd.SchemaOf("shop.qi", result.DeploymentAST(), nil)
 	s := schema.Step("reserve")
 	if s == nil || !s.Open || s.Queue != "warehouse" || s.Undo != "release" {
 		t.Fatalf("expected reserve open, by warehouse, undone by release, got %+v", s)

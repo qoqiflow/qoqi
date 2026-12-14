@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { AlertCircle, ArrowLeft, Check, Copy, Loader2, Play, Workflow } from 'lucide-react';
@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { FieldRow, initial } from '@/features/instances/fields';
+import { FieldRow, hasInvalidJson, initial } from '@/features/instances/fields';
 import { StatusBadge } from '@/components/status';
 import { api, ApiError } from '@/lib/api';
 import { useProgram } from '@/lib/queries';
@@ -56,17 +56,6 @@ export function LaunchProvider({ children }: { children: ReactNode }) {
       </Dialog>
     </LaunchContext.Provider>
   );
-}
-
-const lastKey = (flow: string) => `qoqi-last:${flow}`;
-
-function remembered(flow: string): Data | undefined {
-  try {
-    const kept = localStorage.getItem(lastKey(flow));
-    return kept ? (JSON.parse(kept) as Data) : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function Launch({ request, close }: { request: LaunchRequest; close: () => void }) {
@@ -170,44 +159,52 @@ function LaunchForm({
 }) {
   const navigate = useNavigate();
   const fresh = useMemo<Data>(() => Object.fromEntries((flow.fields ?? []).map((f) => [f.name, initial(f.type, program)])), [program, flow]);
-  const [fields, setFields] = useState<Data>(() => given ?? remembered(flow.name) ?? fresh);
+  const [fields, setFields] = useState<Data>(() => given ?? fresh);
   const [id, setId] = useState('');
   const [idEdited, setIdEdited] = useState(false);
-  const [check, setCheck] = useState<{ state: 'checking' | 'ok' | 'bad'; message?: string; dry?: DryRun }>({ state: 'checking' });
+  const [validation, setValidation] = useState<{ revision: object; state: 'ok' | 'bad'; message?: string; dry?: DryRun }>();
+  const submitting = useRef(false);
+  const [reset, setReset] = useState(0);
   const [starting, setStarting] = useState(false);
 
+  const invalid = hasInvalidJson(fields);
   const suggested = suggestId(flow.name, fields);
   const name = idEdited ? id : suggested;
 
-  // The daemon checks the fields as they are written
+  const revision = useMemo(() => ({ flow: flow.name, name, fields }), [flow.name, name, fields]);
+  const check = validation?.revision === revision ? validation : { state: 'checking' as const, dry: undefined };
   useEffect(() => {
-    setCheck((c) => ({ ...c, state: 'checking' }));
-    const timer = setTimeout(() => {
-      api
-        .check(flow.name, name, fields)
-        .then((dry) => setCheck({ state: 'ok', dry }))
-        .catch((e: unknown) => setCheck({ state: 'bad', message: e instanceof Error ? e.message : String(e) }));
+    if (invalid) return;
+    let current = true;
+    const timer = setTimeout(async () => {
+      try {
+        const dry = await api.check(revision.flow, revision.name, revision.fields);
+        if (current) setValidation({ revision, state: 'ok', dry });
+      } catch (e) {
+        if (current) setValidation({ revision, state: 'bad', message: e instanceof Error ? e.message : String(e) });
+      }
     }, 250);
-    return () => clearTimeout(timer);
-  }, [flow.name, name, fields]);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [revision, invalid]);
 
   const body = JSON.stringify({ flow: flow.name, ...(name ? { id: name } : {}), fields });
   const start = async () => {
+    if (submitting.current || invalid || check.state !== 'ok') return;
+    submitting.current = true;
     setStarting(true);
     try {
       const { status, data } = await api.start(flow.name, name, fields);
-      try {
-        localStorage.setItem(lastKey(flow.name), JSON.stringify(fields));
-      } catch {
-        // Not remembered: no harm
-      }
       if (status === 200) toast.info(`${data.id} exists already`, { description: 'A start with a name that is taken gives the instance that has it.' });
       else toast.success(`Started ${data.id}`);
       close();
       navigate(`/instances/${encodeURIComponent(data.id)}`);
     } catch (e) {
-      setCheck({ state: 'bad', message: e instanceof ApiError ? e.message : String(e) });
+      toast.error(e instanceof ApiError ? e.message : String(e));
     } finally {
+      submitting.current = false;
       setStarting(false);
     }
   };
@@ -220,7 +217,7 @@ function LaunchForm({
       className="grid max-h-[92vh] grid-rows-[auto_1fr_auto]"
       onSubmit={(e) => {
         e.preventDefault();
-        if (check.state !== 'bad') start();
+        void start();
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -265,7 +262,7 @@ function LaunchForm({
           {(flow.fields ?? []).length === 0 && <p className="text-sm text-muted-foreground">This flow has no fields.</p>}
           {(flow.fields ?? []).map((f) => (
             <FieldRow
-              key={f.name}
+              key={reset + f.name}
               field={f}
               value={(fields as Record<string, Data>)?.[f.name] ?? initial(f.type, program)}
               onChange={(v) => setFields({ ...((fields as Record<string, Data>) ?? {}), [f.name]: v })}
@@ -275,30 +272,36 @@ function LaunchForm({
             />
           ))}
           <div>
-            <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setFields(fresh)}>
+            <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => { setFields(fresh); setReset((n) => n + 1); }}>
               Clear the form
             </Button>
           </div>
         </div>
 
         <aside className="grid content-start gap-4 border-t bg-muted/30 p-5 md:border-t-0 md:border-l">
-          <CheckState check={check} />
-          <Tabs defaultValue="json">
-            <TabsList>
-              <TabsTrigger value="json">JSON</TabsTrigger>
-              <TabsTrigger value="cli">Command</TabsTrigger>
-              <TabsTrigger value="curl">curl</TabsTrigger>
-            </TabsList>
-            <TabsContent value="json">
-              <Snippet text={JSON.stringify(check.dry?.fields ?? fields, null, 2)} note={check.dry ? 'As the program keeps it' : 'As written'} />
-            </TabsContent>
-            <TabsContent value="cli">
-              <Snippet text={command} note="From the folder of the store" />
-            </TabsContent>
-            <TabsContent value="curl">
-              <Snippet text={curl} note="From any program: the API is HTTP and JSON" />
-            </TabsContent>
-          </Tabs>
+          {invalid ? (
+            <p role="alert" className="text-sm text-destructive">Fix the invalid JSON before starting.</p>
+          ) : (
+            <>
+              <CheckState check={check} />
+              <Tabs defaultValue="json">
+                <TabsList>
+                  <TabsTrigger value="json">JSON</TabsTrigger>
+                  <TabsTrigger value="cli">Command</TabsTrigger>
+                  <TabsTrigger value="curl">curl</TabsTrigger>
+                </TabsList>
+                <TabsContent value="json">
+                  <Snippet text={JSON.stringify(check.dry?.fields ?? fields, null, 2)} note={check.dry ? 'As the program keeps it' : 'As written'} />
+                </TabsContent>
+                <TabsContent value="cli">
+                  <Snippet text={command} note="From the folder of the store" />
+                </TabsContent>
+                <TabsContent value="curl">
+                  <Snippet text={curl} note="From any program: the API is HTTP and JSON" />
+                </TabsContent>
+              </Tabs>
+            </>
+          )}
         </aside>
       </div>
 
@@ -310,7 +313,7 @@ function LaunchForm({
           <Button type="button" variant="outline" onClick={close}>
             Close
           </Button>
-          <Button type="submit" disabled={starting || check.state === 'bad'}>
+          <Button type="submit" disabled={starting || invalid || check.state !== 'ok'}>
             {starting ? <Loader2 className="animate-spin" /> : <Play />}
             {check.dry?.taken ? `Open ${name}` : 'Start'}
           </Button>

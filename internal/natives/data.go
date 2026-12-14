@@ -25,14 +25,30 @@ import (
 //	an array              an array
 //	a struct              an object, with "$type": {"$type": "Point", "x": 1}
 //	a value of an enum    the same, its type "Enum.Variant", with "$variant": true
+//	a generic one         kept by the runtime (KeptDataOf), the same with its
+//	                      type arguments: "$of": "Box<Int>"
 //	the index of a dict   {"$index": {"key": position, ...}}
+//	a named function      {"$fn": "support.delivery", "$signature": "fn(Ticket) -> String"}
 //
-// Data holds no functions and no object twice. It is what the runtime of
+// A named function is found again by its name and signature; a function
+// that captures variables is not data. Data holds no object twice. It is what the runtime of
 // flows writes and reads, byte for byte.
 
 // DataOf writes a value as data.
 func DataOf(v Value) ([]byte, error) {
-	out, err := dataOf(v, map[any]bool{})
+	return writeData(v, false)
+}
+
+// KeptDataOf writes a value as data the runtime keeps for itself, the
+// variables of a stage: a value of a generic type with its type
+// arguments, which its methods read back. Without them, a value kept at a
+// stage and taken up by a new version would not know its T.
+func KeptDataOf(v Value) ([]byte, error) {
+	return writeData(v, true)
+}
+
+func writeData(v Value, kept bool) ([]byte, error) {
+	out, err := dataOf(v, map[any]bool{}, kept)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +59,7 @@ func DataOf(v Value) ([]byte, error) {
 // reads it back.
 const maxDataDepth = 10000
 
-func dataOf(v Value, inside map[any]bool) (any, error) {
+func dataOf(v Value, inside map[any]bool, kept bool) (any, error) {
 	switch v := v.(type) {
 	case int64:
 		return v, nil
@@ -72,7 +88,10 @@ func dataOf(v Value, inside map[any]bool) (any, error) {
 		}
 		return v, nil
 	case *Func:
-		return nil, fmt.Errorf("a function is not data")
+		if v.Closure || v.Name == "" {
+			return nil, fmt.Errorf("a function that captures variables is not data: only a named function is")
+		}
+		return ordered{keys: []string{"$fn", "$signature"}, values: map[string]any{"$fn": v.Name, "$signature": v.Signature}}, nil
 	}
 	if inside[v] {
 		return nil, fmt.Errorf("a value that holds itself is not data")
@@ -86,7 +105,7 @@ func dataOf(v Value, inside map[any]bool) (any, error) {
 	case *Array:
 		items := make([]any, 0, len(v.Items))
 		for _, item := range v.Items {
-			d, err := dataOf(item, inside)
+			d, err := dataOf(item, inside, kept)
 			if err != nil {
 				return nil, err
 			}
@@ -98,8 +117,11 @@ func dataOf(v Value, inside map[any]bool) (any, error) {
 		if v.Variant {
 			fields.add("$variant", true)
 		}
+		if kept && v.Of != "" {
+			fields.add("$of", v.Of)
+		}
 		for i, key := range v.Keys {
-			d, err := dataOf(v.Values[i], inside)
+			d, err := dataOf(v.Values[i], inside, kept)
 			if err != nil {
 				return nil, fmt.Errorf("%v, in the field %s of %s", err, key, v.Type)
 			}
@@ -279,8 +301,13 @@ func valueOfData(d any) (Value, error) {
 			}
 			return i, nil
 		}
+		if name, ok := d.values["$fn"].(string); ok {
+			signature, _ := d.values["$signature"].(string)
+			return &Func{Name: name, Signature: signature}, nil
+		}
 		typeName, _ := d.values["$type"].(string)
 		variant, _ := d.values["$variant"].(bool)
+		of, _ := d.values["$of"].(string)
 		// In the order the compiler lays a struct out, by name: an object
 		// made of data has the shape of one the program makes
 		var fields []string
@@ -290,7 +317,7 @@ func valueOfData(d any) (Value, error) {
 			}
 		}
 		sort.Strings(fields)
-		o := &Object{Type: typeName, Variant: variant}
+		o := &Object{Type: typeName, Variant: variant, Of: of}
 		for _, key := range fields {
 			fv, err := valueOfData(d.values[key])
 			if err != nil {

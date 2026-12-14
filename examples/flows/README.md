@@ -79,7 +79,7 @@ $ qoqi start Reminder reminder:1 '{"invoice": {"id": "F-12", "customer": "Awa", 
 $ qoqi send reminder:1 payments '"paid by transfer"' --key pay-1
 ```
 
-What each reminder cost is measured as it is written, as `llm.tokens` and `llm.dollars`, by model: the console's Measures page shows them; the budget in `writer` reads what the last day spent, with `flow.total("llm.dollars", Per.Day)`.
+What each reminder cost is measured as it is written, as `llm.tokens` and `llm.dollars`, by model: the console's Measures page shows them; the budget in `writer` reads what the last day spent, with `trace.total("llm.dollars", Per.Day.length())`.
 
 ## Weeks in a few minutes
 

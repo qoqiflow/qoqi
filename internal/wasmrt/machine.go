@@ -69,6 +69,9 @@ type Config struct {
 	// (Host.Program): a trial of flow.test runs it again.
 	Program *program.Program
 
+	// Flow describes the current instance when the runtime runs one.
+	Flow *core.FlowContext
+
 	// HeapLimit, in bytes; 0 for none.
 	HeapLimit uint64
 
@@ -141,6 +144,8 @@ func compiledOf(ctx context.Context, res *wasmgen.Result) (*compiledProgram, err
 // compiled, and the instances left. It goes with the module: once nothing
 // holds the module, it is closed, and its instances are.
 type ofModule struct {
+	idOnce   sync.Once
+	id       string
 	mu       sync.Mutex
 	compiled *compiledProgram
 	pool     pool
@@ -201,9 +206,10 @@ type Machine struct {
 	protected []int // those where attempt took the failure it keeps
 	sched     *scheduler
 
-	stop     chan struct{} // closed once interrupted
-	stopped  atomic.Bool
-	fuelLeft int64 // the steps the program may still take, past its slice of fuel
+	watchDone chan struct{} // the context observer must release memory before reuse
+	stop      chan struct{} // closed once interrupted
+	stopped   atomic.Bool
+	fuelLeft  int64 // the steps the program may still take, past its slice of fuel
 
 	clock     func() int64
 	wakes     chan *task     // tasks the world is done with (hooks.go)
@@ -250,7 +256,9 @@ func New(ctx context.Context, res *wasmgen.Result, cfg Config) (*Machine, error)
 	m.setGuards()
 	// A context done interrupts the program
 	if ctx.Done() != nil {
+		m.watchDone = make(chan struct{})
 		go func() {
+			defer close(m.watchDone)
 			select {
 			case <-ctx.Done():
 				m.Interrupt()
@@ -384,7 +392,10 @@ func (p *pool) same(at uint32, block []byte) bool {
 		return zeros(block)
 	}
 	start := int(p.offsets[i])
-	return bytes.Equal(block, p.pristine[start:start+len(block)])
+	// The initial heap may end partway through this block. As the
+	// program allocates, the rest of the block grows out of zeros.
+	n := min(len(block), int(p.top-at))
+	return bytes.Equal(block[:n], p.pristine[start:start+n]) && zeros(block[n:])
 }
 
 // restore writes the memory a program starts with over zeros.
@@ -425,7 +436,21 @@ func (m *Machine) Close() {
 			close(m.done)
 		}
 	}
+	// Join the context observer even if both channels are ready so it
+	// cannot outlive this machine.
+	if m.watchDone != nil {
+		<-m.watchDone
+	}
 	m.stopHooks()
+	// A failed turn may have left other steps mid-transaction. A standalone
+	// StartStep (undo or a newer version) still hands its result to the
+	// parent after Close, so only the machine owning the turn cleans up.
+	if m.flow.onStep != nil {
+		m.natives.AbortStoreTxs()
+		for _, remote := range m.flow.remote {
+			remote.AbortStoreTxs()
+		}
+	}
 	printCounts()
 	if m.natives != nil {
 		// What the natives hold of the machine: they may outlive it
@@ -567,6 +592,40 @@ func (m *Machine) frames(trace []int, failing bool) []core.StackFrame {
 	return stack
 }
 
+// copyArrays detaches nested array storage too, preserving shared children
+// and cycles. The work list keeps deeply nested input off the Go stack.
+// Until we return, the newly allocated arrays have no roots in Wasm.
+func (m *Machine) copyArrays(root uint64) uint64 {
+	if kind, _ := m.heapKind(root); kind != tArray {
+		return root
+	} // optional null
+	m.rtCall("rt_inhibit", 1)
+	defer m.rtCall("rt_inhibit", 0)
+	seen := map[uint64]uint64{}
+	var pending []uint64
+	copyOf := func(v uint64) uint64 {
+		if kind, _ := m.heapKind(v); kind != tArray {
+			return v
+		}
+		if copy, ok := seen[v]; ok {
+			return copy
+		}
+		n := m.u32(uint32(v&payloadMask) + 8)
+		seen[v] = m.rtCall("rt_new_array", uint64(n))
+		pending = append(pending, v)
+		return seen[v]
+	}
+	result := copyOf(root)
+	for len(pending) > 0 {
+		v := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for _, item := range m.arrayItems(v) {
+			m.rtCall("rt_push", seen[v], copyOf(item))
+		}
+	}
+	return result
+}
+
 // stringArray makes an array of texts in the program's heap.
 func (m *Machine) stringArray(items []string) uint64 {
 	m.rtCall("rt_inhibit", 1)
@@ -698,6 +757,12 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 			m.rtCall("rt_protect_failed")
 			return nullBits
 		}
+	case "std.trace.publish":
+		return m.publishTrace
+	case "std.trace.totalSince":
+		return m.traceTotal
+	case "std.runtime.snapshot":
+		return m.snapshot
 	case "std.result.callers":
 		return func(args []uint64) uint64 {
 			if m.callers == nil {
@@ -750,6 +815,16 @@ func (m *Machine) hostFunction(name string) func(args []uint64) uint64 {
 			}
 			return args[0] // the value itself
 		}
+	case "__array_ref":
+		return func(args []uint64) uint64 {
+			if kind, _ := m.heapKind(args[0]); kind != tArray {
+				m.fail(kindCode(core.KindCast), "expected an array")
+				return 0
+			}
+			return args[0]
+		}
+	case "__array_copy":
+		return func(args []uint64) uint64 { return m.copyArrays(args[0]) }
 	case "__carry":
 		return func(args []uint64) uint64 {
 			if err := m.caster().carry(args[0], m.stringAt(args[1]), args[2]); err != nil {

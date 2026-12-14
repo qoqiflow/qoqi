@@ -3,8 +3,6 @@ package wasmrt
 import (
 	"fmt"
 	"math"
-	"sync/atomic"
-	"unsafe"
 
 	"github.com/qoqiflow/qoqi/internal/core"
 )
@@ -42,23 +40,26 @@ func (m *Machine) setGuards() {
 	}
 	m.setU32(addrDepth, 0)
 	m.setU32(addrDepthLimit, uint32(depth))
-	m.mem.WriteUint64Le(addrFuel, uint64(m.refuel()))
 	m.setU32(addrStop, 0)
-	if m.stopped.Load() {
-		m.stopFuel()
-	}
+	m.mem.WriteUint64Le(addrFuel, uint64(m.refuel()))
 }
 
 // fuelSlice is how many steps the program takes before it asks for more
 // fuel (refuel): often enough that a garbage collection, which waits for
 // the program's goroutine to come back into Go, never waits long; seldom
 // enough that it costs nothing.
-const fuelSlice = 1 << 18
+const fuelSlice = 1 << 14
 
 // refuel is the next slice of fuel of the program, 0 once it is
 // interrupted or has used up its steps.
 func (m *Machine) refuel() int64 {
-	if m.stopped.Load() || m.fuelLeft <= 0 {
+	if m.stopped.Load() {
+		// Only the execution goroutine can access the module's memory.
+		// A concurrent grow may move the backing buffer during interruption.
+		m.setU32(addrStop, 1)
+		return 0
+	}
+	if m.fuelLeft <= 0 {
 		return 0
 	}
 	take := min(m.fuelLeft, fuelSlice)
@@ -66,30 +67,12 @@ func (m *Machine) refuel() int64 {
 	return take
 }
 
-// Interrupt stops the program: where it runs, at its next call or turn of
-// a loop; where it waits, at once. Nothing it does catches that. It may be
-// called from any goroutine.
+// Interrupt wakes an idle machine immediately. A running machine sees
+// the request at its next fuel check or scheduler turn.
 func (m *Machine) Interrupt() {
-	if m.stopped.Swap(true) {
-		return
+	if !m.stopped.Swap(true) {
+		close(m.stop)
 	}
-	close(m.stop)
-	m.stopFuel()
-}
-
-// stopFuel empties the fuel of the program, STOP said: what the generated
-// code reads, written as one word while the program may run.
-func (m *Machine) stopFuel() {
-	mem, ok := m.mem.Read(addrStop, 4)
-	if !ok {
-		return
-	}
-	atomic.StoreUint32((*uint32)(unsafe.Pointer(&mem[0])), 1)
-	fuel, ok := m.mem.Read(addrFuel, 8)
-	if !ok {
-		return
-	}
-	atomic.StoreInt64((*int64)(unsafe.Pointer(&fuel[0])), -1)
 }
 
 // interrupted is the failure of a program interrupted while it waited:

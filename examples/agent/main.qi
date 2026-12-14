@@ -1,0 +1,59 @@
+import std.agent;
+import std.flow;
+import std.llm;
+import std.os;
+import std.trace;
+import support;
+
+// A separate, opt-in demo. Only synthetic data goes to the local console.
+struct Lookup {}
+
+fn lookup(_args: Lookup) -> String {
+    return "Delivered today";
+}
+
+fn preview() {
+    let model = llm.script([
+        agent.calls("lookup", Lookup {}),
+        agent.answers(support.Resolution { message: "Your parcel was delivered today." }),
+    ]);
+
+    let assistant = agent.new(model)
+        .instructions("Check delivery before answering.")
+        .tool(lookup, "Read shipment status")
+        .budget(agent.Budget { tokens: 200 })
+        .trace(agent.Trace.Content);
+
+    let outcome: agent.Outcome<support.Resolution> = agent.ask(assistant, "Has my parcel arrived?");
+    println(outcome.answer.expect("resolution").message);
+}
+
+fn main() {
+    if os.args().contains("console") {
+        trace.withConsole(preview);
+        return;
+    }
+
+    let trial = flow.test(support.Support {
+        order: "1042",
+        question: "My parcel is late. Can someone investigate?",
+    });
+
+    // The support desk's application, as the trial has it
+    trial.replace("openCase", fn(order: String, summary: String) -> Result<String, String> {
+        return Ok("case-${order}");
+    });
+
+    trial.go();
+    println("Before approval: ${trial.status()}");
+    trial.send("approvals", agent.approve("case", "reviewer"));
+    let outcome = trial.result().expect("finished");
+
+    for turn in outcome.turns {
+        println("${turn.model}  tools=${turn.tools}  tokens=${turn.usage.input} in, ${turn.usage.output} out");
+    }
+
+    println("Answer: ${outcome.answer.expect("answer").message}");
+    println("Reviews: ${outcome.reviews.map(r -> "${r.tool} ${r.decision} by ${r.by}")}");
+    println("Total: ${outcome.usage.input} in, ${outcome.usage.output} out");
+}

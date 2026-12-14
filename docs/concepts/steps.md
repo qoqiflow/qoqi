@@ -31,7 +31,33 @@ Three things need no step: the clock (`time.now()`), random numbers, and the pro
 
 What a step is given and what it returns must be **data**: numbers, texts, booleans, structs, enums, arrays and dictionaries of those, `Result`, optionals. A task, a channel, a connection or a function means nothing once kept, and the compiler refuses it (`F0004`).
 
-A step called from a step is a plain call.
+A trait is data when every type of the program that implements it is: the value it holds is one of them. `llm.Provider` is, so a `Model.Custom(provider, name)` is kept with the flow like any model. One implementation that holds a function makes the trait not data, and the error names it.
+
+## Generic steps
+
+A local step can take type parameters. The compiler creates a separate step for every concrete signature and checks its arguments and result for data, including nested fields. A generic function can call a generic step.
+
+```qoqi
+step fn keep<T>(value: T) -> Result<T, String> {
+    return Ok(value);
+}
+```
+
+`keep(42)` and `keep<String>("paid")` have distinct identities in the journal and deployment schema. Passing a struct containing a callback fails with `F0004`. A step dispatched with `by queue` still needs a concrete contract for its worker.
+
+## Passing a step as a function
+
+An ordinary function can accept a step as an argument. The step runs when the function calls it. The same rule applies to a function stored in a struct or selected from an array.
+
+```qoqi
+step fn read(i: Int) -> Int { return i + 1; }
+
+fn apply(f: fn(Int) -> Int) -> Int { return f(1); }
+```
+
+In a flow, `apply(read)` records a call to `read` with argument `1`. It uses the same key and retry rules as `read(1)`. A [trial](../guides/testing-flows.md) can replace and count the step by its original name. Calling `apply(read)` from `main` or inside another step runs the body as an ordinary function.
+
+The callback belongs to `apply`. A step's own arguments and result must still be data.
 
 ## Keys
 
@@ -138,12 +164,16 @@ step fn charge(customer: String, cents: Int) -> Result<String, Decline>
 
 ## Measures
 
-A step notes what it used with `flow.measure`: an amount under a name, its unit and what tells amounts apart, as OpenTelemetry has them. It is kept in the step's transaction, so a step run again counts once. `flow.total(name, Per.Day)` adds up what every instance of the program noted over the last hour, day or month; another program the daemon serves counts its own.
+A step traces what it used with `trace.measure`: an amount under a name and its unit, as OpenTelemetry has them; what tells amounts apart, the attributes, comes from the context, given by `trace.withAttributes` around the call. A sample is known by its instance, its name, its unit and its key, so a step run again counts once: give the samples of different steps different keys, `flow.key()` for one per step. `trace.total(name, 1.days())` adds up what every instance of the program traced over that length of time; another program the daemon serves counts its own.
 
 ```qoqi
 step fn charge(order: Order) -> Result<Charge, Decline> {
     let charge = gateway.charge(order.id, order.cents, flow.key())?;
-    flow.measure("shop.revenue", order.cents.toFloat() / 100.0, "USD", {"region": order.region});
+
+    trace.withAttributes({"region": order.region}, fn() {
+        trace.measure("shop.revenue", order.cents.toFloat() / 100.0, "USD", flow.key());
+    });
+
     return Ok(charge);
 }
 ```

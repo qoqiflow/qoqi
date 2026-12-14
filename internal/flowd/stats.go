@@ -1,75 +1,15 @@
 package flowd
 
 import (
-	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
-	"sync"
 	"time"
 )
-
-// What happened, day by day, for the console's pages of activity: each
-// instance as it starts, ends or stops is kept once (keep.go), and the
-// steps that leave are counted, by day, in batches.
 
 // hourLayout is how the hours of the steps are written: in UTC, cut into
 // days where the person reading is, when they are read.
 const hourLayout = "2006-01-02T15"
-
-type stepCounts struct {
-	mu     sync.Mutex
-	counts map[[3]string]int64 // by hour, flow and step
-	kept   time.Time
-}
-
-// countStep counts a step that left, to be kept with the next batch.
-func (d *Daemon) countStep(flow, step string) {
-	if d.Keep == nil {
-		return
-	}
-	c := &d.steps
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.counts == nil {
-		c.counts = map[[3]string]int64{}
-	}
-	c.counts[[3]string{time.Now().UTC().Format(hourLayout), flow, step}]++
-}
-
-// keepSteps writes the counts of the steps, every few seconds, or now.
-func (d *Daemon) keepSteps(now bool) {
-	if d.Keep == nil {
-		return
-	}
-	c := &d.steps
-	c.mu.Lock()
-	if len(c.counts) == 0 || (!now && time.Since(c.kept) < 5*time.Second) {
-		c.mu.Unlock()
-		return
-	}
-	counts := c.counts
-	c.counts, c.kept = nil, time.Now()
-	c.mu.Unlock()
-	for k, n := range counts {
-		if err := d.Keep.CountStep(k[0], k[1], k[2], n); err != nil {
-			fmt.Fprintf(d.Log, "qoqi: the console cannot count the steps: %v\n", err)
-			return
-		}
-	}
-}
-
-func (d *Daemon) keepWhatHappened(happened []Happened) {
-	if d.Keep == nil {
-		return
-	}
-	for _, h := range happened {
-		if err := d.Keep.Record(h); err != nil {
-			fmt.Fprintf(d.Log, "qoqi: the console cannot keep what happened: %v\n", err)
-			return
-		}
-	}
-}
 
 // DayStats is what happened on a day.
 type DayStats struct {
@@ -97,11 +37,12 @@ type FlowStats struct {
 
 // Stats is what the pages of activity show.
 type Stats struct {
-	From  string      `json:"from"`
-	To    string      `json:"to"`
-	Days  []DayStats  `json:"days"`
-	Flows []FlowStats `json:"flows"`
-	Steps []StepRuns  `json:"steps"` // over the whole span, by flow and step, the most first
+	From     string              `json:"from"`
+	To       string              `json:"to"`
+	Days     []DayStats          `json:"days"`
+	Flows    []FlowStats         `json:"flows"`
+	Steps    []StepRuns          `json:"steps"` // over the whole span, by flow and step, the most first
+	Measures []TraceMeasureStats `json:"measures"`
 	// Hours are the starts by day of the week (0 is Sunday) and hour
 	Hours [7][24]int `json:"hours"`
 }
@@ -238,5 +179,10 @@ func (d *Daemon) stats(w http.ResponseWriter, r *http.Request) {
 		}
 		return stats.Steps[i].Flow+stats.Steps[i].Step < stats.Steps[j].Flow+stats.Steps[j].Step
 	})
+	stats.Measures, err = d.Keep.measures(first.UnixMilli(), today.AddDate(0, 0, 1).UnixMilli(), flow)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "keep", err.Error())
+		return
+	}
 	answer(w, http.StatusOK, stats)
 }

@@ -49,6 +49,8 @@ func (d *Daemon) hook(w http.ResponseWriter, r *http.Request) {
 		key = r.Header.Get("Webhook-Id")
 	}
 
+	d.deploying.RLock()
+	defer d.deploying.RUnlock()
 	for _, p := range d.programs() {
 		if token == "" || strings.Contains(token, "/") {
 			break
@@ -64,11 +66,22 @@ func (d *Daemon) hook(w http.ResponseWriter, r *http.Request) {
 		message := body
 		if raw {
 			message = flowrt.RequestMessage(headersOf(r), queryOf(r), string(body))
-		} else if schema := d.schema(); schema != nil {
-			// Written as a person writes it: typed from the program
-			if message, err = schema.ConformMessage(flow, hook.Inbox, body); err != nil {
-				fail(w, http.StatusBadRequest, "message", err.Error())
+		} else {
+			inst, ok, err := p.Runtime.Store.Get(hook.Instance)
+			if err != nil || !ok {
+				fail(w, http.StatusServiceUnavailable, "store", "cannot read the instance of the inbox")
 				return
+			}
+			schema, err := d.schemaAt(p.Runtime, inst.Version)
+			if err != nil {
+				fail(w, http.StatusServiceUnavailable, "schema", err.Error())
+				return
+			}
+			if schema != nil {
+				if message, err = schema.ConformMessage(flow, hook.Inbox, body); err != nil {
+					fail(w, http.StatusBadRequest, "message", err.Error())
+					return
+				}
 			}
 		}
 		already, err := p.Runtime.Call(token, key, message)
@@ -76,6 +89,7 @@ func (d *Daemon) hook(w http.ResponseWriter, r *http.Request) {
 		case err == nil && already:
 			answer(w, http.StatusAccepted, map[string]string{"received": "already"})
 		case err == nil:
+			d.note(hook.Instance, "message", hook.Inbox, "")
 			d.poke()
 			answer(w, http.StatusAccepted, map[string]string{"received": "delivered"})
 		case errors.Is(err, flowrt.ErrEnded):

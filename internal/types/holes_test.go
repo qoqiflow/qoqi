@@ -102,6 +102,9 @@ struct Node { v: Int; }
 fn f(n: Node?) -> Int { let panic = fn(s: String) { }; if n == null { panic("x"); } return n.v; }`, "nothing may be named so"},
 		{"T7: ...a parameter", `
 fn f(panic: fn(String)) -> Int { return 1; }`, "nothing may be named so"},
+		{"structural array mutation", `fn f(b: Any) { if b is [Any] { b[0] = "hello"; } }`, "cannot change a temporary array"},
+		{"structural array compound assignment", `fn f(b: Any) { if b is [Int] { b[0] += 1; } }`, "cannot change a temporary array"},
+		{"structural array field", `struct S { v:Any; } fn f(s:S) { if s.v is [Any] { s.v[0] = "hello"; } }`, "cannot change a temporary array"},
 		{"T9: a cast to an array of something, kept", `
 fn f(e: Any) -> Int { let xs = e as [Int]; return xs[0]; }`, "kept or changed"},
 		{"T9: ...or of a generic struct", `

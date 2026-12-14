@@ -67,6 +67,7 @@ export interface Line {
 }
 
 export interface Detail extends View {
+  pinnedSchema?: Program;
   tasks: Place[];
   kept: Kept[];
   tries?: Record<string, number>;
@@ -179,7 +180,8 @@ export interface Source {
 }
 
 export interface Event {
-  kind: 'instance' | 'step' | 'output' | 'deploy';
+  session?: string;
+  kind: string;
   at: string;
   id?: string;
   instance?: View;
@@ -265,6 +267,8 @@ export interface AuthState {
 
 /** A person's choices of the pages, kept by the daemon. */
 export interface Prefs {
+  runViews?: { name: string; query: string }[];
+  runColumns?: string[];
   density?: 'comfortable' | 'compact';
   editorFontSize?: number;
   editorWrap?: boolean;
@@ -387,6 +391,7 @@ export interface Stats {
   days: DayStats[];
   flows: FlowStats[];
   steps: StepRuns[];
+  measures: { name: string; unit: string; samples: number; total: number }[];
   hours: number[][];
 }
 
@@ -401,7 +406,7 @@ export interface MeasureSeries {
   count: number;
 }
 
-/** A measure the steps noted with flow.measure, over the days asked. */
+/** A measure the steps traced with trace.measure, over the days asked. */
 export interface MeasureStats {
   name: string;
   unit: string;
@@ -458,4 +463,55 @@ export interface Trial {
   calls: Record<string, number>;
   replaced: Record<string, Data>;
   said: string[];
+}
+
+export interface Run extends View {
+  program: string;
+  started: number;
+  updated: number;
+  stepCount: number;
+  retries: number;
+  duration: number;
+}
+
+export interface JournalEntry {
+  session?: string;
+  seq: number;
+  at: number;
+  id: string;
+  birth: string;
+  kind: string;
+  label: string;
+  key?: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  next?: string;
+  previous?: string;
+}
+
+export interface AgentTurn {
+  key: string;
+  id: string;
+  birth: string;
+  at: number;
+  sessionId: string;
+  index: number;
+  status: string;
+  tokens: number;
+  outputTokens: number;
+  calls: number;
+  elapsedMs: number;
+  costMicros: number | null;
+  prompt?: string;
+  answer?: string;
+  limits: { turns: number; calls: number; totalTokens: number; outputTokens: number; elapsedMs: number; costMicros: number };
+  turn: {
+    model: string;
+    modelMs: number;
+    usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
+    calls?: { name: string; durationMs: number; failed: boolean; input?: string; output?: string }[];
+  };
 }

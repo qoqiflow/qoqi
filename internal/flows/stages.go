@@ -43,6 +43,11 @@ func (c *checker) checkStages(prog *ast.Program, roots []*fn) {
 		var bodies []*ast.BlockStmt
 		switch d := decl.(type) {
 		case *ast.FnDecl:
+			// Generic bodies are templates. Check the concrete copies at
+			// their call sites, including unused library inspection builds.
+			if len(d.TypeParams) > 0 && !d.Step {
+				continue
+			}
 			bodies = append(bodies, d.Body)
 		case *ast.ImplDecl:
 			for _, method := range d.Methods {
@@ -56,8 +61,8 @@ func (c *checker) checkStages(prog *ast.Program, roots []*fn) {
 			ast.Walk(body, func(ast.Expr) {}, func(stmt ast.Stmt) {
 				if e, ok := stmt.(*ast.ExprStmt); ok && e.Stage != "" && !allowed[e] {
 					c.stageError(e.Token(), ErrStagePlace,
-						fmt.Sprintf("stage %s is written in the run of a flow itself", e.Stage),
-						"A stage is where an instance may be taken up from its variables alone: in run, not in a function it calls or one written inside it")
+						fmt.Sprintf("stage %s must belong to a flow run", e.Stage),
+						"Write the stage in run or a helper called directly from run using let, return or a statement")
 				}
 			})
 		}
@@ -83,6 +88,18 @@ func (s *stageWalk) block(b *ast.BlockStmt, inDefer bool, loops int) {
 }
 
 func (s *stageWalk) stmt(stmt ast.Stmt, inDefer bool, loops int) {
+	var value ast.Expr
+	switch st := stmt.(type) {
+	case *ast.LetStmt:
+		value = st.Value
+	case *ast.ExprStmt:
+		value = st.Expr
+	case *ast.ReturnStmt:
+		value = st.Value
+	}
+	if b, ok := value.(*ast.BlockExpr); ok && b.Inline != nil {
+		s.block(&ast.BlockStmt{Stmts: b.Stmts}, inDefer, loops)
+	}
 	switch st := stmt.(type) {
 	case *ast.ExprStmt:
 		if st.Stage == "" {

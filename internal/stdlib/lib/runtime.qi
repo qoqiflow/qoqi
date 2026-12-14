@@ -1,0 +1,109 @@
+// A snapshot of the task asking, in a plain program or in a flow.
+//
+//     let ctx = runtime.context();
+//     println(ctx.caller?.function, ctx.flow?.id, ctx.step?.attempt);
+//
+// A function called directly, even a step fn, runs in its caller's
+// context. Only the runtime of flows starts an instance or a step.
+import std.flow;
+import std.result;
+import std.result.{Location};
+import std.task;
+
+pub struct ProgramInfo {
+    name: String?;     // deployment name or entry file without .qi
+    version: String?;  // fingerprint of the code actually executing
+}
+
+pub struct TaskInfo {
+    id: Int;       // task.current(), local to this machine
+    parent: Int?;  // the task that started it with task.start
+    name: String;  // logical task path used in step keys
+}
+
+pub struct FlowInfo {
+    id: String;
+    name: String;
+    version: String;  // version of the instance, even in a newer step
+    parent: String?;
+    stage: String?;   // most recently passed, before the first one null
+    pass: Int;
+}
+
+pub struct StepInfo {
+    name: String;
+    key: String;
+    attempt: Int;
+}
+
+pub struct Context {
+    program: ProgramInfo;
+    task: TaskInfo;
+    flow: FlowInfo?;
+    step: StepInfo?;
+    caller: Location?;
+    cancellation: String?;  // reason already delivered, or cancelling during undo
+}
+
+impl Context {
+    pub fn inFlow() -> Bool {
+        return self.flow != null;
+    }
+
+    pub fn inStep() -> Bool {
+        return self.step != null;
+    }
+}
+
+// A logger can call context(1) to report the place that called the
+// logger. The caller is null when there is no such frame in the task.
+pub fn context(skip: Int = 0) -> Context {
+    let parts = snapshot();
+    let instance: FlowInfo? = null;
+    let step: StepInfo? = null;
+
+    if parts[5] != "" {
+        instance = FlowInfo {
+            name: parts[5],
+            id: parts[6],
+            version: parts[7],
+            stage: present(parts[8]),
+            pass: parts[9].parseInt() ?? 0,
+            parent: present(parts[10]),
+        };
+    }
+
+    if parts[4] != "" {
+        step = StepInfo { name: parts[4], key: flow.key(), attempt: flow.attempt() };
+    }
+
+    return Context {
+        program: ProgramInfo { name: present(parts[2]), version: present(parts[3]) },
+        task: TaskInfo { id: task.current(), parent: parts[1].parseInt(), name: parts[0] },
+        flow: instance,
+        step: step,
+        caller: result.stack(1).at(skip),
+        cancellation: present(parts[11]),
+    };
+}
+
+// These two probes do not unwind the call stack.
+pub fn inFlow() -> Bool {
+    return snapshot()[5] != "";
+}
+
+pub fn inStep() -> Bool {
+    return snapshot()[4] != "";
+}
+
+fn present(text: String) -> String? {
+    if text == "" {
+        return null;
+    }
+
+    return text;
+}
+
+// Task name and parent, program name and version, step name, flow
+// name, id and version, stage, pass, parent and cancellation reason.
+extern fn snapshot() -> [String];

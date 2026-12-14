@@ -19,7 +19,7 @@ const ErrStepNotData = "F0004"
 // the running program, a task, a channel, a connection: kept in a store,
 // they would mean nothing once taken up.
 var handles = []string{
-	"std.task.", "std.time.After", "std.http.Server",
+	"std.task.", "std.time.After", "std.http.Server", "std.flow.Engine",
 }
 
 // collections are the types of the library that are data when what they
@@ -31,10 +31,12 @@ func (c *Checker) checkStep(d *ast.FnDecl) {
 	if !d.Step {
 		return
 	}
-	if len(d.TypeParams) > 0 && !d.Open {
+	// A worker contract has a single name and wire schema. Local steps
+	// instead get one checked signature for each concrete specialization.
+	if len(d.TypeParams) > 0 && d.Queue != "" {
 		c.errorfWithSuggestion(d.Token(), ErrStepNotData,
-			"Write it for the types it is used with",
-			"a step has no type parameters: what it is given and returns is kept, and is of a type known where it is written")
+			"Declare a concrete step for each worker contract",
+			"a queued step needs a concrete signature")
 		return
 	}
 	for _, param := range d.Params {
@@ -87,9 +89,21 @@ func (c *Checker) notData(t Type, seen map[string]bool) string {
 	case *FunctionType:
 		return "a function"
 	case *BehaviorType:
-		return fmt.Sprintf("a %s, a trait: what it holds is only known when the program runs", describe(t))
+		// What it holds is a value of one of the types that implement it,
+		// all of which the program declares: it is data when they are
+		key := "trait " + t.Name
+		if seen[key] {
+			return ""
+		}
+		seen[key] = true
+		for _, name := range c.registry.Implementors(t.Name) {
+			if why := c.notData(c.implementedType(name), seen); why != "" {
+				return fmt.Sprintf("a %s, a trait %s implements, and %s holds %s", describe(t), name, name, why)
+			}
+		}
+		return ""
 	case *TypeParam:
-		return "a type parameter"
+		return "" // checked after substitution
 	case *StructType:
 		for _, handle := range handles {
 			if strings.HasPrefix(t.Name, handle) || strings.HasPrefix(t.BaseName, handle) {

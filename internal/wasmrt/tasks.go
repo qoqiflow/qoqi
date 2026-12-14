@@ -28,6 +28,7 @@ const (
 )
 
 type task struct {
+	parent  *int64 // spawning task, when started by std.task
 	id      int64
 	slot    uint32
 	status  taskStatus
@@ -524,7 +525,7 @@ func (m *Machine) taskNative(name string) func(args []uint64) uint64 {
 			s.lastID++
 			parent := s.running
 			parent.children++
-			t := &task{id: s.lastID, slot: slot, status: taskReady, entry: wasmgen.HelperCall0, params: []uint64{nullBits, fn},
+			t := &task{id: s.lastID, slot: slot, status: taskReady, entry: wasmgen.HelperCall0, parent: new(parent.id), params: []uint64{nullBits, fn},
 				name: fmt.Sprintf("%s/task#%d", parent.name, parent.children), ctx: parent.ctx}
 			m.rtCall("rt_task_new", uint64(slot), fn)
 			s.tasks[t.id] = t

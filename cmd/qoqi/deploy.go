@@ -123,6 +123,11 @@ func packageOf(file string) (*flowd.Package, []string, error) {
 		}
 		return nil, nil, fmt.Errorf("%s", strings.Join(said, "\n"))
 	}
+	return compiledPackage(file, result)
+}
+
+// Both qoqi deploy and flow.open use the exact program the caller compiled.
+func compiledPackage(file string, result *compiler.Result) (*flowd.Package, []string, error) {
 	files := programFiles(result.Program)
 	if len(flows.FlowsOf(result.AST)) == 0 {
 		return nil, files, nil
@@ -133,7 +138,7 @@ func packageOf(file string) (*flowd.Package, []string, error) {
 			sources[f] = string(data)
 		}
 	}
-	pkg, err := flowd.PackageOf(strings.TrimSuffix(filepath.Base(file), ".qi"), file, result.AST, result.Program, sources)
+	pkg, err := flowd.PackageOf(strings.TrimSuffix(filepath.Base(file), ".qi"), file, result.DeploymentAST(), result.Program, sources)
 	if err != nil {
 		return nil, files, err
 	}

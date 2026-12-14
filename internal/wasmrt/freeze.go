@@ -38,6 +38,7 @@ type FrozenError struct {
 func (e *FrozenError) Error() string { return "the program was frozen while it waited" }
 
 type frozen struct {
+	Stage    string             `json:"stage,omitempty"` // latest stage, even when no migration was possible
 	Format   string             `json:"format"`
 	Module   string             `json:"module"`
 	Memory   []byte             `json:"memory"` // the blocks that differ from a program's start, one after the other, deflated
@@ -59,6 +60,7 @@ type frozen struct {
 }
 
 type frozenTask struct {
+	Parent    *int64             `json:"parent,omitempty"`
 	ID        int64              `json:"id"`
 	Slot      uint32             `json:"slot"`
 	Status    taskStatus         `json:"status"`
@@ -77,20 +79,19 @@ type frozenTask struct {
 	Waiting   string             `json:"waiting,omitempty"`
 }
 
-var moduleIDs sync.Map // *wasmgen.Result -> its ModuleID
-
 // ModuleID names a compiled program, runtime included: a program is taken
 // up by the module that froze it.
 func ModuleID(res *wasmgen.Result) string {
-	if id, ok := moduleIDs.Load(res); ok {
-		return id.(string)
-	}
-	h := sha256.New()
-	h.Write(runtimeWasm)
-	h.Write(res.Wasm)
-	id := hex.EncodeToString(h.Sum(nil))
-	moduleIDs.Store(res, id)
-	return id
+	// The module cache uses weak keys. Keeping res itself as a key in
+	// another map would prevent the cleanup of every frozen module.
+	of := ofModuleOf(res)
+	of.idOnce.Do(func() {
+		h := sha256.New()
+		h.Write(runtimeWasm)
+		h.Write(res.Wasm)
+		of.id = hex.EncodeToString(h.Sum(nil))
+	})
+	return of.id
 }
 
 // Freeze writes the program as it is, from OnIdle: every task unwound.
@@ -145,6 +146,9 @@ func (m *Machine) Freeze() ([]byte, error) {
 		LastID: s.lastID, Next: s.nextSlot, Slots: s.slots, Done: s.mainDone, Result: s.result, Main: s.main.id,
 		Awaits: m.flow.awaits,
 	}
+	if m.cfg.Flow != nil {
+		f.Stage = m.cfg.Flow.Stage
+	}
 	// The steps under way are not kept: their tasks are at the call. A
 	// task that waits in a hook is at the call too: it calls again
 	var again []int64
@@ -158,7 +162,7 @@ func (m *Machine) Freeze() ([]byte, error) {
 		ft := frozenTask{
 			ID: t.id, Slot: t.slot, Status: t.status, Entry: t.entry, Params: t.params,
 			Started: t.started, Resumed: t.resumed, ResumeVal: t.resumeVal, Failure: t.failure, Stack: t.stack,
-			Until: t.until, Name: t.name, Children: t.children, Skip: t.skip, Waiting: t.waiting,
+			Until: t.until, Name: t.name, Parent: t.parent, Children: t.children, Skip: t.skip, Waiting: t.waiting,
 		}
 		if t.hook != nil {
 			ft.Status, ft.Resumed, ft.ResumeVal, ft.Until = taskReady, false, 0, 0
@@ -270,7 +274,7 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 		t := &task{
 			id: ft.ID, slot: ft.Slot, status: ft.Status, entry: ft.Entry, params: ft.Params,
 			started: ft.Started, resumed: ft.Resumed, resumeVal: ft.ResumeVal, failure: ft.Failure, stack: ft.Stack,
-			name: ft.Name, children: ft.Children, skip: ft.Skip, waiting: ft.Waiting,
+			name: ft.Name, children: ft.Children, parent: ft.Parent, skip: ft.Skip, waiting: ft.Waiting,
 		}
 		t.until = ft.Until
 		s.tasks[t.id] = t
@@ -294,6 +298,9 @@ func Thaw(ctx context.Context, res *wasmgen.Result, cfg Config, state []byte) (*
 		s.slots = append(s.slots, slot)
 	}
 	m.flow.awaits = f.Awaits
+	if cfg.Flow != nil && f.Stage != "" {
+		cfg.Flow.Stage = f.Stage
+	}
 	s.main = s.tasks[f.Main]
 	if s.main == nil {
 		s.main = &task{id: f.Main, status: taskEnded}

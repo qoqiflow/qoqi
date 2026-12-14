@@ -28,7 +28,7 @@ Every diagnostic has a code, and usually a suggestion that says the fix. `qoqi c
 | `F0001` | A flow reaches the world (a file, the network, a database, another program) outside a step. The message gives the chain of calls | [The rule](../concepts/steps.md#the-rule-checked-by-the-compiler) |
 | `F0002` | A `stage` inside the block of a `defer` | [Versions](../concepts/versioning.md) |
 | `F0004` | A step given or giving what is not data: a task, a channel, a connection, a function | [Steps](../concepts/steps.md#what-a-step-takes-and-returns) |
-| `F0005` | A `stage` elsewhere than in `run` itself, or under a name another stage has | [Versions](../concepts/versioning.md) |
+| `F0005` | A `stage` outside a resumable flow or direct helper, or with a duplicate name | [Versions](../concepts/versioning.md) |
 | `F0006` | A flow that listens for its cancellation in one `wait match` of its `run`, and not in another | [Cancellation](../concepts/failures.md#cancellation) |
 | `F0007` | A `migrate fn` that does not fit its flow: no such flow, no such stage, or not the shape of the stage | [Migrations](../concepts/versioning.md#migrations) |
 | `F0009` | A step that returns `Settled<T>` without saying its time limit (`within d`) | [Steps](../concepts/steps.md#after-a-crash) |

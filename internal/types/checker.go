@@ -557,6 +557,7 @@ func (c *Checker) checkCompoundAssignment(e *ast.BinaryExpr, op string) Type {
 	// known to be non-null here
 	computation := &ast.BinaryExpr{BaseNode: e.BaseNode, Left: e.Left, Op: op, Right: e.Right}
 	result := c.checkBinaryExpr(computation)
+	c.checkViewWrite(e.Left)
 	if method, ok := c.info.OperatorMethods[computation]; ok {
 		// position += step, on a struct that says what + is
 		c.info.OperatorMethods[e] = method
@@ -773,6 +774,7 @@ func (c *Checker) checkAssignment(e *ast.BinaryExpr) Type {
 		}
 	}
 
+	c.checkViewWrite(e.Left)
 	var right Type
 	if left != nil {
 		asTemplate(&e.Right, left)
@@ -1331,6 +1333,9 @@ func (c *Checker) checkLiteral(l *ast.Literal) Type {
 func (c *Checker) checkIdent(id *ast.Ident) Type {
 	if sym := c.table.Defs[id]; sym != nil {
 		if narrowed, ok := c.narrowed[sym]; ok {
+			if _, array := narrowed.(*ArrayType); array {
+				c.arrayView(id, c.declaredIdentType(id), narrowed)
+			}
 			return narrowed
 		}
 	}
@@ -1867,6 +1872,13 @@ func (c *Checker) checkMemberExpr(e *ast.MemberExpr) Type {
 	// A field tested against null is known to hold a value
 	if key, _, ok := c.fieldPath(e); ok {
 		if fact, narrowed := c.narrowedPaths[key]; narrowed {
+			if _, array := fact.typ.(*ArrayType); array {
+				if st, ok := recv.(*StructType); ok {
+					if declared, ok := c.fieldType(st, e.Name); ok {
+						c.arrayView(e, declared, fact.typ)
+					}
+				}
+			}
 			return fact.typ
 		}
 	}

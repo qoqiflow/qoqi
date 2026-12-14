@@ -217,10 +217,16 @@ func (c *Checker) methodTypeArgs(recv Type, member *ast.MemberExpr, e *ast.CallE
 // struct or trait, or a call of a function stored in a field.
 func (c *Checker) checkMethodCall(e *ast.CallExpr, member *ast.MemberExpr, expected Type) Type {
 	recv := c.checkExpr(member.Expr)
-	if _, isArray := recv.(*ArrayType); isArray && changesInPlace[member.Name] {
-		// RIGHTS.push(x), or through a variable that holds it
-		if root := rootIdent(member.Expr); root != nil {
-			c.refuseChangeOfConstant(member, root)
+	if _, isArray := recv.(*ArrayType); isArray {
+		switch member.Name {
+		case "push", "pop", "clear", "removeAt", "insertAt", "swap":
+			c.checkViewWrite(member)
+		}
+		if changesInPlace[member.Name] {
+			// RIGHTS.push(x), or through a variable that holds it
+			if root := rootIdent(member.Expr); root != nil {
+				c.refuseChangeOfConstant(member, root)
+			}
 		}
 	}
 	if recv != nil && !isUnknown(recv) && ofStruct(recv) {
@@ -872,6 +878,48 @@ func (c *Checker) sameType(a, b Type) bool {
 	return c.assignable(a, b) && c.assignable(b, a)
 }
 
+// Arrays are mutable. A structural test describes today's contents, not
+// what another alias can put there later. Recheck a narrowed read, then
+// detach the array before any caller can retain it or change its items.
+func (c *Checker) arrayView(expr ast.Expr, source, target Type) {
+	if source == nil || target == nil {
+		return
+	}
+	arr, ok := withoutNull(target).(*ArrayType)
+	if !ok || arr.Equals(withoutNull(source)) {
+		return
+	}
+	if _, cast := expr.(*ast.CastExpr); cast {
+		c.info.ArrayViews[expr] = "" // the cast already checks its operand
+		return
+	}
+	descriptor, ok := c.castDescriptor(target)
+	if !ok {
+		c.errorf(expr.Token(), ErrInvalidCast, "a narrowed array of type %s cannot be checked", target)
+		return
+	}
+	c.info.ArrayViews[expr] = descriptor
+}
+
+// Changes to a temporary snapshot would disappear immediately.
+func (c *Checker) checkViewWrite(target ast.Expr) {
+	for {
+		switch e := target.(type) {
+		case *ast.IndexExpr:
+			target = e.Expr
+		case *ast.MemberExpr:
+			target = e.Expr
+		default:
+			return
+		}
+		if _, ok := c.info.ArrayViews[target]; ok {
+			c.errorfWithSuggestion(target.Token(), ErrInvalidOperation, "Bind the array to a new variable and change that copy",
+				"cannot change a temporary array obtained by a structural type check")
+			return
+		}
+	}
+}
+
 // checkCastExpr types `value as Type`. A cast is accepted when the value
 // may be of that type: the type is more specific than the value's (out of
 // Any, out of an optional or union, from a trait to a struct implementing
@@ -890,6 +938,7 @@ func (c *Checker) checkCastExpr(e *ast.CastExpr) Type {
 		return target
 	}
 
+	c.arrayView(e, source, target)
 	c.castingArrays = true
 	widens, narrows := c.assignable(target, source), c.assignable(source, target)
 	c.castingArrays = false

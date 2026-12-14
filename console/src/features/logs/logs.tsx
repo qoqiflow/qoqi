@@ -1,97 +1,242 @@
-import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChoiceSelect } from '@/components/ui/select';
+import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Pause, Play, Search } from 'lucide-react';
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  CircleAlert,
+  Clock3,
+  CornerDownRight,
+  Inbox,
+  ListFilter,
+  Pause,
+  Play,
+  Terminal,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { api } from '@/lib/api';
-import { useFeed } from '@/lib/live';
+import { changeQuery, dateBounds, Dates, Paging, SearchInput } from '@/components/paging';
+import { useHistory } from '@/lib/queries';
 import { clock } from '@/lib/time';
-import type { Line } from '@/lib/types';
+import type { JournalEntry } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import { TraceDetails } from './trace';
 
-// What the flows print, every instance together, as it is printed: the
-// last lines the daemon keeps, then those that come. Filtered by an
-// instance or a text, in the address.
+const kinds: Record<string, string> = {
+  start: 'Started',
+  run: 'Worker',
+  stage: 'Stage',
+  step: 'Step dispatched',
+  completed: 'Step completed',
+  pending: 'Pending',
+  retry: 'Retry',
+  error: 'Step error',
+  message: 'Inbox message',
+  output: 'Output',
+  trace: 'Trace',
+  instance: 'State',
+  cancel: 'Cancellation',
+  resume: 'Resumed',
+  end: 'Ended',
+  answer: 'Manual answer',
+};
 
+function Entry({ event, compact }: { event: JournalEntry; compact: boolean }) {
+  const { id, kind, label, key, at } = event;
+  const bad = kind === 'error' || (kind === 'instance' && /^(stopped|failed)/.test(label));
+  const good = kind === 'completed' || (kind === 'instance' && label.startsWith('done'));
+  const Icon = bad
+    ? CircleAlert
+    : good
+      ? Check
+      : kind === 'message'
+        ? Inbox
+        : kind === 'output'
+          ? Terminal
+          : kind === 'step'
+            ? ArrowRight
+            : kind === 'instance'
+              ? Clock3
+              : CornerDownRight;
+  return (
+    <li className="relative grid grid-cols-[1.75rem_minmax(0,1fr)] gap-3 pb-5 last:pb-0 before:absolute before:top-7 before:bottom-0 before:left-3.5 before:border-l before:border-border last:before:hidden">
+      <span
+        className={cn(
+          'grid size-7 place-items-center rounded-full bg-primary/10 text-primary',
+          bad && 'bg-destructive/10 text-destructive',
+          good && 'bg-success/10 text-success',
+          kind === 'output' && 'bg-muted text-muted-foreground',
+        )}
+      >
+        <Icon className="size-3.5" />
+      </span>
+      <div className="min-w-0 pt-1">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span className="font-semibold">{kinds[kind] ?? kind}</span>
+          {!compact && id && (
+            <Link to={'/instances/' + encodeURIComponent(id)} className="truncate font-mono text-primary hover:underline">
+              {id}
+            </Link>
+          )}
+          {!compact && event.session && (
+            <Link
+              to={'/logs?source=program&session=' + encodeURIComponent(event.session)}
+              title={'View program session ' + event.session}
+              className="truncate font-mono text-primary hover:underline"
+            >
+              Session {event.session.slice(0, 8)}
+            </Link>
+          )}
+          <time title={new Date(at).toISOString()} className="ml-auto text-muted-foreground">
+            {clock(at)}
+            {new Date(at).toDateString() === new Date().toDateString() && '.' + String(at % 1000).padStart(3, '0')}
+          </time>
+        </div>
+        {kind === 'trace' ? (
+          <TraceDetails label={label} />
+        ) : (
+          <p
+            className={cn(
+              'mt-1 text-sm whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]',
+              kind === 'output' && 'rounded-md bg-muted/60 p-2 font-mono text-xs text-foreground',
+              bad && 'text-destructive',
+            )}
+          >
+            {kind === 'instance' ? label.replace(/wakes (\S+)$/, (_, at) => 'wakes ' + clock(at)) : label}
+          </p>
+        )}
+        {key && (
+          <details className="mt-1 text-xs text-muted-foreground">
+            <summary className="cursor-pointer">Step key</summary>
+            <code className="break-all">{key}</code>
+          </details>
+        )}
+      </div>
+    </li>
+  );
+}
+
+export function Timeline({ id, birth, output = false }: { id?: string; birth?: string; output?: boolean }) {
+  const [url, setURL] = useSearchParams();
+  const [local, setLocal] = useState(new URLSearchParams());
+  const [paused, setPaused] = useState(false);
+  const params = id ? local : url;
+  const update = (p: URLSearchParams) => (id ? setLocal(p) : setURL(p, { replace: true }));
+  const set = (k: string, v: string) => update(changeQuery(params, k, v));
+  const query = dateBounds(params);
+  const session = params.get('session');
+  const source = params.get('source') ?? '';
+  const selectSource = (value: string) => {
+    const next = changeQuery(params, 'source', value);
+    next.delete('session');
+    if (value === 'program') {
+      next.delete('instance');
+      next.delete('kind');
+    }
+    update(next);
+  };
+  if (id) {
+    query.set('instance', id);
+    query.set('limit', '15');
+    if (birth) query.set('birth', birth);
+    if (output) query.set('kind', 'output');
+  }
+  const events = useHistory(query, !paused && !params.has('cursor'));
+  return (
+    <section className="surface overflow-hidden">
+      <div className="flex flex-wrap items-center gap-2 border-b p-4">
+        <SearchInput
+          value={params.get('q') ?? ''}
+          onChange={(v) => set('q', v)}
+          placeholder={output ? 'Search output' : id ? 'Search timeline' : 'Search events or execution IDs'}
+        />
+        {!id && (
+          <ChoiceSelect
+            label="Source"
+            value={source}
+            onChange={selectSource}
+            options={[
+              { value: '', label: 'All sources' },
+              { value: 'flow', label: 'Flows' },
+              { value: 'program', label: 'Programs' },
+            ]}
+          />
+        )}
+        {session && !id && (
+          <Button size="sm" variant="secondary" title={session} onClick={() => set('session', '')}>
+            Session {session.slice(0, 8)} ×
+          </Button>
+        )}
+        {!output && source !== 'program' && (
+          <ChoiceSelect
+            label="Event type"
+            value={params.get('kind') ?? ''}
+            onChange={(v) => set('kind', v)}
+            options={[{ value: '', label: 'All events' }, ...Object.entries(kinds).map(([value, label]) => ({ value, label }))]}
+          />
+        )}
+        {!id && (
+          <Button variant="outline" disabled={params.has('cursor')} onClick={() => setPaused(!paused)}>
+            {paused ? <Play /> : <Pause />}
+            {paused ? 'Resume' : 'Pause'}
+          </Button>
+        )}
+        {!id && (
+          <details className="w-full text-sm">
+            <summary className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-muted-foreground">
+              <ListFilter className="size-4" /> {source === 'program' ? 'Filter by date' : 'Filter by execution or date'} <ChevronDown className="size-3" />
+            </summary>
+            <div className="mt-3 grid items-end gap-3 sm:grid-cols-3">
+              {source !== 'program' && (
+                <label className="grid gap-1 text-xs font-semibold text-muted-foreground">
+                  Execution ID
+                  <Input value={params.get('instance') ?? ''} onChange={(e) => set('instance', e.target.value)} />
+                </label>
+              )}
+              <Dates params={params} set={set} />
+            </div>
+          </details>
+        )}
+        {!!params.size && (
+          <Button size="sm" variant="ghost" onClick={() => update(new URLSearchParams())}>
+            Reset
+          </Button>
+        )}
+      </div>
+      {events.isError ? (
+        <p className="p-5 text-sm text-destructive" role="alert">
+          {events.error.message}
+        </p>
+      ) : events.isLoading ? (
+        <p className="p-5 text-sm">Loading events…</p>
+      ) : (
+        <>
+          {events.data?.items.length ? (
+            <ol className="p-5">
+              {events.data.items.map((e) => (
+                <Entry key={e.seq} event={e} compact={!!id} />
+              ))}
+            </ol>
+          ) : (
+            <p className="p-6 text-sm text-muted-foreground">No recorded events match this view.</p>
+          )}
+          {events.data && (!id || events.data.next || params.has('cursor')) && (
+            <Paging data={events.data} set={set} limit={id ? undefined : params.get('limit') || '25'} />
+          )}
+        </>
+      )}
+    </section>
+  );
+}
 export function LogsPage() {
-  const [params, setParams] = useSearchParams();
-  const q = params.get('q') ?? '';
-  const kept = useQuery({ queryKey: ['output'], queryFn: () => api.output(), staleTime: Infinity });
-  const feed = useFeed();
-  const [follow, setFollow] = useState(true);
-  const bottom = useRef<HTMLDivElement>(null);
-
-  // The lines kept, then those printed since they were asked for
-  const lines = useMemo(() => {
-    const from = kept.data ?? [];
-    const last = from.length ? from[from.length - 1].at : '';
-    const since: Line[] = feed
-      .filter((e) => e.kind === 'output' && e.text !== undefined && e.at > last)
-      .map((e) => ({ at: e.at, id: e.id, text: e.text! }))
-      .reverse();
-    return [...from, ...since];
-  }, [kept.data, feed]);
-
-  const shown = useMemo(() => {
-    const text = q.trim().toLowerCase();
-    if (!text) return lines;
-    return lines.filter((l) => l.text.toLowerCase().includes(text) || (l.id ?? '').toLowerCase().includes(text));
-  }, [lines, q]);
-
-  useEffect(() => {
-    if (follow) bottom.current?.scrollIntoView({ block: 'end' });
-  }, [shown.length, follow]);
-
   return (
     <div className="grid gap-5">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="grid gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight">Logs</h1>
-          <p className="text-sm text-muted-foreground">What the flows print, as they print it. The daemon keeps all of it in its home, logs/flows.log.</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="relative w-64">
-            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              className="pl-9"
-              placeholder="An instance, or a text"
-              value={q}
-              onChange={(e) => {
-                const next = new URLSearchParams(params);
-                if (e.target.value) next.set('q', e.target.value);
-                else next.delete('q');
-                setParams(next, { replace: true });
-              }}
-              aria-label="Filter"
-            />
-          </div>
-          <Button variant="outline" onClick={() => setFollow((f) => !f)} aria-pressed={follow}>
-            {follow ? <Pause /> : <Play />} {follow ? 'Following' : 'Follow'}
-          </Button>
-        </div>
+      <div>
+        <h1 className="text-2xl">Event log</h1>
+        <p className="mt-1 text-sm text-muted-foreground">Flow history, program traces, step attempts and output, newest first.</p>
       </div>
-      <div className="max-h-[calc(100svh-14rem)] overflow-y-auto rounded-xl border bg-card p-2 font-mono text-[0.8125rem]">
-        {shown.length === 0 ? (
-          <p className="p-4 font-sans text-sm text-muted-foreground">{kept.isLoading ? 'Reading…' : 'Nothing printed yet.'}</p>
-        ) : (
-          <ol>
-            {shown.map((l, i) => (
-              <li key={i} className="grid grid-cols-[6.5rem_12rem_1fr] gap-3 rounded px-2 py-0.5 hover:bg-accent/50">
-                <span className="text-muted-foreground tabular-nums">{clock(l.at)}</span>
-                {l.id ? (
-                  <Link to={`/instances/${encodeURIComponent(l.id)}`} className="truncate text-primary hover:underline" title={l.id}>
-                    {l.id}
-                  </Link>
-                ) : (
-                  <span />
-                )}
-                <span className="break-words whitespace-pre-wrap">{l.text}</span>
-              </li>
-            ))}
-          </ol>
-        )}
-        <div ref={bottom} />
-      </div>
+      <Timeline />
     </div>
   );
 }

@@ -25,6 +25,43 @@ step fn hasLoggedIn(user: String) -> Bool { ... }
 step fn sendReminder(user: String) { ... }
 ```
 
+## Running flows from main
+
+Run [the order example](../../examples/embedded/orders.qi) with `qoqi run examples/embedded/orders.qi order:42`. The program starts two workers, starts an order, sends a payment to its inbox and waits for the result. Rerun it with the same ID to read the saved result.
+
+```qoqi
+fn main() {
+    let engine = flow.open().expect("open store");
+    defer engine.close();
+    let id = engine.start("order:42", Order { amount: 15000 }).expect("start");
+    engine.send(id, "paid", 15000, "payment-1").expect("deliver");
+    println(engine.result(id, 5.seconds()).expect("result"));
+}
+```
+
+Use `flow.open(address, workers, upgrade)` in an application launched with `qoqi run`. All arguments are optional. An explicit address wins over `QOQI_STORE`. Otherwise the store is `flows.db` in the working directory. Use a local SQLite path, `postgres://user:password@host/database` or `mysql://user:password@host/database`. Provision the server database and give the application permission to manage its tables. Keep credentials in the environment. The store contains deployed code and source text.
+
+The engine starts immediately and opens no listening socket. In an application with its own event loop, keep the handle until shutdown. A dedicated worker program can call `engine.serve().expect("serve")` to wait for Ctrl-C, SIGTERM or a close from another task. Closing the handle drains active work. Waiting instances resume the next time this program opens its store. Returning from main also releases handles at program exit.
+
+For the console, HTTP inbox hooks or workers with a separate lifetime, run `qoqi serve`, deploy the program and use `flow.connect().expect("connect")` instead. It finds the local daemon under `QOQI_PATH` or uses `QOQI_URL` and `QOQI_TOKEN`. An explicit URL and token also work. Closing a client leaves the daemon running. Only an embedded handle can serve.
+
+| Engine method | Successful result |
+|---|---|
+| `start(id, instance)` | The root instance ID. Reusing an ID of the same flow keeps its original fields. |
+| `send(id, inbox, message, key)` | True on delivery, false for a repeated key on a live inbox. Omitting the key disables deduplication. An ended instance rejects sends. |
+| `status(id)` | The state, such as `waiting`, `done`, `failed` or `stopped`. |
+| `result(id, timeout)` | The value returned by the flow as `Any`, including null. Omitting the duration checks immediately. Failure, cancellation, a stopped instance and a timeout give `Err`. |
+| `cancel(id, reason)` | Acceptance of a cancellation request. The reason is optional. The instance can still be undoing steps. |
+| `close()` | Releases this handle. Calling it again is safe. |
+
+Operations return `Result` with a String error. In a running flow use `flow.start` for a child and `flow.detach` for an independent instance. Engine handles belong to the application running main.
+
+### Upgrading an embedded program
+
+The entry filename without its extension identifies the program. Keep it stable for restarts. The engine registers that program only. Use one store per application, and the same program version for replicas sharing a server database. On SQLite keep the database and its adjacent startup lock on a local disk.
+
+A different executable version requires explicit consent. Stop older workers, back up the store and run the new program once with the third argument set to true. For example, use `flow.open("", 2, os.args().at(0) == "--upgrade")` with `import std.os;`. The daemon's migration checks still apply. Restart normally with the same code. To switch execution modes, stop the previous workers and point the new process at the same store. Changing the address to an empty database starts a separate history.
+
 ## Flows and instances
 
 A flow is a struct that implements the trait `Flow<T>` of `std.flow`:

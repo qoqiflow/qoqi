@@ -1,6 +1,10 @@
 package wasmgen
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/qoqiflow/qoqi/internal/ir"
+)
 
 // Helpers the generated code calls: functions of the program written here
 // rather than in Qoqi, because they call the program back. The runtime
@@ -49,6 +53,22 @@ func newHelper(name string, params int) *lfn {
 	for i := 0; i < params; i++ {
 		f.params = append(f.params, f.reg())
 	}
+	return f
+}
+
+// A step called through a function value asks the flow runtime exactly
+// like a direct call. Outside a flow or inside a step, stepCall falls
+// through to the original body.
+func (g *gen) stepHelper(fn *ir.Function) *lfn {
+	f := newHelper("$step "+fn.Name, len(fn.Params))
+	l := lowerer{g: g, out: f, cur: f.newBlock()}
+	args := make([]arg, len(f.params))
+	for i, p := range f.params {
+		args[i] = r(p)
+	}
+	result := f.reg()
+	l.stepCall(fn, result, args)
+	l.emit(&inst{k: kRet, args: []arg{r(result)}})
 	return f
 }
 

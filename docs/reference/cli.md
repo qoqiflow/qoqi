@@ -132,7 +132,7 @@ $ qoqi users passwd ada               # their sessions end; they choose another 
 $ qoqi users rm ada
 ```
 
-The people who sign in to the console, through the daemon. The console starts with `admin`, password `admin`; a password given to someone, here or in the console, is theirs to change at their next sign in, before anything else.
+The people who sign in to the console, through the daemon. Set `QOQI_ADMIN_PASSWORD_FILE` to a file containing one password before the first start of a private server. This sets the initial password for `admin` when no accounts exist. Otherwise the development default is `admin`. Initial and reset passwords must be changed at the next sign-in.
 
 A person added is an operator: they start, send to, cancel, resume, answer and end instances, and read everything. An admin, added with `--admin`, also edits, tries, tests and deploys programs, and adds and removes people. Code deployed runs on the daemon's host with the daemon's rights, through its steps: whoever deploys can do there whatever the daemon can, so make admins only of those you would give a shell on that host. The daemon's token is an admin's. People added before roles existed are admins.
 

@@ -413,7 +413,13 @@ func methodCaller(name string, d *types.Declared, m types.DeclaredMethod) *ast.F
 	argument := func(i int) ast.Expr {
 		return &ast.IndexExpr{BaseNode: at, Expr: ident("arguments"), Index: number(i)}
 	}
-	cloner := &ast.Cloner{Types: m.Subst}
+	// A method a trait gives, isBefore of Ordered, takes Self: the type
+	// whose method it is
+	subst := map[string]*ast.Type{"Self": d.Self}
+	for name, typ := range m.Subst {
+		subst[name] = typ
+	}
+	cloner := &ast.Cloner{Types: subst}
 
 	var callee ast.Expr
 	if m.Static {

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"time"
 
 	"github.com/qoqiflow/qoqi/internal/core"
+	"github.com/qoqiflow/qoqi/internal/flowd"
 	"github.com/qoqiflow/qoqi/internal/natives"
 	"github.com/qoqiflow/qoqi/internal/program"
 	"github.com/qoqiflow/qoqi/internal/wasmrt"
@@ -16,7 +18,7 @@ import (
 // Run runs the main of a program, with the limits of the command line and
 // the project file, its arguments and the file it is (std.os.program).
 // Ctrl-C stops it, saying where it was.
-func Run(prog *program.Program, limits Limits, args []string, file string, exit func(int)) (core.Value, error) {
+func Run(prog *program.Program, limits Limits, args []string, file string, exit func(int), packageOf func() (*flowd.Package, error)) (core.Value, error) {
 	mod, err := wasmrt.ModuleOf(prog)
 	if err != nil {
 		return core.NewNull(), fmt.Errorf("the machine: %w", err)
@@ -24,6 +26,9 @@ func Run(prog *program.Program, limits Limits, args []string, file string, exit 
 	nat := natives.NewContext()
 	nat.Args = args
 	nat.Program = file
+	engines := &engines{packageOf: sync.OnceValues(packageOf), handles: make(map[int64]*engine), interrupt: make(chan struct{})}
+	nat.Engines = engines
+	defer engines.shutdown()
 	cfg := wasmrt.Config{Out: os.Stdout, Natives: nat, SourceLine: prog.SourceLine, Program: prog, MaxDepth: limits.MaxDepth, HeapLimit: core.DefaultHeapSize}
 	if limits.HeapMB > 0 {
 		cfg.HeapLimit = uint64(limits.HeapMB) << 20
@@ -33,7 +38,7 @@ func Run(prog *program.Program, limits Limits, args []string, file string, exit 
 		return core.NewNull(), fmt.Errorf("the machine: %w", err)
 	}
 	defer m.Close()
-	defer stopOnInterrupt(m, nat, exit)()
+	defer stopOnInterrupt(m, nat, engines, exit)()
 	return m.Run("main")
 }
 
@@ -44,7 +49,7 @@ func Run(prog *program.Program, limits Limits, args []string, file string, exit 
 // to it is ended the plain way a moment later, or at a second Ctrl-C. A
 // program that listens for signals gets the first Ctrl-C as a signal
 // instead, and the second stops it.
-func stopOnInterrupt(m *wasmrt.Machine, nat *natives.Context, exit func(int)) func() {
+func stopOnInterrupt(m *wasmrt.Machine, nat *natives.Context, engines *engines, exit func(int)) func() {
 	signals := make(chan os.Signal, 2)
 	done := make(chan struct{})
 	signal.Notify(signals, os.Interrupt)
@@ -54,8 +59,12 @@ func stopOnInterrupt(m *wasmrt.Machine, nat *natives.Context, exit func(int)) fu
 		case <-done:
 			return
 		}
-		if nat.Deliver("interrupt") {
-			<-signals
+		if engines.interruptServe() || nat.Deliver("interrupt") {
+			select {
+			case <-signals:
+			case <-done:
+				return
+			}
 		}
 		m.Interrupt()
 		select {

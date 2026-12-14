@@ -17,6 +17,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Check module integrity and dependency advisories
+        run: |
+          go mod verify
+          (cd cmd/qoqi && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -scan module)
+      - name: Test offline recovery
+        run: python3 -B -m unittest discover -s deploy/private
       - name: Formatting of the Go code
         run: test -z "$(gofmt -l cmd internal test pkg)" || (gofmt -l cmd internal test pkg; exit 1)
       - name: Build
@@ -25,6 +31,44 @@ jobs:
         run: ./qoqi fmt --check internal/stdlib/lib examples
       - name: Tests
         run: make test
+
+  embedded:
+    name: Embedded flows on SQLite, PostgreSQL and MySQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: qi
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: embedded
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U qi -d embedded"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: localroot
+          MYSQL_DATABASE: embedded
+          MYSQL_USER: qi
+          MYSQL_PASSWORD: test
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uqi -ptest"
+          --health-interval 5s --health-timeout 3s --health-retries 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Start, resume and share a store with the daemon
+        env:
+          QOQI_TEST_EMBEDDED_POSTGRES: postgres://qi:test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/embedded?sslmode=disable
+          QOQI_TEST_EMBEDDED_MYSQL: mysql://qi:test@127.0.0.1:${{ job.services.mysql.ports[3306] }}/embedded
+        run: go test -count=1 -timeout=180s -run '^TestEmbedded' -v ./test/e2e
 
   runtime:
     name: Runtime of the machine
@@ -66,9 +110,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: console/package-lock.json
+      - name: Check console dependencies
+        run: cd console && npm audit --audit-level=high
       - name: Typecheck and test
         run: make console-check
 

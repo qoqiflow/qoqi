@@ -218,6 +218,21 @@ func (g *gen) run() (*Result, error) {
 		}
 		g.fns = append(g.fns, l)
 	}
+	// Keep the function value's original index for reflection, undo and
+	// trial replacements. Only call_indirect needs a different target:
+	// the runtime must still be able to enter the step body by name.
+	g.mod.table = make([]int, len(g.fns))
+	for i := range g.mod.table {
+		g.mod.table[i] = i
+	}
+	for i, fn := range g.prog.Functions {
+		if fn.Step {
+			target := len(g.fns)
+			g.mod.table[i] = target
+			g.mod.table = append(g.mod.table, target)
+			g.fns = append(g.fns, g.stepHelper(fn))
+		}
+	}
 	for _, f := range g.fns {
 		if err := handlers(f); err != nil {
 			return nil, fmt.Errorf("%s: %w", f.name, err)
@@ -307,7 +322,6 @@ func (g *gen) run() (*Result, error) {
 	res.Types, res.Held, res.Traits, res.Private = g.prog.Types, g.prog.Held, g.prog.Traits, g.prog.Private
 	res.Stages = g.stages
 
-	g.mod.table = true
 	end := g.statics.end()
 	g.mod.memPages = (end + 65535) / 65536
 	g.mod.data = []dataSegment{{offset: g.statics.base, data: g.statics.data}}

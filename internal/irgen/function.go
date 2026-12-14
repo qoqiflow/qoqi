@@ -34,6 +34,7 @@ type FunctionCompiler struct {
 	// The defers of each open scope, in the order they were written; one
 	// list per entry of scopes (see defer.go)
 	defers [][]*deferred
+	inline *inlineReturn
 
 	// Blocks started after a return, break or continue: nothing reaches them
 	dead map[*ir.BasicBlock]bool

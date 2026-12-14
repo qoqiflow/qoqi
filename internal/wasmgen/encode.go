@@ -184,7 +184,7 @@ type module struct {
 	imports  []importFunc
 	funcs    []defFunc
 	memPages uint32 // the least the imported memory must have
-	table    bool   // a table of every defined function, for call_indirect
+	table    []int  // defined function index for each call_indirect slot
 	data     []dataSegment
 }
 
@@ -240,12 +240,12 @@ func (m *module) encode() []byte {
 	}
 	out.section(3, s)
 
-	if m.table {
+	if len(m.table) != 0 {
 		s = nil
 		s.vec(1)
 		s.byte(0x70) // funcref
 		s.byte(0x00)
-		s.u32(uint32(len(m.funcs)))
+		s.u32(uint32(len(m.table)))
 		out.section(4, s)
 	}
 
@@ -266,14 +266,14 @@ func (m *module) encode() []byte {
 	}
 	out.section(7, s)
 
-	if m.table {
+	if len(m.table) != 0 {
 		s = nil
 		s.vec(1)
 		s.byte(0x00) // active, table 0, offset expression, function indices
 		s.i32c(0)
 		s.end()
-		s.vec(len(m.funcs))
-		for i := range m.funcs {
+		s.vec(len(m.table))
+		for _, i := range m.table {
 			s.u32(uint32(len(m.imports) + i))
 		}
 		out.section(9, s)

@@ -46,10 +46,11 @@ const Finish = "finish"
 
 // Instance is what the store keeps of one instance.
 type Instance struct {
-	ID     string
-	Birth  string // drawn at the start, in every key
-	Flow   string // the struct that implements Flow
-	Status Status
+	ID      string
+	Started int64  // start time in milliseconds, zero for legacy instances
+	Birth   string // drawn at the start, in every key
+	Flow    string // the struct that implements Flow
+	Status  Status
 
 	Fields []byte         // what it was started with, as data
 	State  []byte         // the program as it was last written; nil before it starts
@@ -79,6 +80,9 @@ type Instance struct {
 	// up from, in this version or another
 	Pass    int
 	AtStage *AtStage
+	// A stage reached with other tasks active is visible but cannot
+	// be used as a checkpoint. Preserve its name for undo and the UI.
+	LastStage string
 
 	// Version is the fingerprint of the code the instance runs: the
 	// one it was started in, until it moves to a newer one at a stage
@@ -167,8 +171,8 @@ func (i *Instance) copy() *Instance {
 
 // Runtime runs the flows of one program against a store.
 type Runtime struct {
-	// Name is what a daemon serves the program as: what its measures are
-	// noted under
+	// Name is what a daemon serves the program as: its deployment name,
+	// what its measures are noted under; empty for an unnamed program
 	Name    string
 	Program *program.Program
 	Store   Store
@@ -209,6 +213,15 @@ type Runtime struct {
 	// Ran, when set, is told of every step that leaves: its name, its
 	// key, and whether it is one never run twice
 	Ran func(step, key string, once bool)
+	// Trace reports execution milestones to an optional observer, outside the
+	// flow's state. Observers must not block or mutate the running instance.
+	Trace func(inst *Instance, kind, label, key string)
+	// Totals, when set, adds up what the program's instances traced of a
+	// measure since a time, as kept by whoever observes the traces: the
+	// daemon's console. Each runtime also counts those it saw itself,
+	// and a total is the larger of the two
+	Totals   func(program, name string, since int64) (float64, error)
+	measured measured
 
 	// HookBase is where the daemon is reached from outside, as a
 	// provider calls it: https://flows.example.com. The address an inbox
@@ -689,12 +702,48 @@ func (r *Runtime) newInstance(id, flow string, fields []byte, parent string) (*I
 	if fields, err = withInboxes(fields, run.Inboxes); err != nil {
 		return nil, err
 	}
-	return &Instance{ID: id, Birth: birth(), Flow: flow, Status: Waiting, Fields: fields, Counts: map[string]int{}, WakeAt: r.Now(), Parent: parent, Version: version}, nil
+	now := r.Now()
+	return &Instance{ID: id, Birth: birth(), Started: now, Flow: flow, Status: Waiting, Fields: fields, Counts: map[string]int{}, WakeAt: now, Parent: parent, Version: version}, nil
+}
+
+// CurrentStage also works with older checkpoints that only stored AtStage.
+func (i *Instance) CurrentStage() string {
+	if at := i.AtStage; at != nil && at.Pass == i.Pass {
+		return at.Name
+	}
+	return i.LastStage
+}
+
+// execution describes the instance as it starts or resumes. A stage can
+// be passed while other tasks run, without becoming a migration point.
+func (r *Runtime) execution(inst *Instance) *core.FlowContext {
+	info := &core.FlowContext{
+		Program: r.Name, Version: inst.Version,
+		ID: inst.ID, Name: inst.Flow, Parent: inst.Parent, Pass: inst.Pass,
+	}
+	observe := r.Trace
+	info.Publish = func(line, key string) bool {
+		r.measured.note(inst, line)
+		if observe == nil {
+			return false
+		}
+		observe(inst, "trace", line, key)
+		return true
+	}
+	info.Total = func(name string, since int64) float64 {
+		return r.total(name, since)
+	}
+	info.Stage = inst.CurrentStage()
+	if inst.CancelTaken || inst.Phase == Finish {
+		info.Cancellation = inst.Cancel
+	}
+	return info
 }
 
 // host is the runtime, as the program of one instance asks it about
 // others.
 type host struct {
+	info     *core.FlowContext
 	r        *Runtime
 	inst     *Instance
 	children *[]string
@@ -717,6 +766,7 @@ func (h *host) Cancelled(take bool) (string, bool) {
 	}
 	if take {
 		h.cancelTaken = true
+		h.info.Cancellation = now.Cancel
 	}
 	return now.Cancel, true
 }
@@ -1133,6 +1183,9 @@ func (r *Runtime) takeHeld(id string) error {
 		// due, took care of it
 		return nil
 	}
+	if r.Trace != nil {
+		r.Trace(inst, "run", "Execution picked up", "")
+	}
 	chunk, err := r.programOf(inst)
 	var unreadable *Unreadable
 	if errors.As(err, &unreadable) {
@@ -1200,7 +1253,9 @@ func (r *Runtime) takeHeld(id string) error {
 	var fault error // a write the store refused: the process stops here
 	var taking []Taken
 	var starting []*Instance
-	flowHost := &host{r: r, inst: inst, children: &children, fault: &fault, taking: &taking, starting: &starting, pass: &pass}
+	info := r.execution(inst)
+	machine.SetFlowContext(info)
+	flowHost := &host{r: r, inst: inst, info: info, children: &children, fault: &fault, taking: &taking, starting: &starting, pass: &pass}
 	machine.SetFlowHost(flowHost)
 	var queues *attempting
 	if r.Queues != nil {
@@ -1228,6 +1283,7 @@ func (r *Runtime) takeHeld(id string) error {
 		w.Undos = append([]core.Undo(nil), undos...)
 		w.Children, w.Awaits = append([]string(nil), children...), m.Awaited()
 		w.Pass, w.AtStage, w.Replaying, w.Found = pass, atStage, replaying, found()
+		w.LastStage = info.Stage
 		w.Drawn, w.Giving = copyDrawn(drawn), copyDrawn(giving)
 		w.Taking, taking = taking, nil
 		w.Starting, starting = starting, nil
@@ -1256,6 +1312,10 @@ func (r *Runtime) takeHeld(id string) error {
 			return err
 		}
 		pass++
+		info.Pass, info.Stage = pass, name
+		if r.Trace != nil {
+			r.Trace(inst, "stage", name, "")
+		}
 		counts = map[string]int{}
 		if !m.Alone() {
 			return nil
@@ -1288,6 +1348,7 @@ func (r *Runtime) takeHeld(id string) error {
 				return nil
 			}
 			atStage = moved
+			info.Stage = moved.Name
 		}
 		noted(m, nil)
 		return &core.Stop{Reason: &moving{}}
@@ -1395,8 +1456,14 @@ func (r *Runtime) takeHeld(id string) error {
 				data, fromStep, retry, err := core.Settle(name, call.Once(), answer, a.Undo, key)
 				switch {
 				case err != nil:
+					if r.Trace != nil {
+						r.Trace(inst, "error", call.Name(), key)
+					}
 					return core.NewNull(), false, err
 				case retry != nil:
+					if r.Trace != nil {
+						r.Trace(inst, "retry", call.Name(), key)
+					}
 					if tries[key] >= r.MaxTries {
 						return core.NewNull(), false, fmt.Errorf("%s asked to be run again %d times, and was not: %s", call.Name(), tries[key], retry.Reason)
 					}
@@ -1406,6 +1473,9 @@ func (r *Runtime) takeHeld(id string) error {
 				if err := r.Store.PutResult(key, Kept{Data: data, Undos: fromStep, Asked: askedOf(m, call.Args())}); err != nil {
 					fault = err
 					return core.NewNull(), false, err
+				}
+				if r.Trace != nil {
+					r.Trace(inst, "completed", call.Name(), key)
 				}
 				continue
 			}
@@ -1448,6 +1518,21 @@ func (r *Runtime) takeHeld(id string) error {
 
 			wave = append(wave, leaving{call, key})
 			v, err := call.Wait()
+			if r.Trace != nil {
+				kind := "completed"
+				var retry *core.RetryError
+				var held *core.HeldError
+				var working *core.WorkingError
+				switch {
+				case errors.As(err, &retry), errors.As(err, &held):
+					kind = "retry"
+				case errors.As(err, &working):
+					kind = "pending"
+				case err != nil:
+					kind = "error"
+				}
+				r.Trace(inst, kind, call.Name(), key)
+			}
 			if queues != nil && queues.err() != nil {
 				fault = queues.err()
 				return core.NewNull(), false, fault
@@ -1696,6 +1781,7 @@ func (r *Runtime) takeHeld(id string) error {
 	at.Counts, at.Tries, at.Retried, at.Working = copyCounts(counts), copyCounts(tries), copyMoments(retried), copyMoments(working)
 	at.Children, at.Awaits = children, nil
 	at.Pass, at.AtStage, at.Replaying, at.Found = pass, atStage, replaying, found()
+	at.LastStage = info.Stage
 	at.Drawn, at.Giving = drawn, giving
 	at.Taking = taking
 	at.Starting = starting
@@ -1948,6 +2034,7 @@ func (r *refused) Error() string { return r.err.Error() }
 // undo runs an undo's step on its own, or what stands for it in a trial.
 func (r *Runtime) undo(inst *Instance, u core.Undo, key string, attempt int) ([]byte, *sql.Tx, error) {
 	machine := NewMachine()
+	machine.SetFlowContext(r.execution(inst))
 	machine.SetClock(r.Now)
 	machine.SetStore(r.database)
 	machine.SetServed(r.Name)

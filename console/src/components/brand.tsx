@@ -23,7 +23,7 @@ export function Brand({ className }: { className?: string }) {
   return (
     <span className={cn('flex items-center gap-2.5 font-semibold tracking-tight', className)}>
       <Mark />
-      <span>flow</span>
+      <span className="font-extrabold tracking-tight">Qoqi <span className="font-medium text-muted-foreground">Flow</span></span>
     </span>
   );
 }

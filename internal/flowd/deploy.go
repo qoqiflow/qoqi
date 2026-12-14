@@ -1,7 +1,9 @@
 package flowd
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -85,7 +87,81 @@ func (r *Refused) Error() string {
 func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	d.deploying.Lock()
 	defer d.deploying.Unlock()
+	return d.deployLocked(pkg, dry, false)
+}
 
+type deploymentPlan struct {
+	report   *Report
+	record   *flowrt.Deployed
+	activate func()
+}
+
+func (d *Daemon) deployLocked(pkg *Package, dry, following bool) (*Report, error) {
+	plan, err := d.plan(pkg, dry, following)
+	if err != nil {
+		return nil, err
+	}
+	if !dry {
+		if err := d.publish([]*deploymentPlan{plan}); err != nil {
+			return nil, err
+		}
+	}
+	return plan.report, nil
+}
+
+// No fallible validation or publication writes after the commit.
+func (d *Daemon) publish(plans []*deploymentPlan) error {
+	var records []flowrt.Deployed
+	var reports []*Report
+	for _, p := range plans {
+		if p.record != nil {
+			records = append(records, *p.record)
+			reports = append(reports, p.report)
+		}
+	}
+	switch len(records) {
+	case 0:
+	case 1:
+		seq, err := d.Deployments.PutDeployment(records[0])
+		if err != nil {
+			return err
+		}
+		reports[0].Seq = seq
+	default:
+		batch, ok := d.Deployments.(interface {
+			PutDeployments([]flowrt.Deployed) ([]int64, error)
+		})
+		if !ok {
+			return errors.New("deployment store does not support atomic batches")
+		}
+		seqs, err := batch.PutDeployments(records)
+		if err != nil {
+			return err
+		}
+		for i, seq := range seqs {
+			reports[i].Seq = seq
+		}
+	}
+	for _, p := range plans {
+		p.activate()
+	}
+	return nil
+}
+
+func inventory(store flowrt.Store) ([]*flowrt.Instance, error) {
+	if strict, ok := store.(interface {
+		Inventory(string, flowrt.Status) ([]*flowrt.Instance, error)
+	}); ok {
+		return strict.Inventory("", "")
+	}
+	rows := store.List("", "")
+	if rows == nil {
+		return nil, errors.New("cannot confirm the instance inventory")
+	}
+	return rows, nil
+}
+
+func (d *Daemon) plan(pkg *Package, dry, following bool) (*deploymentPlan, error) {
 	chunk, err := program.Decode(pkg.Program)
 	if err != nil {
 		return nil, &Refused{Program: pkg.Name, Why: []string{"the program cannot be read: " + err.Error()}}
@@ -101,7 +177,11 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	if err := oneOfEachName(pkg.Name, pkg.Flows); err != nil {
 		return nil, &Refused{Program: pkg.Name, Why: []string{err.Error()}}
 	}
-	if other := d.sharingTables(pkg.Name, !d.restoring); other != "" {
+	other, err := d.sharingTables(pkg.Name, !d.restoring)
+	if err != nil {
+		return nil, err
+	}
+	if other != "" {
 		return nil, &Refused{Program: pkg.Name, Why: []string{fmt.Sprintf("%s would keep its instances in the tables of %s, deployed here already: their names differ by case or by a sign only. Deploy it under another name", pkg.Name, other)}}
 	}
 	version := chunk.Fingerprint()
@@ -146,10 +226,23 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	}
 
 	// The version before, as the store keeps its lock
-	last := d.lastLock(pkg.Name)
+	previous, err := d.readDeployment(pkg.Name)
+	if err != nil {
+		return nil, err
+	}
+	var last *flowrt.Lock
+	if previous != nil && len(previous.Lock) != 0 {
+		if err := json.Unmarshal(previous.Lock, &last); err != nil {
+			return nil, fmt.Errorf("reading the previous lock for %s: %w", pkg.Name, err)
+		}
+	}
+	rows, err := inventory(store)
+	if err != nil {
+		return nil, fmt.Errorf("reading instances of %s: %w", pkg.Name, err)
+	}
 	alive := func(match func(*flowrt.Instance) bool) int {
 		n := 0
-		for _, inst := range store.List("", "") {
+		for _, inst := range rows {
 			if inst.Status != flowrt.Done && inst.Status != flowrt.Failed && match(inst) {
 				n++
 			}
@@ -191,115 +284,143 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 	if err != nil {
 		return nil, &Refused{Program: pkg.Name, Why: []string{err.Error()}}
 	}
+	plan := &deploymentPlan{report: report}
+	data, err := json.Marshal(pkg)
+	if err != nil {
+		return nil, err
+	}
+	samePackage := previous != nil && previous.Version == version && bytes.Equal(previous.Package, data)
+	if previous != nil && !samePackage {
+		report.Same = false
+	}
+	if !report.Same && (dry || report.Moving > 0) {
+		report.moves(flowrt.WouldMoveNamed(pkg.Name, chunk, store, d.shapesOf(pkg.Name)))
+	}
 	if dry {
-		if !report.Same {
-			report.moves(flowrt.WouldMove(chunk, store, d.shapesOf(pkg.Name)))
-		}
-		return report, nil
+		return plan, nil
 	}
-
-	var boundary flowrt.Boundary
-	var sends core.Queues
-	if queues != nil {
-		sends = queues
-		// What crosses to the application is in the form of the boundary
-		boundary = Boundary{Schema: pkg.Schema}
-	}
-	if served != nil {
-		served.Runtime.Deploy(chunk, sends, boundary)
-	} else {
-		rt := flowrt.New(chunk, store, d.Out)
-		rt.Name = pkg.Name
-		rt.Workers = d.Workers
-		rt.Shapes = d.shapesOf(pkg.Name)
-		rt.Queues, rt.Boundary = sends, boundary
-		d.observe(rt)
-		rt.Finished = d.poke
-		name := pkg.Name
-		rt.Problem = func(id string, err error) {
-			// One instance the store cannot run is put aside; the others run
-			fmt.Fprintf(d.Log, "qoqi: %s: instance %s: %v\n", name, id, err)
-		}
-		served = &Program{Name: pkg.Name, Runtime: rt}
-	}
-
-	// The instances that wait on another version move to this one now,
-	// when it does what they did since their stage
-	report.moves(served.Runtime.MoveAll(false))
-
-	d.pmu.Lock()
-	served.Flows = append([]string(nil), pkg.Flows...)
-	kept := false
-	for i := range d.Programs {
-		if d.Programs[i].Name == pkg.Name {
-			d.Programs[i] = *served
-			kept = true
-		}
-	}
-	if !kept {
-		d.Programs = append(d.Programs, *served)
-	}
-	delete(d.held, pkg.Name)
-	if d.schemas == nil {
-		d.schemas, d.sources = map[string]*Schema{}, map[string]map[string]string{}
-	}
-	if pkg.Schema != nil {
-		schema := *pkg.Schema
-		schema.Files = nil
-		for file := range pkg.Sources {
-			schema.Files = append(schema.Files, file)
-		}
-		sort.Strings(schema.Files)
-		d.schemas[pkg.Name] = &schema
-	}
-	d.sources[pkg.Name] = pkg.Sources
-	d.Flows = nil
-	var schemas []*Schema
-	for _, p := range d.Programs {
-		d.Flows = append(d.Flows, p.Flows...)
-		if s := d.schemas[p.Name]; s != nil {
-			schemas = append(schemas, s)
-		}
-	}
-	if len(schemas) > 0 {
-		d.Schema = MergeSchemas("", schemas)
-	}
-	d.pmu.Unlock()
-
 	if d.Deployments != nil {
-		// Kept after the deploys before, unless it is the version deployed
-		// last: a daemon started again serves it, and deploys nothing
-		if last := d.lastDeployed(pkg.Name); last != nil && last.Version == version {
-			report.Seq = last.Seq
-		} else {
-			data, _ := json.Marshal(pkg)
-			lock, _ := json.Marshal(report.Lock)
-			said, _ := json.Marshal(report)
-			seq, err := d.Deployments.PutDeployment(flowrt.Deployed{Name: pkg.Name, Version: version, At: time.Now().UnixMilli(), Package: data, Lock: lock, Report: said})
+		switch {
+		case samePackage:
+			report.Seq = previous.Seq
+		case following || d.restoring:
+			// Old releases may omit fields which are now encoded explicitly.
+			if previous == nil || previous.Version != version {
+				return nil, fmt.Errorf("%s changed during activation, retrying", pkg.Name)
+			}
+			var saved Package
+			if err := json.Unmarshal(previous.Package, &saved); err != nil {
+				return nil, err
+			}
+			canonical, err := json.Marshal(saved)
+			if err != nil || !bytes.Equal(canonical, data) {
+				return nil, fmt.Errorf("%s package changed during activation, retrying", pkg.Name)
+			}
+			report.Seq = previous.Seq
+		default:
+			lock, err := json.Marshal(report.Lock)
 			if err != nil {
 				return nil, err
 			}
-			report.Seq = seq
+			summary, err := json.Marshal(report)
+			if err != nil {
+				return nil, err
+			}
+			plan.record = &flowrt.Deployed{Name: pkg.Name, Version: version, At: time.Now().UnixMilli(), Package: data, Lock: lock, Report: summary}
 		}
 	}
-	// The pages ask again what the program is, and its versions
-	d.hub.send(Event{Kind: "deploy", At: stamp(), Text: pkg.Name})
-	switch {
-	case report.New && report.Moved+report.Moving > 0:
-		// Held before: its instances set aside move to it, or stay aside
-		fmt.Fprintf(d.Log, "qoqi: %s deployed, version %s: %s; %d instances moved to it, %d did not\n", pkg.Name, shortVersion(version), strings.Join(pkg.Flows, ", "), report.Moved, report.Moving)
-		for _, m := range report.Staying {
-			fmt.Fprintf(d.Log, "qoqi: %s: %s stays on version %s: %s\n", pkg.Name, m.ID, shortVersion(m.From), m.Why)
+	plan.activate = func() {
+		var boundary flowrt.Boundary
+		var sends core.Queues
+		if queues != nil {
+			sends = queues
+			// What crosses to the application is in the form of the boundary
+			boundary = Boundary{Schema: pkg.Schema}
 		}
-	case report.New:
-		fmt.Fprintf(d.Log, "qoqi: %s deployed, version %s: %s\n", pkg.Name, shortVersion(version), strings.Join(pkg.Flows, ", "))
-	case report.Same:
-		fmt.Fprintf(d.Log, "qoqi: %s is version %s already\n", pkg.Name, shortVersion(version))
-	default:
-		fmt.Fprintf(d.Log, "qoqi: %s deployed, version %s; %d instances moved to it, %d move at their next stage\n", pkg.Name, shortVersion(version), report.Moved, report.Moving)
+		if served != nil {
+			served.Runtime.Deploy(chunk, sends, boundary)
+		} else {
+			rt := flowrt.New(chunk, store, d.Out)
+			rt.Name = pkg.Name
+			rt.Workers = d.Workers
+			rt.Shapes = d.shapesOf(pkg.Name)
+			rt.Queues, rt.Boundary = sends, boundary
+			d.observe(rt)
+			rt.Finished = d.poke
+			name := pkg.Name
+			rt.Problem = func(id string, err error) {
+				// One instance the store cannot run is put aside; the others run
+				fmt.Fprintf(d.Log, "qoqi: %s: instance %s: %v\n", name, id, err)
+			}
+			served = &Program{Name: pkg.Name, Runtime: rt}
+		}
+
+		// The instances that wait on another version move to this one now,
+		// when it does what they did since their stage
+		report.moves(served.Runtime.MoveAll(false))
+
+		d.pmu.Lock()
+		served.seq = report.Seq
+		served.Flows = append([]string(nil), pkg.Flows...)
+		kept := false
+		for i := range d.Programs {
+			if d.Programs[i].Name == pkg.Name {
+				d.Programs[i] = *served
+				kept = true
+			}
+		}
+		if !kept {
+			d.Programs = append(d.Programs, *served)
+		}
+		delete(d.held, pkg.Name)
+		if d.schemas == nil {
+			d.schemas, d.sources = map[string]*Schema{}, map[string]map[string]string{}
+		}
+		if pkg.Schema != nil {
+			schema := *pkg.Schema
+			schema.Files = nil
+			for file := range pkg.Sources {
+				schema.Files = append(schema.Files, file)
+			}
+			sort.Strings(schema.Files)
+			d.schemas[pkg.Name] = &schema
+		} else {
+			delete(d.schemas, pkg.Name)
+		}
+		d.sources[pkg.Name] = pkg.Sources
+		d.Flows = nil
+		var schemas []*Schema
+		for _, p := range d.Programs {
+			d.Flows = append(d.Flows, p.Flows...)
+			if s := d.schemas[p.Name]; s != nil {
+				schemas = append(schemas, s)
+			}
+		}
+		d.Schema = nil
+		if len(schemas) > 0 {
+			d.Schema = MergeSchemas("", schemas)
+		}
+		d.pmu.Unlock()
+
+		// The pages ask again what the program is, and its versions
+		d.hub.send(Event{Kind: "deploy", At: stamp(), Text: pkg.Name})
+		switch {
+		case report.New && report.Moved+report.Moving > 0:
+			// Held before: its instances set aside move to it, or stay aside
+			fmt.Fprintf(d.Log, "qoqi: %s deployed, version %s: %s; %d instances moved to it, %d did not\n", pkg.Name, shortVersion(version), strings.Join(pkg.Flows, ", "), report.Moved, report.Moving)
+			for _, m := range report.Staying {
+				fmt.Fprintf(d.Log, "qoqi: %s: %s stays on version %s: %s\n", pkg.Name, m.ID, shortVersion(m.From), m.Why)
+			}
+		case report.New:
+			fmt.Fprintf(d.Log, "qoqi: %s deployed, version %s: %s\n", pkg.Name, shortVersion(version), strings.Join(pkg.Flows, ", "))
+		case report.Same:
+			fmt.Fprintf(d.Log, "qoqi: %s is version %s already\n", pkg.Name, shortVersion(version))
+		default:
+			fmt.Fprintf(d.Log, "qoqi: %s deployed, version %s; %d instances moved to it, %d move at their next stage\n", pkg.Name, shortVersion(version), report.Moved, report.Moving)
+		}
+		d.poke()
 	}
-	d.poke()
-	return report, nil
+	return plan, nil
 }
 
 // maxStaying is how many instances that move a report names, and how many
@@ -327,19 +448,24 @@ func (r *Report) moves(moves []flowrt.Move) {
 
 // lastDeployed is the last deploy of a program the store keeps, or nil.
 func (d *Daemon) lastDeployed(name string) *flowrt.Deployed {
+	dep, _ := d.readDeployment(name)
+	return dep
+}
+
+func (d *Daemon) readDeployment(name string) (*flowrt.Deployed, error) {
 	if d.Deployments == nil {
-		return nil
+		return nil, nil
 	}
 	deployed, err := d.Deployments.Deployments()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("reading deployments: %w", err)
 	}
 	for _, dep := range deployed {
 		if dep.Name == name {
-			return &dep
+			return &dep, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // lastLock is the lock the last deploy of a program left, or nil.
@@ -402,15 +528,20 @@ func (d *Daemon) Restore() error {
 			fmt.Fprintf(d.Log, "qoqi: %s is not served: what was deployed of it cannot be read: %v\n  deploy it again: qoqi deploy\n", dep.Name, err)
 			continue
 		}
-		if other := d.sharingTables(pkg.Name, false); other != "" {
+		if other, _ := d.sharingTables(pkg.Name, false); other != "" {
 			fmt.Fprintf(d.Log, "qoqi: %s is not served: its tables are those of %s, served already; deploy it under another name\n", pkg.Name, other)
 			continue
 		}
 		if _, err := program.Decode(pkg.Program); err != nil {
-			d.hold(&pkg, dep.Version, err)
+			if err := d.hold(&pkg, dep.Version, err); err != nil {
+				return err
+			}
 			continue
 		}
 		if _, err := d.Deploy(&pkg, false); err != nil {
+			if errors.Is(err, flowrt.ErrNameOwned) {
+				return err
+			}
 			fmt.Fprintf(d.Log, "qoqi: %s is not served: %v\n  deploy it again: qoqi deploy\n", pkg.Name, err)
 		}
 	}
@@ -431,7 +562,7 @@ type Held struct {
 
 // hold keeps a program whose IR this qoqi cannot read, unserved, and says
 // so.
-func (d *Daemon) hold(pkg *Package, version string, unread error) {
+func (d *Daemon) hold(pkg *Package, version string, unread error) error {
 	why := fmt.Sprintf("%s was deployed as a program this qoqi cannot read (%v): deploy it again (qoqi deploy)", pkg.Name, unread)
 	format := program.FormatOf(pkg.Program)
 	if len(pkg.Program) == 0 {
@@ -442,15 +573,18 @@ func (d *Daemon) hold(pkg *Package, version string, unread error) {
 	}
 	if d.Open == nil {
 		fmt.Fprintf(d.Log, "qoqi: %s\n", why)
-		return
+		return nil
 	}
 	store, err := d.Open(pkg.Name)
 	if err != nil {
-		fmt.Fprintf(d.Log, "qoqi: %s is not served: %v\n", pkg.Name, err)
-		return
+		return fmt.Errorf("opening held program %s: %w", pkg.Name, err)
 	}
 	alive := 0
-	for _, inst := range store.List("", "") {
+	rows, err := inventory(store)
+	if err != nil {
+		return fmt.Errorf("reading held program %s: %w", pkg.Name, err)
+	}
+	for _, inst := range rows {
 		if inst.Status != flowrt.Done && inst.Status != flowrt.Failed {
 			alive++
 		}
@@ -462,6 +596,7 @@ func (d *Daemon) hold(pkg *Package, version string, unread error) {
 	}
 	d.held[pkg.Name] = &Held{Name: pkg.Name, Version: version, Flows: pkg.Flows, Store: store, Why: why}
 	d.pmu.Unlock()
+	return nil
 }
 
 // heldOf is the program held of that name, or nil.
@@ -508,34 +643,41 @@ func queuesOf(pkg *Package) (*flowrt.HTTPQueues, error) {
 // one against the others' too, then all served; none is served when one
 // is refused.
 func (d *Daemon) DeployAll(pkgs []*Package, dry bool) ([]*Report, error) {
+	d.deploying.Lock()
+	defer d.deploying.Unlock()
 	owner := map[string]string{}
+	tables := map[string]string{}
 	for _, pkg := range pkgs {
+		if pkg == nil {
+			return nil, errors.New("empty package")
+		}
+		prefix := flowrt.TablesOf(pkg.Name)
+		if other, ok := tables[prefix]; ok {
+			return nil, &Refused{Program: pkg.Name, Why: []string{fmt.Sprintf("%s and %s would use the same tables", other, pkg.Name)}}
+		}
+		tables[prefix] = pkg.Name
 		for _, flow := range pkg.Flows {
 			name := flows.FlowName(flow)
-			if other, taken := owner[name]; taken && other != pkg.Name {
+			if other, taken := owner[name]; taken {
 				return nil, &Refused{Program: pkg.Name, Why: []string{fmt.Sprintf("%s and %s both have a flow %s: a flow belongs to one program", other, pkg.Name, name)}}
 			}
 			owner[name] = pkg.Name
 		}
 	}
 	var reports []*Report
+	var plans []*deploymentPlan
 	for _, pkg := range pkgs {
-		report, err := d.Deploy(pkg, true)
+		plan, err := d.plan(pkg, dry, false)
 		if err != nil {
 			return nil, err
 		}
-		reports = append(reports, report)
+		plans = append(plans, plan)
+		reports = append(reports, plan.report)
 	}
-	if dry {
-		return reports, nil
-	}
-	reports = nil
-	for _, pkg := range pkgs {
-		report, err := d.Deploy(pkg, false)
-		if err != nil {
+	if !dry {
+		if err := d.publish(plans); err != nil {
 			return nil, err
 		}
-		reports = append(reports, report)
 	}
 	return reports, nil
 }
@@ -550,6 +692,14 @@ func (d *Daemon) deploy(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "request", "the request is JSON: {\"programs\": [...], \"dry\": false}, as qoqi deploy writes it")
 		return
 	}
+	var names []string
+	for _, pkg := range asked.Programs {
+		if pkg != nil {
+			names = append(names, pkg.Name)
+		}
+	}
+	r.SetPathValue("program", strings.Join(names, ","))
+	r.SetPathValue("dry", fmt.Sprint(asked.Dry))
 	reports, err := d.DeployAll(asked.Programs, asked.Dry)
 	if err != nil {
 		refused(w, err)
@@ -619,7 +769,11 @@ func (d *Daemon) Undeploy(name string) error {
 		return &Refused{Program: name, Why: []string{"this daemon serves no program " + name}}
 	}
 	var alive []string
-	for _, inst := range served.Runtime.Store.List("", "") {
+	rows, err := inventory(served.Runtime.Store)
+	if err != nil {
+		return err
+	}
+	for _, inst := range rows {
 		if inst.Status != flowrt.Done && inst.Status != flowrt.Failed {
 			alive = append(alive, inst.ID)
 		}
@@ -686,6 +840,8 @@ func (d *Daemon) Follow() error {
 	if newest, err := d.Deployments.LastDeploy(); err != nil || newest <= seen {
 		return err
 	}
+	d.deploying.Lock()
+	defer d.deploying.Unlock()
 	history, err := d.Deployments.History("", false)
 	if err != nil || len(history) == 0 {
 		return err
@@ -701,33 +857,31 @@ func (d *Daemon) Follow() error {
 		}
 		last[dep.Name] = dep
 	}
-	served := map[string]string{}
+	served := map[string]int64{}
 	for _, p := range d.programs() {
-		served[p.Name] = p.Runtime.Newest().Fingerprint()
+		served[p.Name] = p.seq
 	}
 	for _, name := range names {
 		dep := last[name]
-		version, serving := served[name]
+		seq, serving := served[name]
 		switch {
 		case dep.Version == "" && serving:
-			d.deploying.Lock()
 			d.forget(name)
-			d.deploying.Unlock()
-		case dep.Version != "" && dep.Version != version:
+		case dep.Version != "" && dep.Seq != seq:
 			if held := d.heldOf(name); held != nil && held.Version == dep.Version {
 				// Held already, for a bytecode this qoqi does not read
 				continue
 			}
 			full, ok := d.Deployments.Deploy(dep.Seq)
 			if !ok {
-				continue
+				return fmt.Errorf("reading deploy %d of %s failed, retrying", dep.Seq, name)
 			}
 			var pkg Package
 			if err := json.Unmarshal(full.Package, &pkg); err != nil {
 				return fmt.Errorf("what was deployed of %s cannot be read: %v", name, err)
 			}
-			if _, err := d.Deploy(&pkg, false); err != nil {
-				fmt.Fprintf(d.Log, "qoqi: %s, deployed by another daemon, is not served here: %v\n", name, err)
+			if _, err := d.deployLocked(&pkg, false, true); err != nil {
+				return fmt.Errorf("%s, deployed by another daemon, is not served here: %w", name, err)
 			}
 		}
 	}
@@ -746,6 +900,7 @@ func (d *Daemon) undeploy(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "request", "the request is JSON: {\"program\": \"shop\"}")
 		return
 	}
+	r.SetPathValue("program", asked.Program)
 	if err := d.Undeploy(asked.Program); err != nil {
 		refused(w, err)
 		return
@@ -756,14 +911,16 @@ func (d *Daemon) undeploy(w http.ResponseWriter, r *http.Request) {
 // sharingTables is another program, served or deployed here before,
 // whose tables a program of that name would have: Shop for shop, a-b for
 // a_b. Its instances would be run twice, by both.
-func (d *Daemon) sharingTables(name string, deployedBefore bool) string {
+func (d *Daemon) sharingTables(name string, deployedBefore bool) (string, error) {
 	tables := flowrt.TablesOf(name)
 	var names []string
 	for _, p := range d.programs() {
 		names = append(names, p.Name)
 	}
 	if deployedBefore && d.Deployments != nil {
-		if history, err := d.Deployments.History("", false); err == nil {
+		if history, err := d.Deployments.History("", false); err != nil {
+			return "", err
+		} else {
 			for _, deployed := range history {
 				names = append(names, deployed.Name)
 			}
@@ -771,8 +928,8 @@ func (d *Daemon) sharingTables(name string, deployedBefore bool) string {
 	}
 	for _, other := range names {
 		if other != name && flowrt.TablesOf(other) == tables {
-			return other
+			return other, nil
 		}
 	}
-	return ""
+	return "", nil
 }

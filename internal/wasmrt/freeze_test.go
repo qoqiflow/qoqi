@@ -13,6 +13,19 @@ import (
 	"github.com/qoqiflow/qoqi/internal/wasmgen"
 )
 
+func TestFreezeAcrossInitialHeapEnd(t *testing.T) {
+	p := pool{top: blockSize + 2, offsets: []int32{-1, 0}, pristine: []byte{1, 2}}
+	block := make([]byte, blockSize)
+	copy(block, p.pristine)
+	if !p.same(blockSize, block) || !p.same(blockSize, block[:1]) {
+		t.Fatal("the last partial block should match with a zero tail")
+	}
+	block[2] = 3
+	if p.same(blockSize, block) {
+		t.Fatal("a write past the initial heap must be frozen")
+	}
+}
+
 // Tasks that wait for the clock, a heap with what they made, a closure
 // that counts: the program frozen every time no task can go on, and taken
 // up each time in a new machine from the bytes alone, says what it says

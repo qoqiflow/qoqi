@@ -94,7 +94,26 @@ func (fc *FunctionCompiler) compileReturnStmt(stmt *ast.ReturnStmt) {
 	if stmt.Value != nil {
 		val = fc.returned(fc.compileExpr(stmt.Value))
 	}
+	fc.emitReturn(val)
+	fc.startDeadBlock()
+}
+
+type inlineReturn struct {
+	result *ir.Register
+	end    *ir.BasicBlock
+	depth  int
+}
+
+func (fc *FunctionCompiler) emitReturn(val ir.Value) {
+	if dest := fc.inline; dest != nil {
+		if val == nil {
+			val = ir.Constant{Val: nil, Type: "Null"}
+		}
+		fc.builder.Emit(ir.OpMov, dest.result, val)
+		fc.runDefers(dest.depth)
+		fc.builder.CreateJmp(dest.end)
+		return
+	}
 	fc.runDefers(0)
 	fc.builder.CreateRet(val)
-	fc.startDeadBlock()
 }

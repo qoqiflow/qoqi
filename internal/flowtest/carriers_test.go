@@ -209,3 +209,46 @@ fn main() {
 		}
 	}
 }
+
+// What the steps of a flow trace is added up by trace.total, each step
+// once however many times it runs: what a budget is checked against.
+func TestTracedMeasuresAddUp(t *testing.T) {
+	out, err := run(t, `
+import std.flow;
+import std.flow.{Flow, Per};
+import std.trace;
+
+struct Count { times: Int; }
+
+impl Flow<Float> for Count {
+    fn run() -> Float {
+        for i in 0..self.times {
+            spend(i);
+        }
+        return seen();
+    }
+}
+
+step fn spend(i: Int) {
+    trace.withAttributes({"step": "spend"}, fn() {
+        trace.measure("spent", 1.5, "USD", "${i}");
+    });
+}
+
+step fn seen() -> Float {
+    return trace.total("spent", Per.Day.length());
+}
+
+fn main() {
+    let trial = flow.test(Count { times: 3 });
+    trial.go();
+    println(trial.result() ?? -1.0);
+}
+`)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "4.5") {
+		t.Errorf("expected the three measures added up, 4.5:\n%s", out)
+	}
+}

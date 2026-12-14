@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qoqiflow/qoqi/internal/natives"
 )
@@ -55,6 +57,11 @@ func show(v natives.Value) string {
 }
 
 func TestTheNativesAsTheVM(t *testing.T) {
+	// The reference time.fields and time.moment calls were made in UTC.
+	local := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = local })
+	environment := map[string]string{"std.os.platform": runtime.GOOS, "std.fs.tempDir": os.TempDir()}
 	kept, err := os.ReadFile("testdata/asthevm.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +79,12 @@ func TestTheNativesAsTheVM(t *testing.T) {
 	for _, name := range names {
 		if !natives.Has(name) {
 			t.Errorf("%s: no such native", name)
+			continue
+		}
+		if value, ok := environment[name]; ok {
+			if got, err := natives.Call(c, name, nil); err != nil || got != value {
+				t.Errorf("%s = %v, %v, want %q", name, got, err, value)
+			}
 			continue
 		}
 		hash := sha256.New()

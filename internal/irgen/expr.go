@@ -2,7 +2,6 @@ package irgen
 
 import (
 	"fmt"
-	"github.com/qoqiflow/qoqi/internal/types"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/ir"
 	"github.com/qoqiflow/qoqi/internal/resolve"
+	"github.com/qoqiflow/qoqi/internal/types"
 )
 
 // compileExpr compiles an expression and returns the register containing the result
@@ -18,7 +18,19 @@ func (fc *FunctionCompiler) compileExpr(expr ast.Expr) (reg *ir.Register) {
 		return nil
 	}
 	fc.setPos(expr)
-	defer func() { fc.noteType(reg, fc.gen.typeInfo.Types[expr]) }()
+	defer func() {
+		if descriptor, copyArray := fc.gen.typeInfo.ArrayViews[expr]; copyArray {
+			fc.setPos(expr)
+			if descriptor != "" {
+				cast := fc.builder.CreateMov(ir.Constant{Val: CastIntrinsic, Type: "FuncRef"})
+				desc := fc.builder.CreateMov(ir.Constant{Val: descriptor, Type: "String"})
+				reg = fc.builder.CreateCall(cast, reg, desc)
+			}
+			snapshot := fc.builder.CreateMov(ir.Constant{Val: "__array_copy", Type: "FuncRef"})
+			reg = fc.builder.CreateCall(snapshot, reg)
+		}
+		fc.noteType(reg, fc.gen.typeInfo.Types[expr])
+	}()
 
 	switch e := expr.(type) {
 	case *ast.Literal:
@@ -102,6 +114,11 @@ func (fc *FunctionCompiler) compileLiteral(lit *ast.Literal) *ir.Register {
 func (fc *FunctionCompiler) compileIdent(ident *ast.Ident) *ir.Register {
 	// Check if it's a local variable
 	if reg, ok := fc.lookup(ident.Name); ok {
+		// A later operand can call a closure that replaces this cell.
+		// Keep the value at the point the expression reads it.
+		if fc.gen.captureInfo.IsEscaped(fc.gen.resolveTable.Defs[ident]) {
+			return fc.builder.CreateMov(reg)
+		}
 		return reg
 	}
 
@@ -277,8 +294,7 @@ func (fc *FunctionCompiler) compileTry(expr *ast.UnaryExpr) *ir.Register {
 		fc.builder.CreateCall(fc.builder.CreateMov(ir.Constant{Val: "panic", Type: "FuncRef"}), reason)
 		fc.builder.CreateRet(value)
 	} else {
-		fc.runDefers(0)
-		fc.builder.CreateRet(value)
+		fc.emitReturn(value)
 	}
 
 	fc.builder.SetBlock(goOnBlock)
@@ -392,15 +408,17 @@ func (fc *FunctionCompiler) compileCompoundAssignment(expr *ast.BinaryExpr, op s
 
 	switch target := expr.Left.(type) {
 	case *ast.Ident:
-		value := fc.compileExpr(expr.Right)
-		fc.setPos(expr)
 		if reg, ok := fc.lookup(target.Name); ok {
-			// The variable's register is both operand and destination
-			fc.builder.Emit(irOp, reg, reg, value)
+			current := fc.compileIdent(target)
+			value := fc.compileExpr(expr.Right)
+			fc.setPos(expr)
+			fc.builder.Emit(irOp, reg, current, value)
 			return reg
 		}
 		if upvalIdx, ok := fc.upvalues[target.Name]; ok {
 			current := fc.builder.CreateLoadUpvalue(upvalIdx)
+			value := fc.compileExpr(expr.Right)
+			fc.setPos(expr)
 			result := fc.builder.NewRegister()
 			fc.builder.Emit(irOp, result, current, value)
 			fc.builder.CreateStoreUpvalue(upvalIdx, result)
@@ -539,7 +557,7 @@ func (fc *FunctionCompiler) compileCallExpr(expr *ast.CallExpr) *ir.Register {
 	// The length of an array or a text is one instruction, not a call
 	if ident, ok := expr.Func.(*ast.Ident); ok && len(expr.Args) == 1 && isLengthFunction(ident.Name) {
 		if _, hidden := fc.lookup(ident.Name); !hidden {
-			value := fc.compileExpr(expr.Args[0])
+			value := fc.lengthReceiver(expr.Args[0])
 			fc.setPos(expr)
 			dest := fc.builder.NewRegister()
 			fc.builder.Emit(ir.OpLen, dest, value)
@@ -567,16 +585,17 @@ func isLengthFunction(name string) bool {
 // called directly; when only a trait is known, the value is asked: it
 // carries the name of its type, and the method is that type's.
 func (fc *FunctionCompiler) compileMethodCall(expr *ast.CallExpr, member *ast.MemberExpr, how dispatch, structName string) *ir.Register {
-	receiver := fc.compileExpr(member.Expr)
-	fc.setPos(member)
-
 	if how == dispatchStatic && len(expr.Args) == 0 && fc.gen.isLengthMethod(structName, member.Name) {
+		receiver := fc.lengthReceiver(member.Expr)
+		fc.setPos(member)
 		// items.len(): the length of an array or a text is one instruction
 		dest := fc.builder.NewRegister()
 		fc.builder.Emit(ir.OpLen, dest, receiver)
 		return dest
 	}
 
+	receiver := fc.compileExpr(member.Expr)
+	fc.setPos(member)
 	if how == dispatchStatic && len(expr.Args) == 1 && fc.gen.forwarded(structName, member.Name) == resolve.PushFunction {
 		// items.push(value): one instruction, like the length
 		value := fc.compileExpr(expr.Args[0])
@@ -698,8 +717,53 @@ func isVariadic(fn *ast.FnDecl) bool {
 	return last.Type != nil && last.Type.Kind == ast.TypeVariadic
 }
 
+// A narrowed array need not escape for .len() or a scalar item read.
+// Verify the receiver, and cast just the item read. Keep snapshot semantics
+// whenever the index could run user code or an item could itself be mutable.
+func (fc *FunctionCompiler) checkedArray(expr ast.Expr) *ir.Register {
+	var value *ir.Register
+	switch e := expr.(type) {
+	case *ast.Ident:
+		value = fc.compileIdent(e)
+	case *ast.MemberExpr:
+		value = fc.compileMemberExpr(e)
+	default:
+		return nil
+	}
+	fn := fc.builder.CreateMov(ir.Constant{Val: "__array_ref", Type: "FuncRef"})
+	return fc.builder.CreateCall(fn, value)
+}
+
+func (fc *FunctionCompiler) lengthReceiver(expr ast.Expr) *ir.Register {
+	if strings.HasPrefix(fc.gen.typeInfo.ArrayViews[expr], "[") {
+		if value := fc.checkedArray(expr); value != nil {
+			return value
+		}
+	}
+	return fc.compileExpr(expr)
+}
+
 // compileIndexExpr compiles an index expression (array access)
 func (fc *FunctionCompiler) compileIndexExpr(expr *ast.IndexExpr) *ir.Register {
+	switch expr.Index.(type) {
+	case *ast.Ident, *ast.Literal:
+		descriptor := fc.gen.typeInfo.ArrayViews[expr.Expr]
+		switch descriptor {
+		case "[int]", "[float]", "[bool]", "[string]":
+			if types.IsRange(fc.gen.typeInfo.Types[expr.Index]) {
+				break
+			}
+			if arr := fc.checkedArray(expr.Expr); arr != nil {
+				index := fc.compileExpr(expr.Index)
+				fc.setPos(expr)
+				item := fc.builder.NewRegister()
+				fc.builder.Emit(ir.OpGetIndex, item, arr, index)
+				cast := fc.builder.CreateMov(ir.Constant{Val: CastIntrinsic, Type: "FuncRef"})
+				desc := fc.builder.CreateMov(ir.Constant{Val: descriptor[1 : len(descriptor)-1], Type: "String"})
+				return fc.builder.CreateCall(cast, item, desc)
+			}
+		}
+	}
 	arr := fc.compileExpr(expr.Expr)
 	index := fc.compileExpr(expr.Index)
 	fc.setPos(expr)

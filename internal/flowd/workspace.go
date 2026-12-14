@@ -413,7 +413,7 @@ func (d *Daemon) compileDraft(name string, files map[string]string) (*compiler.R
 			sources[root+"/"+f] = text
 		}
 	}
-	pkg, err := PackageOf(name, root+"/"+entry, result.AST, result.Program, sources)
+	pkg, err := PackageOf(name, root+"/"+entry, result.DeploymentAST(), result.Program, sources)
 	if err != nil {
 		return result, nil, checked, err
 	}

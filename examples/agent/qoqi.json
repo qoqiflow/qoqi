@@ -1,0 +1,7 @@
+{
+    "name": "agent",
+    "entry": "main.qi",
+    "queues": {
+        "desk": { "url": "env:SUPPORT_DESK_URL", "secret": "env:SUPPORT_DESK_SECRET" }
+    }
+}

@@ -689,6 +689,12 @@ pub fn decodeValue<T>(document: Json) -> Result<T, DecodeError> {
     return Ok(made as T);
 }
 
+// A value of a type given as a value, read from a document: what
+// decodeValue does for a type known only when the program runs.
+pub fn decodeType(type: Type, document: Json) -> Result<Any, DecodeError> {
+    return read(type, document, "");
+}
+
 // A value of a type, read from a document.
 fn read(type: Type, value: Json, path: String) -> Result<Any, DecodeError> {
     match type.kind() {

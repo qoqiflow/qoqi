@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Timeline } from '@/features/logs/logs';
 import { CancelDialog } from '@/features/instances/cancel';
 import { CodeView, type Note } from '@/components/code';
 import { Inboxes } from '@/features/instances/inbox';
@@ -14,13 +15,13 @@ import { AnswerDialog, EndDialog, ResumeDialog } from '@/features/instances/stop
 import { Fields, Value } from '@/components/value';
 import { awaited, doing, isLibrary, shortFile, waitsFor } from '@/lib/describe';
 import { givenFields, keyParts, qoqi, outcomeOf, toPlain } from '@/lib/qoqi';
-import { useInstance, useInstances, useProgram, useSource } from '@/lib/queries';
+import { useInstance, useChildren, useProgram, useSource } from '@/lib/queries';
 import { clock, relative, useNow } from '@/lib/time';
 import type { Detail, FlowInfo, Kept, Place, PlaceFrame, Program } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 export function InstancePage() {
-  const id = decodeURIComponent(useParams().id ?? '');
+  const id = useParams().id ?? '';
   const detail = useInstance(id);
   const program = useProgram();
 
@@ -43,8 +44,9 @@ export function InstancePage() {
       </div>
     );
   }
-  const flow = program.data?.flows.find((f) => f.name === detail.data.flow);
-  return <InstanceView detail={detail.data} flow={flow} program={program.data} />;
+  const schema = detail.data.behind ? detail.data.pinnedSchema : program.data;
+  const flow = schema?.flows.find((f) => f.name === detail.data.flow);
+  return <InstanceView detail={detail.data} flow={flow} program={schema} />;
 }
 
 /** The frames of a task that are the program's own, innermost first. */
@@ -69,7 +71,7 @@ function InstanceView({ detail, flow, program }: { detail: Detail; flow?: FlowIn
     <div className="grid gap-6">
       <nav className="flex items-center gap-1.5 text-sm text-muted-foreground" aria-label="Where">
         <Link to="/instances" className="hover:text-foreground">
-          Instances
+          Executions
         </Link>
         <ChevronRight className="size-3.5" />
         <Link to={`/instances?flow=${detail.flow}`} className="hover:text-foreground">
@@ -146,6 +148,7 @@ function InstanceView({ detail, flow, program }: { detail: Detail; flow?: FlowIn
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          {!ended && <Button variant="outline" asChild className="xl:hidden"><a href="#inputs">Inputs & inboxes</a></Button>}
           <Button
             variant="outline"
             onClick={() => launch({ flow: detail.flow, fields: toPlain(given) })}
@@ -174,10 +177,10 @@ function InstanceView({ detail, flow, program }: { detail: Detail; flow?: FlowIn
         <div role="alert" className="flex gap-3 rounded-xl border border-destructive/30 bg-destructive/6 p-4">
           <CircleAlert className="mt-0.5 size-5 shrink-0 text-destructive" />
           <div className="grid gap-1">
-            <span className="font-medium">Stopped, for a person</span>
+            <span className="font-medium">Execution stopped</span>
             <span className="font-mono text-sm break-words">{detail.stopped}</span>
             <span className="text-sm text-muted-foreground">
-              Nothing more happens alone. What waits for it waits on. Once the program is fixed, resume it; if the world was put right by hand, end it.
+              Review the error before resuming. If the issue was resolved externally, you can end the execution here.
             </span>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button onClick={() => setResuming(true)}>
@@ -196,21 +199,25 @@ function InstanceView({ detail, flow, program }: { detail: Detail; flow?: FlowIn
 
       {ended && <Ended detail={detail} />}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_21rem]">
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_21rem]">
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-6">
           {(detail.sending?.length ?? 0) > 0 && <Sending detail={detail} now={now} />}
-          <Where detail={detail} flow={flow} program={program} now={now} />
-          <Tabs defaultValue="steps" className="min-w-0">
+
+          <Tabs defaultValue="timeline" className="min-w-0">
             <TabsList>
+              <TabsTrigger value="timeline">Timeline</TabsTrigger>
               <TabsTrigger value="steps">Steps · {detail.kept.length}</TabsTrigger>
-              <TabsTrigger value="output">Output · {detail.output.length}</TabsTrigger>
-              <TabsTrigger value="kept">What is kept</TabsTrigger>
+              <TabsTrigger value="code">Code</TabsTrigger>
+              <TabsTrigger value="output">Output</TabsTrigger>
+              <TabsTrigger value="kept">Raw data</TabsTrigger>
             </TabsList>
+            <TabsContent value="timeline"><Timeline key={detail.birth} id={detail.id} birth={detail.birth} /></TabsContent>
+            <TabsContent value="code"><Where detail={detail} flow={flow} program={program} now={now} /></TabsContent>
             <TabsContent value="steps">
               <Steps detail={detail} />
             </TabsContent>
             <TabsContent value="output">
-              <Output detail={detail} />
+              <Timeline key={detail.birth} id={detail.id} birth={detail.birth} output />
             </TabsContent>
             <TabsContent value="kept">
               <pre className="max-h-[32rem] overflow-auto rounded-xl border bg-card p-4 font-mono text-xs leading-5">
@@ -219,10 +226,10 @@ function InstanceView({ detail, flow, program }: { detail: Detail; flow?: FlowIn
             </TabsContent>
           </Tabs>
         </div>
-        <aside className="grid min-w-0 content-start gap-4">
+        <aside id="inputs" className="grid min-w-0 scroll-mt-20 content-start gap-4">
           {!ended && <WaitsFor detail={detail} now={now} />}
           {!ended && program && (flow?.inboxes?.length ?? 0) > 0 && <Inboxes instance={detail} inboxes={flow!.inboxes!} program={program} />}
-          <Panel title="Fields" note="what it was started with">
+          <Panel title="Input fields">
             <Fields value={given} />
           </Panel>
           <Undos detail={detail} />
@@ -365,8 +372,8 @@ function Where({ detail, flow, program, now }: { detail: Detail; flow?: FlowInfo
     <section className="grid gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold">
-          {detail.status === 'done' || detail.status === 'failed' ? 'Its run' : 'Where it is'}
-          <span className="ml-2 font-normal text-muted-foreground">the program is the chart</span>
+          {detail.status === 'done' || detail.status === 'failed' ? 'Its run' : 'Source location'}
+          <span className="ml-2 font-normal text-muted-foreground">current execution point</span>
         </h2>
         {tasks.length > 1 && (
           <div className="flex flex-wrap gap-1 rounded-lg border bg-card p-1" role="tablist" aria-label="Tasks">
@@ -526,30 +533,10 @@ function Steps({ detail }: { detail: Detail }) {
   );
 }
 
-function Output({ detail }: { detail: Detail }) {
-  if (detail.output.length === 0) {
-    return (
-      <p className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
-        Nothing printed while this daemon ran it. What a step prints shows here, as it prints it.
-      </p>
-    );
-  }
-  return (
-    <ol className="max-h-[28rem] overflow-auto rounded-xl border bg-card py-2 font-mono text-[0.8125rem] leading-6">
-      {detail.output.map((l, i) => (
-        <li key={i} className="grid grid-cols-[6.5rem_1fr] gap-3 px-4 hover:bg-accent/40">
-          <span className="text-xs leading-6 text-muted-foreground tabular-nums">{clock(l.at)}</span>
-          <span className="break-words whitespace-pre-wrap">{l.text}</span>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 function WaitsFor({ detail, now }: { detail: Detail; now: number }) {
   if (detail.tasks.length === 0) return null;
   return (
-    <Panel title="Waits for" icon={<Clock className="size-4 self-center text-warning" />}>
+    <Panel title="Current wait" icon={<Clock className="size-4 self-center text-warning" />}>
       <ul className="grid gap-4">
         {detail.tasks.map((t) => {
           const left = t.until ? t.until - now : 0;
@@ -561,7 +548,7 @@ function WaitsFor({ detail, now }: { detail: Detail; now: number }) {
                 <div className="grid gap-1">
                   <span className="font-mono text-2xl font-semibold tabular-nums tracking-tight">{left > 0 ? relative(t.until, now).replace('in ', '') : 'now'}</span>
                   <span className="text-xs text-muted-foreground">
-                    {clock(t.until)} · the store wakes it, whatever runs meanwhile
+                    Scheduled wake · {clock(t.until)}
                   </span>
                 </div>
               )}
@@ -581,7 +568,7 @@ function WaitsFor({ detail, now }: { detail: Detail; now: number }) {
 function Undos({ detail }: { detail: Detail }) {
   const undos = detail.undos ?? [];
   return (
-    <Panel title="If it fails" note={undos.length ? 'undone, the last first' : undefined} icon={<Undo2 className="size-4 self-center text-violet-500" />}>
+    <Panel title="Rollback" note={undos.length ? 'reverse order' : undefined} icon={<Undo2 className="size-4 self-center text-violet-500" />}>
       {undos.length === 0 ? (
         <p className="text-sm text-muted-foreground">Nothing to undo.</p>
       ) : (
@@ -601,7 +588,7 @@ function Undos({ detail }: { detail: Detail }) {
 }
 
 function Family({ detail }: { detail: Detail }) {
-  const all = useInstances().data ?? [];
+  const all = useChildren(detail.id, !!detail.children?.length).data ?? [];
   const children = detail.children ?? [];
   if (!detail.parent && children.length === 0) return null;
   return (

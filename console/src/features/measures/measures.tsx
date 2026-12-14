@@ -7,7 +7,7 @@ import { useMeasures } from '@/lib/queries';
 import type { MeasureStats } from '@/lib/types';
 import { StatTile } from '@/features/activity/charts';
 
-// What the steps measured with flow.measure: the tokens a model read, the
+// What the steps traced with trace.measure: the tokens a model read, the
 // dollars it cost, anything a program counts. Each measure over the days
 // chosen, day by day, and by its attributes, as OpenTelemetry has them.
 
@@ -21,7 +21,7 @@ const spans = [
 // The choice of every program: no program is called this
 const all = '\u0000all';
 
-const example = 'flow.measure("shop.revenue", cents.toFloat() / 100.0, "USD", {"region": region});';
+const example = 'trace.withAttributes({"region": region}, fn() { trace.measure("shop.revenue", cents.toFloat() / 100.0, "USD", flow.key()); });';
 
 export function MeasuresPage() {
   const [days, setDays] = useState(7);
@@ -35,7 +35,7 @@ export function MeasuresPage() {
         <div className="grid gap-1">
           <h1 className="text-2xl font-semibold tracking-tight">Measures</h1>
           <p className="text-sm text-muted-foreground">
-            What the steps noted with <span className="font-mono">flow.measure</span>: counted once, with the step that noted it.
+            What the steps traced with <span className="font-mono">trace.measure</span>: each sample counted once, however many times its step runs.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">

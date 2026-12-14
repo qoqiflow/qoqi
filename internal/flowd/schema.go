@@ -276,7 +276,7 @@ func (s *schema) typeOf(t *ast.Type, bound map[string]*Type) *Type {
 	if t.Name == "std.flow.Inbox" && len(args) == 1 {
 		return &Type{Kind: "inbox", Elem: args[0], Text: text}
 	}
-	if st := s.structs[t.Name]; st != nil && (!strings.HasPrefix(t.Name, "std.") || strings.HasPrefix(t.Name, "std.money.")) {
+	if st := s.structs[t.Name]; st != nil && (!strings.HasPrefix(t.Name, "std.") || scalarRecord(st) || strings.HasPrefix(t.Name, "std.money.")) {
 		s.declare(name, func() *Decl {
 			d := &Decl{Kind: "struct", Name: t.Name, Text: text, Doc: s.doc(st.Pos.File, st.Pos.Line), At: position(st.BaseNode)}
 			d.Fields = s.fields(st.Fields, params(st.TypeParams, args))
@@ -307,6 +307,26 @@ func (s *schema) typeOf(t *ast.Type, bound map[string]*Type) *Type {
 		return &Type{Kind: "enum", Name: name, Text: text, Base: t.Name, Args: args}
 	}
 	return &Type{Kind: "other", Name: name, Text: text}
+}
+
+// Public library records containing only scalar fields cross the same
+// JSON boundary as application records. A bare JSON object would lose its
+// runtime type, so reflection could not read it back when tracing the flow.
+func scalarRecord(st *ast.StructDecl) bool {
+	if !st.Pub || len(st.TypeParams) > 0 || len(st.Fields) == 0 {
+		return false
+	}
+	for _, f := range st.Fields {
+		if f.Private || f.Type == nil || f.Type.Kind != ast.TypeBasic {
+			return false
+		}
+		switch f.Type.Name {
+		case "Int", "Float", "Bool", "String":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // declare keeps a declaration once: a type that holds itself is
@@ -385,24 +405,99 @@ func (s *schema) doc(file string, line int) string {
 
 // MergeSchemas is what a daemon knows of the programs it serves, as one:
 // their flows, their steps, their types and their files. A flow belongs
-// to one program; a type two programs have of one name is the first's.
+// to one program. Qualify duplicate lookup keys, keeping the original
+// names on declarations for the wire format. Never mutate a live schema.
 func MergeSchemas(entry string, schemas []*Schema) *Schema {
 	if len(schemas) == 1 {
 		return schemas[0]
 	}
 	out := &Schema{Entry: entry, Types: map[string]*Decl{}}
+	counts := map[string]int{}
 	for _, s := range schemas {
+		for name := range s.Types {
+			counts[name]++
+		}
+	}
+	for i, s := range schemas {
+		for name := range s.Types {
+			if counts[name] > 1 {
+				s = scopedSchema(s, fmt.Sprintf("%d:", i), counts)
+				break
+			}
+		}
 		out.Flows = append(out.Flows, s.Flows...)
 		out.Steps = append(out.Steps, s.Steps...)
 		out.Files = append(out.Files, s.Files...)
 		for name, decl := range s.Types {
-			if _, taken := out.Types[name]; !taken {
-				out.Types[name] = decl
-			}
+			out.Types[name] = decl
 		}
 	}
 	sort.Slice(out.Steps, func(i, j int) bool { return out.Steps[i].Name < out.Steps[j].Name })
 	sort.Strings(out.Files)
+	return out
+}
+
+func scopedSchema(s *Schema, prefix string, counts map[string]int) *Schema {
+	key := func(name string) string {
+		if counts[name] > 1 {
+			return prefix + name
+		}
+		return name
+	}
+	var scoped func(*Type) *Type
+	scoped = func(t *Type) *Type {
+		if t == nil {
+			return nil
+		}
+		v := *t
+		if t.Kind == "struct" || t.Kind == "enum" {
+			v.Name = key(t.Name)
+		}
+		v.Elem = scoped(t.Elem)
+		v.Of = mapSchema(t.Of, scoped)
+		v.Args = mapSchema(t.Args, scoped)
+		return &v
+	}
+	fields := func(fs []*Field) []*Field {
+		return mapSchema(fs, func(f *Field) *Field {
+			v := *f
+			v.Type = scoped(f.Type)
+			return &v
+		})
+	}
+	out := *s
+	out.Flows = mapSchema(s.Flows, func(f *FlowInfo) *FlowInfo {
+		v := *f
+		v.Fields, v.Inboxes, v.Returns = fields(f.Fields), fields(f.Inboxes), scoped(f.Returns)
+		return &v
+	})
+	out.Steps = mapSchema(s.Steps, func(step *StepInfo) *StepInfo {
+		v := *step
+		v.Params, v.Returns = fields(step.Params), scoped(step.Returns)
+		return &v
+	})
+	out.Types = make(map[string]*Decl, len(s.Types))
+	for name, decl := range s.Types {
+		d := *decl
+		d.Fields = fields(decl.Fields)
+		d.Variants = mapSchema(decl.Variants, func(variant *Variant) *Variant {
+			v := *variant
+			v.Values = fields(variant.Values)
+			return &v
+		})
+		out.Types[key(name)] = &d
+	}
+	return &out
+}
+
+func mapSchema[T any](items []*T, clone func(*T) *T) []*T {
+	if items == nil {
+		return nil
+	}
+	out := make([]*T, len(items))
+	for i, item := range items {
+		out[i] = clone(item)
+	}
 	return out
 }
 

@@ -123,7 +123,8 @@ type emitter struct {
 	f      *lfn
 	cls    class
 	locals map[int]uint32
-	nI64   uint32 // the i64 locals, parameters included: what a frame keeps
+	nI64   uint32             // the i64 locals, parameters included: what a frame keeps
+	live   map[*inst][]uint32 // by call that can suspend, the locals its frame keeps (liveAtCalls)
 	state  uint32
 	tmp    uint32
 	s1, s2 uint32 // i64 scratch
@@ -193,9 +194,12 @@ func (g *gen) emit(f *lfn) (buf, []byte, error) {
 		e.writeRegions()
 		e.cur.i64c(valueNull)
 	} else {
-		// Every call that can suspend goes to the end of one block to keep
-		// the frame: written once, not at each call, since a frame is all
-		// the locals, and a function with many calls has many locals too
+		// A call that suspends keeps the locals alive there (liveAtCalls)
+		// and goes to the end of one block, which leaves the function
+		e.live = e.liveAtCalls()
+		if observeLive != nil {
+			observeLive(f.name, e.live)
+		}
 		e.prologue(&e.cur)
 		e.cur.byte(opBlock)
 		e.cur.byte(blockVoid)
@@ -203,7 +207,6 @@ func (g *gen) emit(f *lfn) (buf, []byte, error) {
 		e.writeRegions()
 		e.cur.end()
 		e.pop()
-		e.saveFrame()
 		e.cur.get(e.s1) // where it is, when the calls in progress are asked for
 		e.cur.byte(opI32WrapI64)
 		e.cur.call(e.g.index["rt_trace"])
@@ -460,7 +463,14 @@ func (e *emitter) call(in *inst) {
 	case kCellNew:
 		e.get(in.args[0])
 		e.cur.call(e.g.index["rt_new_cell"])
+		// A captured parameter starts in the same local as its future
+		// cell. On GC the allocation returns zero and is retried. Save
+		// the original parameter in the frame until allocation succeeds.
+		e.cur.set(e.s2)
+		e.check(in, c, 0)
+		e.cur.get(e.s2)
 		e.putLocal(in.dest)
+		return
 	}
 	e.check(in, c, 0)
 }
@@ -484,8 +494,7 @@ func (e *emitter) check(in *inst, c class, nest uint32) {
 		e.cur.i32c(reasonSuspend)
 		e.cur.byte(opI32GeU)
 		e.cur.ifVoid()
-		e.cur.i32c(int32(e.stateOf()))
-		e.cur.set(e.state)
+		e.saveFrame(e.stateOf(), e.live[in])
 		e.cur.i64c(uint64(uint32(pos)))
 		e.cur.set(e.s1)
 		e.cur.br(e.depthOf(func(l label) bool { return l.kind == lSuspend }, nest+2))
@@ -511,20 +520,25 @@ func (e *emitter) check(in *inst, c class, nest uint32) {
 
 func (e *emitter) frameSize() int32 { return int32(8 * (e.nI64 + 1)) }
 
-// saveFrame keeps the frame of a suspension: every i64 local, then the
-// state it is taken up at, in the local state.
-func (e *emitter) saveFrame() {
+// saveFrame keeps the frame of a suspension: the i64 locals given, each
+// in its word (every one when none are given), then the state it is
+// taken up at. The words of the others are left zero.
+func (e *emitter) saveFrame(state int, locals []uint32) {
 	e.cur.i32c(e.frameSize())
 	e.cur.call(e.g.index["rt_frame_push"])
 	e.cur.set(e.tmp)
-	for j := uint32(0); j < e.nI64; j++ {
+	if locals == nil {
+		for j := uint32(0); j < e.nI64; j++ {
+			locals = append(locals, j)
+		}
+	}
+	for _, j := range locals {
 		e.cur.get(e.tmp)
 		e.cur.get(j)
 		e.cur.storeI64(8 * j)
 	}
 	e.cur.get(e.tmp)
-	e.cur.get(e.state)
-	e.cur.byte(opI64ExtendU)
+	e.cur.i64c(uint64(state))
 	e.cur.storeI64(8 * e.nI64)
 }
 

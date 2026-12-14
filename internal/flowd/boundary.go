@@ -48,8 +48,12 @@ func (p *Schema) Plain(value any, t *Type) any {
 		}
 		keys, _ := object["keys"].([]any)
 		values, _ := object["values"].([]any)
+		dead, _ := object["dead"].([]any)
 		out := &fields{values: map[string]any{}}
 		for i, key := range keys {
+			if i < len(dead) && dead[i] == true {
+				continue
+			}
 			if i < len(values) {
 				out.set(fmt.Sprint(key), p.Plain(values[i], t.Elem))
 			}

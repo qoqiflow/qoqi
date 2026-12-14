@@ -209,7 +209,9 @@ func (d *Daemon) authenticate(r *http.Request) (Principal, string) {
 	}
 	if d.Keep != nil {
 		if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
-			s, ok := d.Keep.Session(sessionID(c.Value), time.Now().UnixMilli())
+			// Background reads and open event streams never extend an idle login.
+			touch := r.Header.Get(consoleHeader) != "" && (r.Method != http.MethodGet || r.URL.Path == "/api/auth")
+			s, ok := d.Keep.session(sessionID(c.Value), time.Now().UnixMilli(), touch)
 			if !ok {
 				return Principal{}, "the session has ended: sign in again"
 			}
@@ -338,6 +340,14 @@ func (d *Daemon) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "login", "this name and this password do not go together")
 		return
 	}
+	// A password can change while the expensive comparison runs.
+	d.accountsMu.Lock()
+	defer d.accountsMu.Unlock()
+	current, readErr := d.Keep.User(c.Name)
+	if readErr != nil || current.Hash != u.Hash {
+		fail(w, http.StatusUnauthorized, "login", "sign in again")
+		return
+	}
 	d.logins.passed(c.Name)
 	if err := d.startSession(w, r, u.Name); err != nil {
 		fail(w, http.StatusInternalServerError, "session", err.Error())
@@ -349,7 +359,10 @@ func (d *Daemon) login(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) logout(w http.ResponseWriter, r *http.Request) {
 	if d.Keep != nil {
 		if c, err := r.Cookie(sessionCookie); err == nil {
-			_ = d.Keep.EndSession(sessionID(c.Value), time.Now().UnixMilli())
+			if err := d.Keep.EndSession(sessionID(c.Value), time.Now().UnixMilli()); err != nil {
+				fail(w, http.StatusServiceUnavailable, "session", "could not end session, retry sign out")
+				return
+			}
 		}
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: secure(r), MaxAge: -1})
@@ -387,6 +400,7 @@ func (d *Daemon) createUser(w http.ResponseWriter, r *http.Request) {
 	}
 	d.accountsMu.Lock()
 	defer d.accountsMu.Unlock()
+	r.SetPathValue("name", c.Name)
 	if d.addUser(w, c.Name, c.Password, true, !c.Admin) {
 		answer(w, http.StatusCreated, User{Name: c.Name, Created: time.Now().UnixMilli(), Renew: true, Operator: !c.Admin})
 	}
@@ -437,6 +451,8 @@ func (d *Daemon) password(w http.ResponseWriter, r *http.Request) {
 	if !own && !d.mayAdminister(w, r) {
 		return
 	}
+	d.accountsMu.Lock()
+	defer d.accountsMu.Unlock()
 	u, err := d.Keep.User(name)
 	if err != nil {
 		fail(w, http.StatusNotFound, "user", "there is no user "+name)
@@ -465,7 +481,10 @@ func (d *Daemon) password(w http.ResponseWriter, r *http.Request) {
 	}
 	if own {
 		// Signed in again, under the new password
-		_ = d.startSession(w, r, name)
+		if err := d.startSession(w, r, name); err != nil {
+			fail(w, http.StatusServiceUnavailable, "session", "password changed, sign in again")
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

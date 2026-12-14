@@ -1,5 +1,6 @@
 import type {
   AuthState,
+  Page, Run, JournalEntry, Status, AgentTurn,
   Checked,
   Data,
   DeployView,
@@ -92,12 +93,10 @@ export const api = {
   // What runs
   program: () => call<Program>('GET', '/api/program').then((r) => r.data),
   flows: () => call<FlowCounts[] | null>('GET', '/api/flows').then((r) => r.data ?? []),
-  instances: (flow = '', status = '') => {
-    const query = new URLSearchParams();
-    if (flow) query.set('flow', flow);
-    if (status) query.set('status', status);
-    return call<View[]>('GET', '/api/instances?' + query.toString()).then((r) => r.data ?? []);
-  },
+  runs: (params: string) => call<Page<Run>>('GET', '/api/runs?' + params).then(r => r.data),
+  agents: (params: string) => call<Page<AgentTurn>>('GET', '/api/agents?' + params).then(r => r.data),
+  history: (params: string) => call<Page<JournalEntry>>('GET', '/api/history?' + params).then(r => r.data),
+  counts: () => call<{ flows: Record<string, Partial<Record<Status, number>>>; inbox: number }>('GET', '/api/run-counts').then(r => r.data),
   instance: (id: string) => call<Detail>('GET', at(id)).then((r) => r.data),
   source: (file: string) => call<Source>('GET', '/api/source?file=' + encodeURIComponent(file)).then((r) => r.data),
   output: (instance = '') => call<Line[]>('GET', '/api/output?instance=' + encodeURIComponent(instance)).then((r) => r.data ?? []),

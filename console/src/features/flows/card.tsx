@@ -12,11 +12,11 @@ export function FlowCard({ flow, counts }: { flow: FlowInfo; counts: Counts }) {
   const total = statuses.reduce((n, s) => n + counts[s], 0);
   const active = counts.waiting + counts.running + counts.stopped;
   return (
-    <article className="flex flex-col gap-4 rounded-xl border bg-card p-5">
+    <article className="surface flex flex-col gap-4 p-5 transition-colors hover:border-primary/40">
       <div className="flex items-start justify-between gap-3">
         <div className="grid gap-1">
           <h2 className="flex items-center gap-2 font-semibold">
-            <Workflow className="size-4 text-primary" />
+            <Workflow className="size-8 shrink-0 rounded-lg bg-primary/10 p-1.5 text-primary" />
             <Link to={`/flows/${encodeURIComponent(flow.name)}`} className="hover:underline">
               {flow.name}
             </Link>
@@ -42,11 +42,11 @@ export function FlowCard({ flow, counts }: { flow: FlowInfo; counts: Counts }) {
                   <span className="tabular-nums">{counts[s]}</span> {s}
                 </Link>
               ))}
-            {total === 0 && 'no instance yet'}
+            {total === 0 && 'No executions yet'}
           </span>
           {total > 0 && (
             <Link to={`/instances?flow=${flow.name}`} className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
-              {active > 0 ? `${active} alive` : 'All'} <ArrowRight className="size-3.5" />
+              {active > 0 ? `${active} active` : 'All'} <ArrowRight className="size-3.5" />
             </Link>
           )}
         </div>

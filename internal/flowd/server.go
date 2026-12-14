@@ -68,12 +68,12 @@ type Daemon struct {
 
 	accountsMu sync.Mutex // one change of the users at a time
 	logins     throttle
-	steps      stepCounts
 	drafting   sync.Mutex    // one change of the drafts at a time
 	testing    chan struct{} // one run of tests at a time
 	sandboxes  sandboxes     // the trials of drafts, in memory
 
-	deploying sync.Mutex                   // one deploy at a time
+	starting  sync.Mutex                   // serialize lookup and admission, including in-memory stores
+	deploying sync.RWMutex                 // one deploy at a time
 	restoring bool                         // Restore deploys what was served
 	pmu       sync.RWMutex                 // Programs, Flows and Schema, which a deploy changes
 	schemas   map[string]*Schema           // by program
@@ -91,6 +91,7 @@ type Daemon struct {
 
 // Program is a program a daemon serves: its runtime, and its flows.
 type Program struct {
+	seq     int64 // exact package revision, including configuration
 	Name    string
 	Runtime *flowrt.Runtime
 	Flows   []string
@@ -178,6 +179,42 @@ func (d *Daemon) schema() *Schema {
 	return schema
 }
 
+// schemaAt returns the owning program's schema. Only a live instance
+// still on an older version needs a lookup in the deployment history.
+func (d *Daemon) schemaAt(rt *flowrt.Runtime, version string) (*Schema, error) {
+	d.pmu.RLock()
+	name, schema := "", d.Schema
+	for _, p := range d.Programs {
+		if p.Runtime == rt {
+			name = p.Name
+			if d.schemas != nil {
+				schema = d.schemas[name]
+			}
+			break
+		}
+	}
+	d.pmu.RUnlock()
+	if name == "" || version == "" || d.Deployments == nil || rt.Newest().Fingerprint() == version {
+		return schema, nil
+	}
+	history, err := d.Deployments.History(name, false)
+	if err != nil {
+		return nil, err
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Version != version {
+			continue
+		}
+		dep, ok := d.Deployments.Deploy(history[i].Seq)
+		var pkg struct{ Schema *Schema }
+		if ok && json.Unmarshal(dep.Package, &pkg) == nil && pkg.Schema != nil {
+			return pkg.Schema, nil
+		}
+		break
+	}
+	return nil, fmt.Errorf("cannot read the schema of %s at version %s", name, shortVersion(version))
+}
+
 // runtimeOf is the runtime of the program a flow belongs to.
 func (d *Daemon) runtimeOf(flow string) *flowrt.Runtime {
 	for _, p := range d.programs() {
@@ -255,13 +292,26 @@ func (d *Daemon) observe(rt *flowrt.Runtime) {
 		}
 		return io.MultiWriter(out, d.hub.writer(id))
 	}
+	rt.Trace = func(inst *flowrt.Instance, kind, label, key string) {
+		// Consume disabled records before they enter either SSE or the
+		// journal. Leaving the observer unset would fall back to stderr.
+		if d.Keep == nil || (kind == "trace" && d.Keep.disableTrace) {
+			return
+		}
+		if kind == "run" {
+			d.hub.identify(inst, rt.Name)
+		}
+		d.note(inst.ID, kind, label, key)
+	}
+	if d.Keep != nil {
+		rt.Totals = d.Keep.MeasureTotal
+	}
 	ran := rt.Ran
 	rt.Ran = func(step, key string, once bool) {
 		if ran != nil {
 			ran(step, key, once)
 		}
 		id := instanceOfKey(key)
-		d.countStep(d.hub.flow(id), step)
 		d.hub.send(Event{Kind: "step", At: stamp(), ID: id, Step: step, Key: key, Once: once})
 	}
 }
@@ -299,9 +349,20 @@ func (d *Daemon) Run(ctx context.Context, tick time.Duration) error {
 	for _, p := range d.programs() {
 		p.Runtime.Finished = d.poke
 	}
-	defer d.drain(5 * time.Second)
+	d.hub.mu.Lock()
+	d.hub.recording = d.Keep != nil
+	d.hub.mu.Unlock()
+	defer func() { d.drain(5 * time.Second); d.flushJournal() }()
+	heldSeen := map[string]*Held{}
 	looked := time.Now()
+	var pruned time.Time
 	for {
+		if d.Keep != nil && time.Since(pruned) >= time.Hour {
+			pruned = time.Now()
+			if err := d.Keep.pruneJournal(pruned); err != nil {
+				fmt.Fprintf(d.Log, "qoqi: console retention: %v\n", err)
+			}
+		}
 		// What other daemons deployed, every second
 		if time.Since(looked) >= time.Second {
 			looked = time.Now()
@@ -311,7 +372,16 @@ func (d *Daemon) Run(ctx context.Context, tick time.Duration) error {
 		}
 		for _, p := range d.programs() {
 			_, err := p.Runtime.RunDue()
-			d.keepWhatHappened(d.hub.observe(d.look(p), p.Name))
+			instances := d.look(p)
+			var newest string
+			if len(instances) > 0 {
+				newest, _ = p.Runtime.Version()
+			}
+			d.hub.observe(instances, p.Name, false, func(inst *flowrt.Instance, v *View) {
+				v.Behind = behind(inst, newest)
+				v.Aside = p.Runtime.Aside(inst.ID)
+			})
+			delete(heldSeen, p.Name)
 			if err != nil {
 				d.mu.Lock()
 				d.failure = err
@@ -320,10 +390,15 @@ func (d *Daemon) Run(ctx context.Context, tick time.Duration) error {
 				return err
 			}
 		}
-		d.keepSteps(false)
+		for _, held := range d.helds() {
+			if heldSeen[held.Name] != held {
+				heldSeen[held.Name] = held
+				d.hub.observe(held.Store.List("", ""), held.Name, true, func(inst *flowrt.Instance, v *View) { *v = heldView(held, inst) })
+			}
+		}
+		d.flushJournal()
 		select {
 		case <-ctx.Done():
-			d.keepSteps(true)
 			return nil
 		case <-d.wake:
 		case <-timer.C:
@@ -405,6 +480,11 @@ func (d *Daemon) Handler(hosts ...string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/flows", d.listFlows)
 	mux.HandleFunc("GET /api/instances", d.listInstances)
+	mux.HandleFunc("GET /api/runs", d.runs)
+	mux.HandleFunc("GET /api/run-counts", d.runCounts)
+	mux.HandleFunc("GET /api/history", d.journal)
+	mux.HandleFunc("GET /api/agents", d.agents)
+	mux.HandleFunc("POST /api/traces/{session}", d.programTrace)
 	mux.HandleFunc("POST /api/instances", d.start)
 	mux.HandleFunc("GET /api/instances/{id}", d.show)
 	mux.HandleFunc("GET /api/instances/{id}/result", d.result)
@@ -487,7 +567,19 @@ func (d *Daemon) Handler(hosts ...string) http.Handler {
 			fail(w, http.StatusForbidden, "renew", "change your password first: it is one you were given")
 			return
 		}
-		mux.ServeHTTP(w, withPrincipal(r, p))
+		req := withPrincipal(r, p)
+		if d.Log != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			audit := &auditResponse{ResponseWriter: w, status: http.StatusOK}
+			w = audit
+			defer func() {
+				actor := p.User
+				if p.Token {
+					actor = "(daemon token)"
+				}
+				fmt.Fprintf(d.Log, "audit actor=%q route=%q user=%q program=%q revision=%q dry=%q status=%d\n", actor, req.Pattern, req.PathValue("name"), req.PathValue("program"), req.PathValue("seq"), req.PathValue("dry"), audit.status)
+			}()
+		}
+		mux.ServeHTTP(w, req)
 	})
 }
 
@@ -509,6 +601,7 @@ func allowedHost(host string, hosts []string) bool {
 
 // View is an instance as the API shows it.
 type View struct {
+	Started int64           `json:"started,omitempty"`
 	ID      string          `json:"id"`
 	Flow    string          `json:"flow"`
 	Status  string          `json:"status"`
@@ -530,7 +623,7 @@ type View struct {
 	Behind    bool   `json:"behind,omitempty"`    // alive on an older version than the one served
 	Replaying bool   `json:"replaying,omitempty"` // resumed, before its next stage
 	Ended     string `json:"ended,omitempty"`     // why a person ended it
-	Stage     string `json:"stage,omitempty"`     // the last stage it passed alone
+	Stage     string `json:"stage,omitempty"`     // the latest stage, including while other tasks were active
 	Pass      int    `json:"pass,omitempty"`      // how many stages it passed
 
 	// Aside is why it is set aside, neither run nor failed: its version
@@ -539,12 +632,10 @@ type View struct {
 }
 
 func viewOf(inst *flowrt.Instance) View {
-	v := View{ID: inst.ID, Flow: inst.Flow, Status: string(inst.Status), Birth: inst.Birth, Fields: inst.Fields, Result: inst.Result, Stopped: inst.Stopped, Steps: inst.Counts, Phase: inst.Phase, Undos: inst.Undos, Cancel: inst.Cancel,
+	v := View{Started: inst.Started, ID: inst.ID, Flow: inst.Flow, Status: string(inst.Status), Birth: inst.Birth, Fields: inst.Fields, Result: inst.Result, Stopped: inst.Stopped, Steps: inst.Counts, Phase: inst.Phase, Undos: inst.Undos, Cancel: inst.Cancel,
 		Parent: inst.Parent, Children: inst.Children, Awaits: inst.Awaits, Pass: inst.Pass, Version: inst.Version,
 		Replaying: inst.Replaying, Ended: inst.Ended}
-	if inst.AtStage != nil {
-		v.Stage = inst.AtStage.Name
-	}
+	v.Stage = inst.CurrentStage()
 	if inst.Status == flowrt.Waiting && inst.WakeAt != flowrt.Never {
 		v.WakeAt = time.UnixMilli(inst.WakeAt).UTC().Format(time.RFC3339Nano)
 	}
@@ -607,6 +698,9 @@ func (d *Daemon) start(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "request", "the request is JSON: {\"flow\": ..., \"id\": ..., \"fields\": {...}}: "+err.Error())
 		return
 	}
+	// Validate and act on the same version, even during a deploy.
+	d.deploying.RLock()
+	defer d.deploying.RUnlock()
 	if asked.Flow == "" {
 		fail(w, http.StatusBadRequest, "request", "a start names the flow, and the instance if it wants: {\"flow\": \"Order\", \"id\": \"order:7\", \"fields\": {...}}")
 		return
@@ -626,8 +720,13 @@ func (d *Daemon) start(w http.ResponseWriter, r *http.Request) {
 	if len(fields) == 0 || string(fields) == "null" {
 		fields = json.RawMessage(`{}`)
 	}
-	var err error
-	if schema := d.schema(); schema != nil {
+	rt := d.runtimeOf(asked.Flow)
+	schema, err := d.schemaAt(rt, "")
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, "schema", err.Error())
+		return
+	}
+	if schema != nil {
 		fields, err = schema.Conform(asked.Flow, fields)
 	} else {
 		fields, err = typed(fields, asked.Flow)
@@ -652,15 +751,18 @@ func (d *Daemon) start(w http.ResponseWriter, r *http.Request) {
 		// A name of its own: the flow's, and a few letters drawn
 		asked.ID = strings.ToLower(flows.FlowName(asked.Flow)) + ":" + NewToken()[:8]
 	}
-	_, before, existed := d.find(asked.ID)
-	if existed && before.Flow != asked.Flow {
-		fail(w, http.StatusConflict, "taken", fmt.Sprintf("%s is an instance of %s", asked.ID, before.Flow))
+	inst, existed, err := d.admit(rt, asked.ID, asked.Flow, fields)
+	if errors.Is(err, flowrt.ErrNameOwned) {
+		fail(w, http.StatusConflict, "taken", err.Error())
 		return
 	}
-	inst, err := d.runtimeOf(asked.Flow).Start(asked.ID, asked.Flow, fields)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "store", err.Error())
 		return
+	}
+	if !existed {
+		d.hub.identify(inst, rt.Name)
+		d.note(inst.ID, "start", inst.Flow, "")
 	}
 	d.poke()
 	status := http.StatusCreated
@@ -668,6 +770,36 @@ func (d *Daemon) start(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 	answer(w, status, viewOf(inst))
+}
+
+func (d *Daemon) admit(rt *flowrt.Runtime, id, flow string, fields []byte) (*flowrt.Instance, bool, error) {
+	d.starting.Lock()
+	defer d.starting.Unlock()
+	for _, p := range d.programs() {
+		inst, ok, err := p.Runtime.Store.Get(id)
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok {
+			continue
+		}
+		if p.Runtime != rt || inst.Flow != flow {
+			return nil, false, fmt.Errorf("%w: %s is an instance of %s", flowrt.ErrNameOwned, id, inst.Flow)
+		}
+		return inst, true, nil
+	}
+	for _, h := range d.helds() {
+		if _, ok, err := h.Store.Get(id); err != nil {
+			return nil, false, err
+		} else if ok {
+			return nil, false, flowrt.ErrNameOwned
+		}
+	}
+	inst, err := rt.Start(id, flow, fields)
+	if err == nil && inst.Flow != flow {
+		return nil, false, flowrt.ErrNameOwned
+	}
+	return inst, false, err
 }
 
 func (d *Daemon) knows(flow string) bool {
@@ -714,11 +846,12 @@ func (d *Daemon) show(w http.ResponseWriter, r *http.Request) {
 // tasks is, and what its steps returned.
 type Detail struct {
 	View
-	Tasks   []core.Place      `json:"tasks"`
-	Kept    []flowrt.Listed   `json:"kept"`
-	Tries   map[string]int    `json:"tries,omitempty"`   // by key: how many times it left
-	Retries map[string]string `json:"retries,omitempty"` // by key: when it is tried again
-	Output  []Line            `json:"output"`
+	PinnedSchema *Schema           `json:"pinnedSchema,omitempty"`
+	Tasks        []core.Place      `json:"tasks"`
+	Kept         []flowrt.Listed   `json:"kept"`
+	Tries        map[string]int    `json:"tries,omitempty"`   // by key: how many times it left
+	Retries      map[string]string `json:"retries,omitempty"` // by key: when it is tried again
+	Output       []Line            `json:"output"`
 	// Unanswered are the steps that left and whose answer is not kept:
 	// what a person may answer by hand, for a stopped instance
 	Unanswered []string `json:"unanswered,omitempty"`
@@ -754,6 +887,7 @@ func (d *Daemon) detailOf(rt *flowrt.Runtime, inst *flowrt.Instance) Detail {
 	detail.Aside = rt.Aside(inst.ID)
 	if newest, _ := rt.Version(); behind(inst, newest) {
 		detail.Behind = true
+		detail.PinnedSchema, _ = d.schemaAt(rt, inst.Version)
 		// Asked, and not moved: what keeps it there
 		if move, err := rt.Move(inst.ID, true); err == nil && !move.Moved {
 			detail.Stays = move.Why
@@ -958,6 +1092,7 @@ func (d *Daemon) cancel(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "ended", err.Error())
 		return
 	}
+	d.note(id, "cancel", "Cancellation requested", "")
 	d.poke()
 	inst, _, _ := rt.Store.Get(id)
 	answer(w, http.StatusAccepted, viewOf(inst))
@@ -997,6 +1132,7 @@ func (d *Daemon) resume(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "resume", err.Error())
 		return
 	}
+	d.note(id, "resume", "Execution resumed", "")
 	d.poke()
 	inst, _, _ := rt.Store.Get(id)
 	answer(w, http.StatusAccepted, viewOf(inst))
@@ -1026,6 +1162,8 @@ func (d *Daemon) end(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "end", err.Error())
 		return
 	}
+	d.note(id, "end", "Execution ended", "")
+	d.poke()
 	inst, _, _ := rt.Store.Get(id)
 	answer(w, http.StatusAccepted, viewOf(inst))
 }
@@ -1042,13 +1180,21 @@ func (d *Daemon) send(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "request", "the request is JSON: {\"message\": ..., \"key\": \"evt-1\"}, the key to send a message once")
 		return
 	}
+	// Validate and act on the same version, even during a deploy.
+	d.deploying.RLock()
+	defer d.deploying.RUnlock()
 	rt, inst, ok := d.find(id)
 	if !ok {
 		d.notFound(w, id)
 		return
 	}
 	message := asked.Message
-	if schema := d.schema(); schema != nil {
+	schema, err := d.schemaAt(rt, inst.Version)
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, "schema", err.Error())
+		return
+	}
+	if schema != nil {
 		// Written as a person writes it, or as the program does: typed
 		// from the program either way
 		typed, err := schema.ConformMessage(inst.Flow, inbox, message)
@@ -1069,6 +1215,7 @@ func (d *Daemon) send(w http.ResponseWriter, r *http.Request) {
 	case already:
 		answer(w, http.StatusOK, map[string]string{"sent": "already"})
 	default:
+		d.note(id, "message", inbox, "")
 		d.poke()
 		answer(w, http.StatusOK, map[string]string{"sent": "delivered"})
 	}
@@ -1102,6 +1249,7 @@ func (d *Daemon) answerByHand(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "answer", err.Error())
 		return
 	}
+	d.note(id, "answer", "Manual answer", asked.Key)
 	answer(w, http.StatusOK, map[string]bool{"answered": true})
 }
 
@@ -1186,3 +1334,14 @@ func servePage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Write(data)
 }
+
+type auditResponse struct {
+	http.ResponseWriter
+	status int
+}
+
+func (a *auditResponse) WriteHeader(status int) {
+	a.status = status
+	a.ResponseWriter.WriteHeader(status)
+}
+func (a *auditResponse) Unwrap() http.ResponseWriter { return a.ResponseWriter }

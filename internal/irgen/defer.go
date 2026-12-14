@@ -114,6 +114,27 @@ func (fc *FunctionCompiler) runDeferred(d *deferred) {
 // compileBlockExpr compiles statements that end in a value. Without a
 // value they always leave, and what is returned is never read.
 func (fc *FunctionCompiler) compileBlockExpr(expr *ast.BlockExpr) *ir.Register {
+	if expr.Inline != nil {
+		outer := fc.inline
+		dest := &inlineReturn{result: fc.builder.NewRegister(), end: fc.builder.NewBlock(), depth: len(fc.defers)}
+		fc.varRegs[dest.result.ID] = true
+		fc.pushScope()
+		for i, s := range expr.Stmts {
+			// Arguments (including ? exits) still belong to the caller.
+			if i == len(expr.Inline.Params) {
+				fc.inline = dest
+			}
+			fc.compileStmt(s)
+		}
+		fc.popScope()
+		if !fc.unreachable() {
+			fc.builder.Emit(ir.OpMov, dest.result, ir.Constant{Val: nil, Type: "Null"})
+			fc.builder.CreateJmp(dest.end)
+		}
+		fc.builder.SetBlock(dest.end)
+		fc.inline = outer
+		return dest.result
+	}
 	fc.pushScope()
 	defer fc.popScope()
 

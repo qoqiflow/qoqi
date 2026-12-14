@@ -15,8 +15,25 @@ import { cn } from '@/lib/utils';
 
 type Obj = { [key: string]: Data };
 
+// Invalid text must replace the old value in the form, including inside
+// lists. Keep it distinguishable from every value JSON.parse can return.
+class JsonDraft {
+  readonly [key: string]: Data;
+  constructor(readonly text: string) {}
+}
+
+export function hasInvalidJson(value: Data): boolean {
+  return value instanceof JsonDraft || (value !== null && typeof value === 'object' && Object.values(value).some(hasInvalidJson));
+}
+
 /** The value a form starts with, for a type. */
-export function initial(type: Type, program: Program, depth = 0): Data {
+export function initial(type: Type, program: Program): Data {
+  return firstValue(type, program, []) ?? null;
+}
+
+// Undefined means this path would require an infinite value. Null is
+// a valid default for optionals. Try the next variant only on a cycle.
+function firstValue(type: Type, program: Program, path: string[]): Data | undefined {
   switch (type.kind) {
     case 'int':
     case 'float':
@@ -33,31 +50,42 @@ export function initial(type: Type, program: Program, depth = 0): Data {
       return {};
     case 'duration':
       return '1h';
-    case 'struct': {
-      const decl = program.types[type.name ?? ''];
-      if (!decl || depth > 6) return {};
-      return Object.fromEntries((decl.fields ?? []).map((f) => [f.name, initial(f.type, program, depth + 1)]));
-    }
+    case 'struct':
     case 'enum': {
-      const decl = program.types[type.name ?? ''];
-      const first = decl?.variants?.[0];
-      if (!first) return null;
-      return variantValue(first, program, depth);
+      const name = type.name ?? '';
+      const decl = program.types[name];
+      if (!decl || path.includes(name) || path.length >= 32) return undefined;
+      const child = (field: Field) => firstValue(field.type, program, [...path, name]);
+      if (type.kind === 'struct') {
+        const object: Obj = {};
+        for (const f of decl.fields ?? []) {
+          const value = child(f);
+          if (value === undefined) return undefined;
+          object[f.name] = value;
+        }
+        return object;
+      }
+      for (const variant of decl.variants ?? []) {
+        const value = variantValue(variant, child);
+        if (value !== undefined) return value;
+      }
+      return undefined;
     }
   }
   return null;
 }
 
-function variantValue(variant: Variant, program: Program, depth: number, kept?: Data): Data {
-  const values = variant.values ?? [];
-  if (values.length === 0) return variant.name;
-  if (variant.named) {
-    const old = (kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : {}) as Obj;
-    return { [variant.name]: Object.fromEntries(values.map((f) => [f.name, old[f.name] ?? initial(f.type, program, depth + 1)])) };
+function variantValue(variant: Variant, child: (field: Field) => Data | undefined): Data | undefined {
+  const fields = variant.values ?? [];
+  if (!fields.length) return variant.name;
+  const values: Data[] = [];
+  for (const field of fields) {
+    const value = child(field);
+    if (value === undefined) return undefined;
+    values.push(value);
   }
-  if (values.length === 1) return { [variant.name]: kept ?? initial(values[0].type, program, depth + 1) };
-  const old = Array.isArray(kept) ? kept : [];
-  return { [variant.name]: values.map((f, i) => old[i] ?? initial(f.type, program, depth + 1)) };
+  const held = variant.named ? Object.fromEntries(fields.map((f, i) => [f.name, values[i]])) : values.length === 1 ? values[0] : values;
+  return { [variant.name]: held };
 }
 
 /** The variant a value of an enum is, and what it holds. */
@@ -124,6 +152,7 @@ export function Editor({
   error?: string;
   invalid?: boolean;
 }) {
+  if (value instanceof JsonDraft || (value === null && (type.kind === 'enum' || type.kind === 'struct'))) return <JsonInput value={value} onChange={onChange} />;
   switch (type.kind) {
     case 'string':
       return (
@@ -238,7 +267,10 @@ function NumberInput({
   invalid?: boolean;
   onChange: (v: Data) => void;
 }) {
-  const [text, setText] = useState(String(typeof value === 'number' ? value : 0));
+  // Keep partial decimals while typing. A different parent value (remove,
+  // reset, variant change) immediately supersedes the local spelling.
+  const [draft, setDraft] = useState<{ value: Data; text: string }>();
+  const text = draft && Object.is(draft.value, value) ? draft.text : String(value ?? 0);
   return (
     <Input
       id={id}
@@ -247,10 +279,11 @@ function NumberInput({
       value={text}
       aria-invalid={invalid}
       onChange={(e) => {
-        setText(e.target.value);
         const n = Number(e.target.value.replace(/[_\s]/g, ''));
         // A text that is not a number is sent as it is: the daemon says why
-        onChange(e.target.value.trim() !== '' && Number.isFinite(n) ? n : e.target.value);
+        const next = e.target.value.trim() !== '' && Number.isFinite(n) ? n : e.target.value;
+        setDraft({ value: next, text: e.target.value });
+        onChange(next);
       }}
     />
   );
@@ -275,7 +308,7 @@ function VariantEditor({
   const { variant, held } = chosen(value, decl);
   const pick = (name: string) => {
     const next = variants.find((v) => v.name === name);
-    if (next) onChange(variantValue(next, program, 0));
+    if (next) onChange(variantValue(next, (f) => initial(f.type, program)) ?? null);
   };
   const values = variant?.values ?? [];
   return (
@@ -302,8 +335,8 @@ function VariantEditor({
           ))}
         </div>
       ) : (
-        <Select value={variant?.name} onValueChange={pick}>
-          <SelectTrigger className="w-full font-mono">
+        <Select value={variant?.name ?? ''} onValueChange={pick}>
+          <SelectTrigger aria-label={path || decl.text} className="w-full font-mono">
             <SelectValue placeholder={`a ${decl.text}`} />
           </SelectTrigger>
           <SelectContent>
@@ -353,21 +386,24 @@ function VariantEditor({
 }
 
 function JsonInput({ value, onChange }: { value: Data; onChange: (v: Data) => void }) {
-  const [text, setText] = useState(() => JSON.stringify(value ?? null, null, 2));
-  const [bad, setBad] = useState(false);
+  const [draft, setDraft] = useState<{ value: Data; text: string }>();
+  const bad = value instanceof JsonDraft;
+  const text = bad ? value.text : draft && Object.is(draft.value, value) ? draft.text : JSON.stringify(value, null, 2);
   return (
     <Textarea
       className="min-h-20 font-mono text-[0.8125rem]"
       value={text}
       aria-invalid={bad}
       onChange={(e) => {
-        setText(e.target.value);
+        const text = e.target.value;
+        let next: Data;
         try {
-          onChange(JSON.parse(e.target.value));
-          setBad(false);
+          next = JSON.parse(text);
         } catch {
-          setBad(true);
+          next = new JsonDraft(text);
         }
+        setDraft({ value: next, text });
+        onChange(next);
       }}
     />
   );

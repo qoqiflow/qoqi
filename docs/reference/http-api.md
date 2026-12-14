@@ -144,11 +144,57 @@ The types of the flows served, their fields, inboxes and steps (what the console
 
 ### `GET /api/events`
 
-Server-sent events: one `data: {...}` line per event, of kind `instance` (with the instance), `step`, `output` or `deploy`. A comment line every 15 seconds keeps the connection alive.
+Server-sent events use one `data: {...}` line per event. Consumers should ignore unknown event kinds. In addition to `instance`, `step`, `output` and `deploy`, the console reports execution milestones and sends `indexed` after committing a batch. Use `?compact=1` for just the kind, timestamp and optional instance ID. A comment line every 15 seconds keeps the connection alive.
 
 ### `GET /api/output`
 
 What the instances printed, the last 500 lines: `[{"at", "id", "text"}]`. `?instance=` for one.
+
+## Console queries
+
+These authenticated endpoints require console storage. The daemon updates the index in batches as it observes runtime changes. A just-created instance may appear on the next tick. For an immediate read use `GET /api/instances/{id}`.
+
+### `GET /api/runs`
+
+Returns compact execution summaries in `items`, the matching `total`, and optional opaque `next` and `previous` cursors. Use `limit` from 1 to 100 (default 25). Pass the chosen cursor as `cursor` with the original filters and sort order. Restart at the first page when changing filters. Newer starts are excluded after the first page. Changes to status and other mutable sort keys may move existing rows.
+
+| Parameter | Meaning |
+| --- | --- |
+| `flow`, `instance`, `parent`, `stage` | Exact names |
+| `status` | One or more comma-separated states |
+| `inbox=1` | Waiting on at least one inbox |
+| `version` | Version prefix |
+| `field=author%3Dlin` | Equality on a field approved in `QOQI_SEARCH_FIELDS`, a top-level string, boolean or number, in the form `name=value` |
+| `q` | Literal text in the ID, flow, stage, parent or approved scalar inputs. Substring search can scan the matching summaries |
+| `from`, `to` | Start time in Unix milliseconds, inclusive lower and exclusive upper bound |
+| `minRetries`, `minDuration` | Minimum retry count or elapsed milliseconds |
+| `sort` | `started`, `updated`, `duration`, `steps`, `retries` or `instance`. Prefix with `-` for descending order. Default `-started` |
+
+`started` and `updated` are Unix milliseconds. Older instances use the first available observation as their start time. Duration includes waiting and ends when completion is observed. The detail endpoint supplies inputs and results.
+
+### `GET /api/run-counts`
+
+Returns `flows` grouped by flow name and status plus the count `inbox` of waiting instances listening for messages.
+
+### `GET /api/agents`
+
+Returns a cursor page of sessions, most recently observed first. Each session is scoped to a program trace session or flow execution and its birth. The console indexes `std.agent.Activity` events once per logical turn. The entries expire with the journal after 30 days.
+
+Use `q` for a model, execution or session ID, `source=flow|program`, `status=running|done|stopped`, `from`, `to`, `limit` and `cursor`. Call `?key=...` with a returned session key to read its turns in order, including any captured content. Use `?summary=...` for the latest totals without content. The status describes the last recorded turn. An interrupted session may still show as running.
+
+### `POST /api/traces/{session}`
+
+A regular program sends a single [trace record](language/stdlib.md#sending-traces-from-a-plain-program) per request, with the daemon bearer token and `Content-Type: application/json`. Use a fresh lowercase UUID for the session and reuse it across records in the same execution. The daemon accepts `event`, `span` and `measure` records up to 16 KiB. It assigns receipt time and rejects flow and step metadata. A `204` response confirms the journal write. A missing or invalid token yields `401`, a browser session or disabled collection yields `403`, a malformed record yields `400`, an oversized body yields `413`, and an unsupported content type yields `415`.
+
+### `GET /api/history`
+
+Use `source=program` for standalone traces, `source=flow` for flow events, or omit it for both. Program entries carry `session` and empty `id` and `birth` fields. Filter by `session=<uuid>` for a single call of `trace.withConsole`. The full event stream also carries the session ID.
+
+Uses the same pagination format as runs, newest sequence first. Filter by `instance`, `birth`, `kind`, `q` (label or ID), `from` and `to` (event time). Entries carry `seq`, `id`, `birth`, `at` in Unix milliseconds, `kind`, `label` and an optional step `key`. Event kinds include `start`, `run`, `stage`, `step`, `pending`, `completed`, `retry`, `error`, `output`, `trace`, `message`, `instance`, `cancel`, `resume`, `answer` and `end`.
+
+For `kind=trace`, parse `label` as JSON to read the [`std.trace`](language/stdlib.md#stdtrace) record. The event stream sends that JSON in `text`. The journal stores explicit traces even when ordinary output recording is disabled.
+
+History begins when this console version starts observing the store. Brief transitions between observations and the latest buffered events on abrupt shutdown may be absent. Runtime recovery uses the original flow store. The daemon removes journal entries older than 30 days on startup and hourly. Input search requires `QOQI_SEARCH_FIELDS`, and persistent output requires `QOQI_JOURNAL_OUTPUT=1`. These switches do not remove the original instance data. Protect the database, avoid logging secrets and plan for storage growth.
 
 ## The console
 
@@ -156,7 +202,7 @@ These are what the console is made of; a program has little use for them.
 
 ### `GET /api/auth`, `POST /api/auth/login`, `POST /api/auth/logout`
 
-Who is there: `{"accounts", "me", "prefs"}`. `login` takes `{"name", "password"}` and sets the session cookie, `HttpOnly`, `SameSite=Strict`, for 14 days. Five wrong passwords for a name in a quarter of an hour, and it is refused (`429`) until it passes. The console starts with `admin`, password `admin`.
+Who is there: `{"accounts", "me", "prefs"}`. `login` takes `{"name", "password"}` and sets the session cookie, `HttpOnly`, `SameSite=Strict`, for at most 14 days, with a 30-minute idle timeout. Five wrong passwords for a name in a quarter of an hour, and it is refused (`429`) until it passes. Set `QOQI_ADMIN_PASSWORD_FILE` for initial setup in production. The development default is `admin` with password `admin`.
 
 A person whose password was given them (`admin`'s first, or one set by another) is `"renew": true`: until they choose their own with `POST /api/users/{name}/password`, every other request is `403` `renew`.
 
@@ -184,9 +230,11 @@ A flow of a draft tried: an instance run in memory with a clock that moves only 
 
 What happened, day by day, cut at midnight `tz` minutes from UTC: instances started, done, failed and stopped and steps run each day; each flow, with how long its instances took (median, 95th); the steps that run the most; the starts by day of the week and hour. Kept from the time the daemon has the console's tables.
 
+The same events feed the journal and the activity counters. Step counts include each dispatched attempt. The `measures` array groups [explicit measurements](language/stdlib.md#measuring-a-session) by `name` and `unit`, with `samples` and `total` for the requested dates and flow. The first sample per execution, name, unit and key wins across retries. The raw trace history may include repeats. Measurements use floating-point arithmetic and can be lost on an abrupt shutdown.
+
 ### `GET /api/measures?days=7&tz=60&program=`
 
-What the steps noted with `flow.measure`, over the last `days`, those of one `program` or of all of them: `programs` lists those that noted any. Each measure with its unit, its total and how many times it was noted, its amount each day (cut at midnight `tz` minutes from UTC), and its totals by attributes, the largest first.
+What the steps traced with `trace.measure`, over the last `days`, those of one `program` or of all of them: `programs` lists those that noted any. Each measure with its unit, its total and how many times it was noted, its amount each day (cut at midnight `tz` minutes from UTC), and its totals by attributes, the largest first.
 
 ## Steps carried out by applications
 

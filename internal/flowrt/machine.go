@@ -22,6 +22,7 @@ type Machine interface {
 	SetServed(name string)
 	SetOutput(w io.Writer)
 	SetFlowHost(host core.FlowHost)
+	SetFlowContext(info *core.FlowContext)
 	SetQueues(queues core.Queues)
 
 	// The hooks: a stage passed, a value drawn, a step called, no task

@@ -1,3 +1,4 @@
+import { ChoiceSelect } from '@/components/ui/select';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { CircleStop, Loader2, MessageSquareReply, Play } from 'lucide-react';
@@ -200,9 +201,13 @@ export function AnswerDialog({ instance, open, onOpenChange }: { instance: Detai
   const [nothing, setNothing] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (open) setKey(keys[0] ?? '');
+    if (open) {
+      setKey(keys[0] ?? '');
+      setValue('{"Ok": null}');
+      setNothing(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, instance.id]);
 
   let parsed: unknown = undefined;
   let invalid = '';
@@ -240,17 +245,13 @@ export function AnswerDialog({ instance, open, onOpenChange }: { instance: Detai
         <label className="grid gap-1.5">
           <span className="text-sm font-medium">The step</span>
           {keys.length > 0 ? (
-            <select
+            <ChoiceSelect
+              label="The step"
               value={key}
-              onChange={(e) => setKey(e.target.value)}
-              className="h-9 rounded-md border bg-transparent px-2 font-mono text-sm"
-            >
-              {keys.map((k) => (
-                <option key={k} value={k}>
-                  {keyParts(k).step}#{keyParts(k).n} — {k}
-                </option>
-              ))}
-            </select>
+              onChange={setKey}
+              className="w-full font-mono"
+              options={keys.map((k) => ({ value: k, label: keyParts(k).step + '#' + keyParts(k).n + ' — ' + k }))}
+            />
           ) : (
             <Input value={key} onChange={(e) => setKey(e.target.value)} placeholder={`${instance.id}/…`} className="font-mono" />
           )}
@@ -275,7 +276,7 @@ export function AnswerDialog({ instance, open, onOpenChange }: { instance: Detai
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={answer} disabled={busy || !key.trim() || !!invalid}>
+          <Button onClick={answer} disabled={busy || !key.trim() || (keys.length > 0 && !keys.includes(key)) || !!invalid}>
             {busy ? <Loader2 className="animate-spin" /> : <MessageSquareReply />} Answer
           </Button>
         </DialogFooter>

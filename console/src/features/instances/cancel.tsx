@@ -7,7 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { StatusBadge } from '@/components/status';
 import { Value } from '@/components/value';
 import { api } from '@/lib/api';
-import { useInstances } from '@/lib/queries';
+import { useChildren } from '@/lib/queries';
 import type { View } from '@/lib/types';
 
 // Cancelling an instance, with what it will do laid out first, in the
@@ -17,10 +17,10 @@ import type { View } from '@/lib/types';
 export function CancelDialog({ instance, open, onOpenChange }: { instance: View; open: boolean; onOpenChange: (on: boolean) => void }) {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
-  const all = useInstances().data ?? [];
+  const all = useChildren(instance.id, !!instance.children?.length).data ?? [];
   const children = (instance.children ?? [])
     .map((id) => all.find((v) => v.id === id))
-    .filter((v): v is View => !!v && v.status !== 'done' && v.status !== 'failed');
+    .filter((v): v is NonNullable<typeof v> => !!v && v.status !== 'done' && v.status !== 'failed');
   const undos = [...(instance.undos ?? [])].reverse();
 
   const cancel = async () => {

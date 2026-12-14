@@ -38,15 +38,15 @@ const sections = [
 export function SettingsPage() {
   const { tab = 'account' } = useParams();
   const navigate = useNavigate();
-  const { state } = useAuth();
-  const shown = sections.filter((s) => state.accounts || (s.id !== 'users' && s.id !== 'account'));
+  const { state,me } = useAuth();
+  const shown = sections.filter(s=>!(s.id==='users' && me.operator) && (state.accounts || (s.id !== 'users' && s.id !== 'account')));
   const current = shown.find((s) => s.id === tab)?.id ?? shown[0].id;
 
   return (
     <div className="grid gap-6">
       <div className="grid gap-1">
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
-        <p className="text-sm text-muted-foreground">Of the console: who signs in, and how it looks.</p>
+        <p className="text-sm text-muted-foreground">Manage access, appearance and connections.</p>
       </div>
       <div className="grid gap-6 md:grid-cols-[12rem_minmax(0,1fr)]">
         <nav className="flex gap-1 overflow-x-auto md:grid md:content-start" aria-label="Settings">

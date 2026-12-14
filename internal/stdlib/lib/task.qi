@@ -40,9 +40,9 @@
 // whoever waits for it gets the failure. If nobody ever does, the failure
 // ends the program once the other tasks are done, rather than being lost.
 
-import std.result;
-import std.result.{Result, Failure};
+import std.result.{Result, Failure, failureOf};
 import std.arrays;
+import std.context;
 
 // --- Waiting ---
 
@@ -200,8 +200,11 @@ pub fn start<T>(work: fn() -> T) -> Task<T> {
     let none: [T] = [];
     let outcome = Outcome<T> { values: none, failure: null };
 
+    // Inherit at creation, before the parent can leave its scope.
+    let action = if context.isEmpty() { work } else { context.bind(work) };
+
     let id = spawn(fn() {
-        outcome.values.push(work());
+        outcome.values.push(action());
     });
 
     return Task<T> { id: id, outcome: outcome };
@@ -242,7 +245,7 @@ impl<T> Waitable<Result<T, Failure>> for Task<T> {
             return Err(known);
         }
 
-        let failure = result.failureOf(fault(self.id));
+        let failure = failureOf(fault(self.id));
         self.outcome.failure = failure;
         return Err(failure);
     }

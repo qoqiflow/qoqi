@@ -1,241 +1,240 @@
+import { ChoiceSelect } from '@/components/ui/select';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, CircleAlert, Code2, Play, Terminal, Zap } from 'lucide-react';
+import {
+  Activity,
+  ArrowRight,
+  CheckCircle2,
+  ChevronRight,
+  CircleAlert,
+  Clock3,
+  Code2,
+  GitBranch,
+  Inbox,
+  Layers3,
+  PauseCircle,
+  RotateCw,
+  Workflow,
+} from 'lucide-react';
+import { useAuth } from '@/auth/auth';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useLaunch } from '@/features/instances/launch';
-import { StatusDot } from '@/components/status';
-import { ContributionGrid, Legend } from '@/features/activity/charts';
-import { doing } from '@/lib/describe';
-import { useFeed } from '@/lib/live';
-import { emptyCounts, useCounts, useInstances, useProgram, useStats, type Counts } from '@/lib/queries';
-import { clock, useNow } from '@/lib/time';
-import { statuses, type Event, type FlowInfo } from '@/lib/types';
+import { RunTable } from '@/features/instances/instances';
+import { useCounts, useProgram, useRuns, useStats } from '@/lib/queries';
 import { cn } from '@/lib/utils';
-import { FlowCard } from '@/features/flows/card';
+import type { DayStats } from '@/lib/types';
 
 export function OverviewPage() {
+  const { me } = useAuth();
   const program = useProgram();
-  const instances = useInstances();
-  const { all, byFlow } = useCounts(instances.data);
-  const total = instances.data?.length ?? 0;
-
+  const { all, inbox, error, loading } = useCounts();
+  const total = Object.values(all).reduce((s, n) => s + n, 0);
+  const latest = useRuns(new URLSearchParams({ limit: '6', sort: '-updated' }));
+  const retried = useRuns(new URLSearchParams({ limit: '1', minRetries: '1' }));
+  const cards = [
+    { label: 'Total executions', icon: Layers3, n: total, to: '', tone: 'text-primary bg-primary/10' },
+    { label: 'Running', icon: Activity, n: all.running, to: '?status=running', tone: 'text-info bg-info/10' },
+    { label: 'Waiting', icon: Clock3, n: all.waiting, to: '?status=waiting', tone: 'text-warning bg-warning/10' },
+    { label: 'Completed', icon: CheckCircle2, n: all.done, to: '?status=done', tone: 'text-success bg-success/10' },
+  ];
+  const queue = [
+    {
+      label: 'Stopped',
+      hint: 'Review and resume',
+      n: all.stopped,
+      to: 'status=stopped',
+      icon: PauseCircle,
+      tone: 'text-orange-600 dark:text-orange-300',
+    },
+    { label: 'Awaiting a message', hint: 'Waiting on an inbox', n: inbox, to: 'inbox=1', icon: Inbox, tone: 'text-primary' },
+    { label: 'Failed', hint: 'Includes cancellations', n: all.failed, to: 'status=failed', icon: CircleAlert, tone: 'text-destructive' },
+    {
+      label: 'Retried',
+      hint: 'At least one retry',
+      n: retried.data?.total,
+      to: 'minRetries=1&sort=-retries',
+      icon: RotateCw,
+      tone: 'text-muted-foreground',
+    },
+  ];
   return (
-    <div className="grid gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="grid gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
-          <p className="text-sm text-muted-foreground">
-            {program.data ? (
-              <>
-                <span className="font-mono">{program.data.entry.split('/').pop()}</span> · {program.data.flows.length} flow
-                {program.data.flows.length === 1 ? '' : 's'} · {total} instance{total === 1 ? '' : 's'} in the store
-              </>
-            ) : program.isError ? (
-              'No program deployed yet'
-            ) : (
-              'Reading the program…'
-            )}
-          </p>
+    <div className="grid gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl">Overview</h1>
+        <div className="flex items-center gap-4 text-sm font-medium">
+          <Link className="flex items-center gap-2 text-muted-foreground hover:text-primary" to="/flows">
+            <Workflow className="size-4" />
+            {program.data?.flows.length ?? 0} flows
+          </Link>
+          <Button variant="outline" asChild>
+            <Link to="/deployments">
+              <GitBranch />
+              Deployments
+            </Link>
+          </Button>
         </div>
       </div>
-
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" aria-label="Instances by status">
-        {statuses.map((s) => (
+      {error && (
+        <p className="text-destructive" role="alert">
+          {error.message}
+        </p>
+      )}
+      {!program.isLoading && !program.data?.flows.length && (
+        <section className="surface flex flex-wrap items-center justify-between gap-5 p-6">
+          <div>
+            <h2 className="mb-2 text-lg font-semibold">Deploy your first flow</h2>
+            <code className="text-sm text-muted-foreground">qoqi deploy shop.qi</code>
+          </div>
+          {!me.operator && (
+            <Button asChild>
+              <Link to="/editor?new=1">
+                <Code2 />
+                Open editor
+              </Link>
+            </Button>
+          )}
+        </section>
+      )}
+      <section className="grid grid-cols-2 gap-3 xl:grid-cols-4 xl:gap-4" aria-label="Current state">
+        {cards.map(({ label, icon: Icon, n, to, tone }) => (
           <Link
-            key={s}
-            to={`/instances?status=${s}`}
-            className={cn(
-              'group grid gap-1 rounded-xl border bg-card p-4 transition hover:shadow-sm',
-              s === 'stopped' && all.stopped > 0 && 'border-destructive/40 bg-destructive/5',
-            )}
+            key={label}
+            to={'/instances' + to}
+            className="surface group grid gap-3 p-4 transition-colors hover:border-primary/50 xl:p-5"
           >
-            <span className="flex items-center gap-2 text-sm text-muted-foreground">
-              <StatusDot status={s} pulse={s === 'running' && all.running > 0} />
-              {s}
-            </span>
-            <span className={cn('text-3xl font-semibold tabular-nums tracking-tight', s === 'stopped' && all.stopped > 0 && 'text-destructive')}>
-              {instances.isLoading ? <Skeleton className="h-9 w-12" /> : all[s]}
-            </span>
-            <span className="text-xs text-muted-foreground">{hint(s, all)}</span>
+            <div className="flex items-center justify-between gap-2 text-[13px] font-semibold text-muted-foreground">
+              <span>{label}</span>
+              <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg', tone)}>
+                <Icon className="size-[17px]" />
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-3xl font-bold tracking-tight">
+              {loading || error ? '—' : n.toLocaleString()}
+              <ArrowRight className="size-4 text-muted-foreground/60 transition-transform group-hover:translate-x-1 group-hover:text-primary" />
+            </div>
           </Link>
         ))}
       </section>
-
-      {program.isError && <FirstProgram />}
-      {!instances.isLoading && total === 0 && program.data && <FirstStart flows={program.data.flows} />}
-
-      <Glance />
-
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        <section className="grid content-start gap-4 sm:grid-cols-2" aria-label="The flows of the program">
-          {program.isLoading && [0, 1].map((i) => <Skeleton key={i} className="h-44 rounded-xl" />)}
-          {program.data?.flows.map((f) => <FlowCard key={f.name} flow={f} counts={byFlow.get(f.name) ?? emptyCounts()} />)}
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.85fr)_minmax(20rem,1fr)]">
+        <Volume />
+        <section className="surface flex flex-col px-5 py-4">
+          <h2 className="mb-2 text-base font-bold">Review queue</h2>
+          <div className="grid flex-1 divide-y">
+            {queue.map(({ label, hint, n, to, icon: Icon, tone }) => (
+              <Link key={label} to={'/instances?' + to} className="group flex items-center gap-3 py-2.5 hover:text-primary">
+                <Icon className={cn('size-[18px] shrink-0', tone)} />
+                <div className="grid min-w-0 flex-1 gap-0.5">
+                  <span className="text-[13px] font-semibold">{label}</span>
+                  <span className="text-xs text-muted-foreground">{hint}</span>
+                </div>
+                <strong>{loading || error ? '—' : (n?.toLocaleString() ?? '—')}</strong>
+                <ChevronRight className="size-4 text-muted-foreground/60 group-hover:text-primary" />
+              </Link>
+            ))}
+          </div>
         </section>
-        <aside className="grid content-start gap-6">
-          <Stopped />
-          <Activity />
-        </aside>
       </div>
+      <section className="surface overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4">
+          <h2 className="text-base font-bold">Recent executions</h2>
+          <Link to="/instances?sort=-updated" className="flex items-center gap-1.5 text-[13px] font-semibold text-primary hover:underline">
+            View all <ArrowRight className="size-4" />
+          </Link>
+        </div>
+        {latest.isError ? (
+          <p className="p-5 text-destructive">{latest.error.message}</p>
+        ) : latest.data ? (
+          <RunTable items={latest.data.items} columns={['instance', 'flow', 'status', 'steps', 'duration', 'updated']} />
+        ) : (
+          <Skeleton className="h-48" />
+        )}
+      </section>
     </div>
   );
 }
 
-function hint(status: string, all: Counts): string {
-  switch (status) {
-    case 'waiting':
-      return 'asleep in the store';
-    case 'running':
-      return 'taken up now';
-    case 'stopped':
-      return all.stopped > 0 ? 'a person decides' : 'nothing for a person';
-    case 'done':
-      return 'run returned';
-    default:
-      return 'cancelled, undos run';
-  }
-}
-
-function FirstProgram() {
+function Volume() {
+  const [period, setPeriod] = useState(14);
+  const stats = useStats(period);
+  const days = stats.data?.days ?? [];
+  const total = days.reduce((n, d) => n + d.started, 0);
+  const [picked, pick] = useState<DayStats>();
+  const max = Math.max(1, ...days.map((d) => d.started));
+  const tick = Math.ceil(max / 4);
+  const date = (s: string) => new Date(s + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   return (
-    <section className="grid gap-4 rounded-2xl border border-dashed bg-card/60 p-6 sm:grid-cols-[1fr_auto] sm:items-center">
-      <div className="grid gap-1.5">
-        <h2 className="text-lg font-semibold">The daemon runs no program yet</h2>
-        <p className="max-w-prose text-sm text-muted-foreground">
-          Write one in the editor, check it and deploy it from there; or deploy one from a terminal.
-        </p>
-        <p className="font-mono text-xs text-muted-foreground">
-          <Terminal className="mr-1 inline size-3.5" />
-          or: qoqi deploy shop.qi
-        </p>
-      </div>
-      <Button size="lg" asChild>
-        <Link to="/editor?new=1">
-          <Code2 /> Write a flow
-        </Link>
-      </Button>
-    </section>
-  );
-}
-
-function FirstStart({ flows }: { flows: FlowInfo[] }) {
-  const launch = useLaunch();
-  return (
-    <section className="grid gap-4 rounded-2xl border border-dashed bg-card/60 p-6 sm:grid-cols-[1fr_auto] sm:items-center">
-      <div className="grid gap-1.5">
-        <h2 className="text-lg font-semibold">No instance yet</h2>
-        <p className="max-w-prose text-sm text-muted-foreground">
-          Start one: its fields are a form made from their types. It runs here, asleep in the store while it waits, and goes on where it was if the daemon stops.
-        </p>
-        <p className="font-mono text-xs text-muted-foreground">
-          <Terminal className="mr-1 inline size-3.5" />
-          or: qoqi start {flows[0]?.name ?? 'Flow'} {flows[0]?.name.toLowerCase() ?? 'flow'}:1 '{'{…}'}'
-        </p>
-      </div>
-      <Button size="lg" onClick={() => launch(flows.length === 1 ? { flow: flows[0].name } : undefined)}>
-        <Play /> Start a flow
-      </Button>
-    </section>
-  );
-}
-
-/** The last half year, a square a day: the whole of it on the page of activity. */
-function Glance() {
-  const stats = useStats(182);
-  if (!stats.data) return null;
-  const started = stats.data.days.reduce((n, d) => n + d.started, 0);
-  return (
-    <section className="grid gap-3 rounded-xl border bg-card p-5" aria-label="The last half year">
+    <section className="surface flex flex-col gap-3 p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">
-          <span className="tabular-nums">{started.toLocaleString()}</span> instances started in the last six months
-        </h2>
-        <Link to="/activity" className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline">
-          Activity <ArrowRight className="size-3.5" />
+        <h2 className="text-base font-bold">Execution volume</h2>
+        <ChoiceSelect
+          label="Activity period"
+          value={String(period)}
+          onChange={(v) => {
+            setPeriod(Number(v));
+            pick(undefined);
+          }}
+          options={[7, 14, 30].map((n) => ({ value: String(n), label: 'Last ' + n + ' days' }))}
+        />
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>
+          <strong className="mr-1 font-bold text-foreground">
+            {picked ? date(picked.day) + ' · ' : ''}
+            {(picked?.started ?? total).toLocaleString()}
+          </strong>{' '}
+          started
+        </span>
+        <Link to="/activity" className="flex items-center gap-1 font-semibold text-primary hover:underline">
+          Analytics <ArrowRight className="size-3.5" />
         </Link>
       </div>
-      <ContributionGrid days={stats.data.days} value={(d) => d.started} what={(n) => `${n} started`} />
-      <div className="flex justify-end">
-        <Legend />
-      </div>
-    </section>
-  );
-}
-
-function Stopped() {
-  const instances = useInstances().data ?? [];
-  const now = useNow(5000);
-  const stopped = instances.filter((v) => v.status === 'stopped');
-  return (
-    <section className="rounded-xl border bg-card">
-      <h2 className="flex items-center gap-2 border-b px-4 py-3 text-sm font-semibold">
-        <CircleAlert className={cn('size-4', stopped.length ? 'text-destructive' : 'text-muted-foreground')} />
-        For a person
-        <span className="ml-auto text-xs font-normal text-muted-foreground tabular-nums">{stopped.length}</span>
-      </h2>
-      {stopped.length === 0 ? (
-        <p className="px-4 py-5 text-sm text-muted-foreground">Nothing stopped. An instance that meets a mistake, or asks a question, waits here.</p>
+      {stats.isError ? (
+        <p role="alert" className="text-sm text-destructive">
+          Activity unavailable
+        </p>
+      ) : stats.isLoading ? (
+        <Skeleton className="h-44" />
       ) : (
-        <ul className="divide-y">
-          {stopped.slice(0, 8).map((v) => (
-            <li key={v.id}>
-              <Link to={`/instances/${encodeURIComponent(v.id)}`} className="grid gap-0.5 px-4 py-3 hover:bg-accent/50">
-                <span className="flex items-center gap-2 font-mono text-sm">
-                  <StatusDot status="stopped" /> {v.id}
-                </span>
-                <span className="line-clamp-2 pl-4 text-xs text-muted-foreground">{doing(v, now).text}</span>
-              </Link>
-            </li>
+        <div className="relative mt-2 mb-6 ml-9 min-h-40 flex-1">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="pointer-events-none absolute right-0 left-0 border-t border-dashed" style={{ bottom: i * 25 + '%' }}>
+              <span className="absolute right-[calc(100%+8px)] -translate-y-1/2 text-[11px] text-muted-foreground">
+                {Intl.NumberFormat('en', { notation: 'compact' }).format(i * tick)}
+              </span>
+            </div>
           ))}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-function eventLine(e: Event): { icon: 'step' | 'out' | 'status'; text: string } {
-  if (e.kind === 'step') return { icon: 'step', text: `${e.step} left${e.once ? ', never twice' : ''}` };
-  if (e.kind === 'output') return { icon: 'out', text: e.text ?? '' };
-  const v = e.instance!;
-  return { icon: 'status', text: v.status === 'waiting' && v.wakeAt ? 'asleep' : v.status };
-}
-
-export function Activity({ only, limit = 14 }: { only?: string; limit?: number }) {
-  const events = useFeed().filter((e) => !only || e.id === only);
-  return (
-    <section className="rounded-xl border bg-card">
-      <h2 className="flex items-center gap-2 border-b px-4 py-3 text-sm font-semibold">
-        <Zap className="size-4 text-primary" /> As it happens
-      </h2>
-      {events.length === 0 ? (
-        <p className="px-4 py-5 text-sm text-muted-foreground">Steps that leave, what the program prints, instances that wake: they show here as they happen.</p>
-      ) : (
-        <ol className="max-h-[28rem] divide-y overflow-y-auto">
-          {events.slice(0, limit).map((e, i) => {
-            const line = eventLine(e);
-            return (
-              <li key={`${e.at}-${i}`} className="grid grid-cols-[auto_1fr] gap-x-3 px-4 py-2.5 text-sm">
-                <span className="pt-1">
-                  {line.icon === 'status' && e.instance ? (
-                    <StatusDot status={e.instance.status} />
-                  ) : (
-                    <span className={cn('block size-2 rounded-sm', line.icon === 'step' ? 'bg-primary' : 'bg-muted-foreground/40')} />
-                  )}
-                </span>
-                <span className="grid min-w-0 gap-0.5">
-                  <span className={cn('truncate', line.icon === 'out' && 'font-mono text-[0.8125rem]')}>{line.text}</span>
-                  <span className="flex gap-2 text-xs text-muted-foreground">
-                    {e.id && !only && (
-                      <Link to={`/instances/${encodeURIComponent(e.id)}`} className="truncate font-mono hover:text-foreground">
-                        {e.id}
-                      </Link>
+          <div className="absolute inset-0 flex items-stretch">
+            {days.map((d, i) => (
+              <Link
+                to={'/instances?from=' + d.day + '&to=' + d.day}
+                key={d.day}
+                className="group relative flex min-w-0 flex-1 items-end justify-center rounded-t hover:bg-primary/5"
+                onFocus={() => pick(d)}
+                onBlur={() => pick(undefined)}
+                onMouseEnter={() => pick(d)}
+                onMouseLeave={() => pick(undefined)}
+                aria-label={d.day + ' · ' + d.started + ' started'}
+              >
+                <span
+                  className={cn('w-[68%] max-w-9 rounded-t bg-primary/80 group-hover:bg-primary', !d.started && 'bg-primary/15')}
+                  style={{ height: d.started ? Math.max(2, (100 * d.started) / (tick * 4)) + '%' : '2px' }}
+                />
+                {(i === 0 || i === days.length - 1 || i === Math.floor(days.length / 2) || (period === 14 && (i === 3 || i === 10))) && (
+                  <span
+                    className={cn(
+                      'absolute top-full mt-2 text-[11px] whitespace-nowrap text-muted-foreground',
+                      i === 0 && 'left-0',
+                      i === days.length - 1 && 'right-0',
+                      period === 14 && (i === 3 || i === 10) && 'hidden sm:block',
                     )}
-                    <span className="ml-auto shrink-0 tabular-nums">{clock(e.at)}</span>
+                  >
+                    {date(d.day)}
                   </span>
-                </span>
-              </li>
-            );
-          })}
-        </ol>
+                )}
+              </Link>
+            ))}
+          </div>
+        </div>
       )}
     </section>
   );

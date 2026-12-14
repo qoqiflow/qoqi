@@ -194,6 +194,23 @@ type Undo struct {
 // it about other instances: flow.start, and wait on what it gave.
 type FlowHost = natives.FlowHost
 
+// FlowContext belongs to one execution of an instance. Only the runtime
+// of flows updates it, on the machine's turn. It grants no access to the
+// store or to the queues.
+type FlowContext struct {
+	Program, Version string
+	ID, Name, Parent string
+	Stage            string
+	Pass             int
+	Cancellation     string // a reason already delivered to the program
+	// Publish gives a trace record to the runtime; it answers whether an
+	// observer took it, the program printing it on stderr otherwise
+	Publish func(line, key string) bool
+	// Total adds up the amounts of a measure the program's instances
+	// traced since a time, in milliseconds
+	Total func(name string, since int64) float64
+}
+
 // RetryError is a step that said flow.retry: it ends the step, unwound
 // as the program ending would be, for the runtime of flows to run it
 // again after a while.

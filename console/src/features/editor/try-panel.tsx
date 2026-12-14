@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { ChoiceSelect } from '@/components/ui/select';
+import { useState } from 'react';
 import { CircleStop, FastForward, Loader2, Play, Plus, RotateCcw, Send, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -19,6 +20,13 @@ import { cn, shortName } from '@/lib/utils';
 interface Answer {
   step: string;
   value: string;
+}
+
+interface TrialDraft {
+  fields?: string;
+  answers?: Answer[];
+  inbox?: string;
+  message?: string;
 }
 
 function parse(text: string, what: string): unknown {
@@ -52,25 +60,21 @@ export function TryPanel({
   files: Record<string, string>;
 }) {
   const [flow, setFlow] = useState('');
-  const [fields, setFields] = useState('{}');
-  const [answers, setAnswers] = useState<Answer[]>([]);
+  const [drafts, setDrafts] = useState<Map<string, TrialDraft>>(() => new Map());
   const [trial, setTrial] = useState<Trial | null>(null);
   const [busy, setBusy] = useState(false);
-  const [inbox, setInbox] = useState('');
-  const [message, setMessage] = useState('""');
-  const chosen = flow || flows[0] || '';
+  const chosen = trial?.flow ?? (flows.includes(flow) ? flow : flows[0] ?? '');
   const info = schema?.flows.find((f) => f.name === chosen);
 
-  // The fields of the flow chosen, to start from, while none was written
-  useEffect(() => {
-    if (!info) return;
-    setFields((now) => {
-      if (now.trim() !== '{}' && now.trim() !== '') return now;
-      const given = (info.fields ?? []).filter((f) => !f.default && !f.optional);
-      if (given.length === 0) return '{}';
-      return JSON.stringify(Object.fromEntries(given.map((f) => [f.name, sampleOf(f.type.kind, f.name)])), null, 2);
-    });
-  }, [info]);
+  // Never carry the payload of one flow into another trial.
+  const given = (info?.fields ?? []).filter((f) => !f.default && !f.optional);
+  const draft = drafts.get(chosen);
+  const { answers = [], inbox = '', message = '""' } = draft ?? {};
+  const fields = draft?.fields ?? JSON.stringify(
+    Object.fromEntries(given.map((f) => [f.name, sampleOf(f.type.kind, f.name)])), null, 2,
+  );
+  const update = (patch: TrialDraft) =>
+    setDrafts((before) => new Map(before).set(chosen, { ...before.get(chosen), ...patch }));
 
   const act = async (what: () => Promise<Trial>) => {
     setBusy(true);
@@ -113,15 +117,18 @@ export function TryPanel({
             <>
               <label className="grid gap-1.5">
                 <span className="text-sm font-medium">Flow</span>
-                <select value={chosen} onChange={(e) => setFlow(e.target.value)} className="h-9 rounded-md border bg-transparent px-2 text-sm">
-                  {flows.map((f) => (
-                    <option key={f}>{f}</option>
-                  ))}
-                </select>
+                <ChoiceSelect
+                  label="Flow"
+                  value={chosen}
+                  onChange={setFlow}
+                  disabled={busy}
+                  className="w-full"
+                  options={flows.map((name) => ({ value: name, label: name }))}
+                />
               </label>
               <label className="grid gap-1.5">
                 <span className="text-sm font-medium">Its fields, as JSON</span>
-                <Textarea value={fields} onChange={(e) => setFields(e.target.value)} className="min-h-24 font-mono text-sm" />
+                <Textarea value={fields} onChange={(e) => update({ fields: e.target.value })} className="min-h-24 font-mono text-sm" />
                 <span className="text-xs text-muted-foreground">As a start takes them: {'{"customer": "ada", "patience": "2d"}'}</span>
               </label>
               <div className="grid gap-2">
@@ -130,22 +137,22 @@ export function TryPanel({
                   <div key={i} className="flex gap-2">
                     <Input
                       value={a.step}
-                      onChange={(e) => setAnswers((all) => all.map((x, j) => (j === i ? { ...x, step: e.target.value } : x)))}
+                      onChange={(e) => update({ answers: answers.map((x, j) => (j === i ? { ...x, step: e.target.value } : x)) })}
                       placeholder="charge"
                       className="w-36 font-mono"
                     />
                     <Input
                       value={a.value}
-                      onChange={(e) => setAnswers((all) => all.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
+                      onChange={(e) => update({ answers: answers.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)) })}
                       placeholder='{"Ok": "ch-1"}'
                       className="flex-1 font-mono"
                     />
-                    <Button size="icon" variant="ghost" onClick={() => setAnswers((all) => all.filter((_, j) => j !== i))} aria-label="Remove">
+                    <Button size="icon" variant="ghost" onClick={() => update({ answers: answers.filter((_, j) => j !== i) })} aria-label="Remove">
                       <X />
                     </Button>
                   </div>
                 ))}
-                <Button size="sm" variant="outline" className="w-fit" onClick={() => setAnswers((all) => [...all, { step: '', value: 'null' }])}>
+                <Button size="sm" variant="outline" className="w-fit" onClick={() => update({ answers: [...answers, { step: '', value: 'null' }] })}>
                   <Plus /> Answer for a step
                 </Button>
               </div>
@@ -196,7 +203,7 @@ export function TryPanel({
                   <div className="flex flex-wrap gap-2">
                     <Input
                       value={inbox}
-                      onChange={(e) => setInbox(e.target.value)}
+                      onChange={(e) => update({ inbox: e.target.value })}
                       placeholder={info?.inboxes?.[0]?.name ?? 'inbox'}
                       list="trial-inboxes"
                       className="w-32 font-mono"
@@ -208,7 +215,7 @@ export function TryPanel({
                         </option>
                       ))}
                     </datalist>
-                    <Input value={message} onChange={(e) => setMessage(e.target.value)} placeholder='"a message"' className="min-w-40 flex-1 font-mono" />
+                    <Input value={message} onChange={(e) => update({ message: e.target.value })} placeholder='"a message"' className="min-w-40 flex-1 font-mono" />
                     <Button
                       size="sm"
                       variant="outline"

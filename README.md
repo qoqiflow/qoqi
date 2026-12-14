@@ -137,6 +137,8 @@ $ qoqi ls
 $ qoqi ui                   # the console, in a browser: admin, admin the first time
 ```
 
+To run flows inside your application, use [the embedded engine](docs/concepts/flows.md#running-flows-from-main). Run the example with `qoqi run examples/embedded/orders.qi order:42`. It creates `flows.db` in the working directory unless `QOQI_STORE` names a SQLite file, a PostgreSQL database or a MySQL database. The application starts its own workers and opens no HTTP port.
+
 ## Writing flows
 
 A flow is a struct that implements `Flow<T>`. Its fields are the state of each instance, `run` is what an instance does, and `T` is what it returns at the end. Everything else is ordinary code: functions, `match`, `Result`, `defer`, tasks.

@@ -81,7 +81,8 @@ type StepCall struct {
 	byQueue bool
 
 	m         *Machine
-	elsewhere *wasmgen.Result // the version it runs in, when not this one (RunIn)
+	elsewhere *wasmgen.Result  // the version it runs in, when not this one (RunIn)
+	program   *program.Program // the program of that version
 	task      *task
 	given     bool
 	result    core.Value
@@ -102,6 +103,10 @@ func (c *StepCall) Wait() (core.Value, error) {
 			return core.NewNull(), err
 		}
 	}
+	// A retry may already be due when the store answers. In that case
+	// there is no freeze/thaw to create a fresh StepCall for the next
+	// attempt. Consume this answer exactly once.
+	c.given = false
 	return c.result, c.err
 }
 
@@ -131,6 +136,7 @@ func (c *StepCall) RunIn(prog *program.Program) bool {
 	for _, f := range mod.Funcs {
 		if f.Name == c.name && !f.Helper && f.Step && f.Signature == mine.Signature && f.Arity == mine.Arity && f.Once == mine.Once {
 			c.elsewhere = mod
+			c.program = prog
 			return true
 		}
 	}
@@ -300,7 +306,11 @@ func (m *Machine) StageData() (map[string]json.RawMessage, error) {
 	}
 	vars := make(map[string]json.RawMessage, len(info.Vars))
 	for i, name := range info.Vars {
-		_, data, err := m.outData(st.vals[i])
+		x, err := m.toGo(st.vals[i], 0)
+		if err != nil {
+			return nil, fmt.Errorf("%s is not data: %v", name, err)
+		}
+		data, err := natives.KeptDataOf(x)
 		if err != nil {
 			return nil, fmt.Errorf("%s is not data: %v", name, err)
 		}
@@ -558,8 +568,6 @@ func (m *Machine) flowFunction(name string) func(args []uint64) uint64 {
 			}
 			return m.newString(step)
 		}
-	case "std.flow.served":
-		return func(args []uint64) uint64 { return m.newString(m.natives.Served) }
 	case "std.flow.answerKept":
 		return func(args []uint64) uint64 {
 			if ctx := m.sched.running.ctx; ctx != nil && ctx.hasKept {
@@ -854,7 +862,7 @@ func (m *Machine) runElsewhere(t *task) (core.Value, error) {
 	}
 	nat := natives.NewContext()
 	nat.Args, nat.Program, nat.In = m.natives.Args, m.natives.Program, m.natives.In
-	w, err := New(m.ctx, call.elsewhere, Config{Out: m.cfg.Out, Natives: nat, SourceLine: m.cfg.SourceLine, HeapLimit: m.cfg.HeapLimit})
+	w, err := New(m.ctx, call.elsewhere, Config{Out: m.cfg.Out, Natives: nat, Program: call.program, Flow: m.cfg.Flow, SourceLine: call.program.SourceLine, HeapLimit: m.cfg.HeapLimit})
 	if err != nil {
 		return core.NewNull(), err
 	}

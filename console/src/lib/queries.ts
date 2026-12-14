@@ -1,13 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from './api';
-import type { DeployView, Status, View } from './types';
+import type { DeployView, Status } from './types';
 
 export function useProgram() {
   return useQuery({ queryKey: ['program'], queryFn: api.program, staleTime: Infinity });
 }
 
-/** Every instance: the stream keeps the list current, so it is asked for once. */
 /** The versions deployed, the last first: asked again at each deploy. */
 export function useDeployments() {
   return useQuery({ queryKey: ['deployments'], queryFn: api.deployments });
@@ -17,8 +16,40 @@ export function useDiff(seq: number | undefined, from?: number) {
   return useQuery({ queryKey: ['diff', seq, from], queryFn: () => api.diff(seq!, from), enabled: seq !== undefined, staleTime: Infinity });
 }
 
-export function useInstances() {
-  return useQuery({ queryKey: ['instances'], queryFn: () => api.instances(), staleTime: Infinity });
+export function useDebounced(value: string, delay = 260) {
+  const [result, setResult] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setResult(value), delay);
+    return () => clearTimeout(timer);
+  }, [value, delay]);
+  return result;
+}
+
+export function useRuns(params: URLSearchParams, enabled = true, live = true) {
+  const query = params.toString();
+  return useQuery({ queryKey: [live ? 'runs' : 'paged-runs', query], queryFn: () => api.runs(query), enabled, staleTime: 0 });
+}
+
+export function useHistory(params: URLSearchParams, live = true) {
+  const query = params.toString();
+  return useQuery({ queryKey: [live ? 'history' : 'paged-history', query], queryFn: () => api.history(query) });
+}
+
+export function useChildren(parent: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['runs', 'children', parent],
+    enabled,
+    queryFn: async () => {
+      const params = new URLSearchParams({ parent, limit: '100' });
+      const children = [];
+      for (;;) {
+        const page = await api.runs(params.toString());
+        children.push(...page.items);
+        if (!page.next) return children;
+        params.set('cursor', page.next);
+      }
+    },
+  });
 }
 
 export function useInstance(id: string) {
@@ -41,17 +72,18 @@ export function emptyCounts(): Counts {
 }
 
 /** How many instances are in each status, for all flows and for each. */
-export function useCounts(instances: View[] | undefined) {
+export function useCounts() {
+  const query = useQuery({ queryKey: ['run-counts'], queryFn: api.counts, staleTime: 3000 });
   return useMemo(() => {
     const all = emptyCounts();
     const byFlow = new Map<string, Counts>();
-    for (const inst of instances ?? []) {
-      all[inst.status]++;
-      if (!byFlow.has(inst.flow)) byFlow.set(inst.flow, emptyCounts());
-      byFlow.get(inst.flow)![inst.status]++;
+    for (const [flow, statuses] of Object.entries(query.data?.flows ?? {})) {
+      const counts = { ...emptyCounts(), ...statuses };
+      byFlow.set(flow, counts);
+      for (const status of Object.keys(all) as Status[]) all[status] += counts[status];
     }
-    return { all, byFlow };
-  }, [instances]);
+    return { all, byFlow, inbox: query.data?.inbox ?? 0, error: query.error, loading: query.isLoading };
+  }, [query.data, query.error, query.isLoading]);
 }
 
 /** The programs of the editor: deployed, or written here. */
@@ -87,4 +119,13 @@ export function useFlowPrograms() {
     }
     return of;
   }, [deployments.data]);
+}
+
+export function useAgents(params: URLSearchParams, enabled = true) {
+  const query = params.toString();
+  return useQuery({
+    queryKey: [params.has('cursor') ? 'paged-agents' : 'agents', query],
+    queryFn: () => api.agents(query),
+    enabled,
+  });
 }

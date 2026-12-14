@@ -5,19 +5,17 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 )
 
-// Measures are what steps noted with flow.measure: an amount under a
+// Measures are what flows traced with trace.measure: an amount under a
 // name, with its unit and the attributes that tell amounts apart, as
-// OpenTelemetry's metrics have them. They are kept in the table
-// qoqi_measures, written in the transaction of the step that noted them,
-// so a step that runs again counts once. The console reads them; a
-// collector can read the same table, whose rows already have the shape
-// OpenTelemetry gives a data point.
+// OpenTelemetry's metrics have them, taken from the trace's context.
+// They are kept in console_measures as the journal is indexed, each
+// sample once however many times its step runs. The console reads them,
+// and std.trace.total adds them up for a budget.
 
-// Measured is one amount noted by a step.
+// Measured is one amount traced by a step.
 type Measured struct {
 	Program    string            `json:"program"` // what the daemon served it as
 	Name       string            `json:"name"`
@@ -27,15 +25,11 @@ type Measured struct {
 	At         int64             `json:"at"` // in milliseconds
 }
 
-// MeasuresBetween reads the amounts noted from from, included, to to,
-// left out, in milliseconds. A database where no step measured anything
-// has no table yet: nothing was noted.
+// MeasuresBetween reads the amounts traced from from, included, to to,
+// left out, in milliseconds.
 func (k *Keep) MeasuresBetween(from, to int64) ([]Measured, error) {
-	rows, err := k.db.Query(k.q(`SELECT program, name, amount, unit, attributes, at FROM qoqi_measures WHERE at >= ? AND at < ? ORDER BY at`), from, to)
+	rows, err := k.db.Query(k.q(`SELECT program, name, amount, unit, attributes, at FROM console_measures WHERE at >= ? AND at < ? ORDER BY at`), from, to)
 	if err != nil {
-		if noTable(err) {
-			return nil, nil
-		}
 		return nil, err
 	}
 	defer rows.Close()
@@ -64,12 +58,6 @@ func (k *Keep) MeasuresBetween(from, to int64) ([]Measured, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
-}
-
-// noTable says an error is a table that is not there, in each database.
-func noTable(err error) bool {
-	text := strings.ToLower(err.Error())
-	return strings.Contains(text, "no such table") || strings.Contains(text, "does not exist") || strings.Contains(text, "doesn't exist")
 }
 
 // attributesKey is the attributes as one text, the same for the same

@@ -50,6 +50,8 @@ The order is always the same: a new task starts when the one that made it next w
 
 `task.start(work)` runs a function and returns at once with a `Task<T>`, `T` being what the function returns. `task.run(action)` is the same for a function run for what it does: it gives a `Task<Bool>`.
 
+Both inherit the caller's [`std.context` bindings](stdlib.md#stdcontext) at creation. A child keeps those bindings even if the parent leaves its scope before the child runs.
+
 ```rust
 let total = task.start(fn() -> Int { return count(file); });
 // ... something else ...

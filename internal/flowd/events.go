@@ -30,6 +30,7 @@ type Event struct {
 	Kind     string `json:"kind"`
 	At       string `json:"at"`
 	ID       string `json:"id,omitempty"`
+	Session  string `json:"session,omitempty"` // ordinary program, outside a flow
 	Instance *View  `json:"instance,omitempty"`
 	Step     string `json:"step,omitempty"`
 	Key      string `json:"key,omitempty"`
@@ -47,18 +48,21 @@ type Line struct {
 const keptLines = 2000
 
 type hub struct {
-	mu      sync.Mutex
-	clients map[chan Event]bool
-	seen    map[string]string // by instance, what it looked like last
-	status  map[string]string // by instance and birth, its status last
-	flowOf  map[string]string // by instance, its flow
-	looked  map[string]bool   // the programs looked at once: what is new in them was started since
-	lines   []Line
-	partial map[string][]byte // by instance, a line printed without its end yet
+	recording bool
+	pending   []observation
+	births    map[string]string
+	mu        sync.Mutex
+	clients   map[chan Event]bool
+	seen      map[string]string // by instance, what it looked like last
+	flowOf    map[string]string // by instance, its flow
+	programOf map[string]string // by instance, the program it is of
+	looked    map[string]bool   // the programs looked at once: what is new in them was started since
+	lines     []Line
+	partial   map[string][]byte // by instance, a line printed without its end yet
 }
 
 func newHub() *hub {
-	return &hub{clients: map[chan Event]bool{}, seen: map[string]string{}, status: map[string]string{}, flowOf: map[string]string{}, looked: map[string]bool{}, partial: map[string][]byte{}}
+	return &hub{births: map[string]string{}, clients: map[chan Event]bool{}, seen: map[string]string{}, flowOf: map[string]string{}, programOf: map[string]string{}, looked: map[string]bool{}, partial: map[string][]byte{}}
 }
 
 func stamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
@@ -66,16 +70,28 @@ func stamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 func (h *hub) send(e Event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.sendLocked(e)
+	h.sendLocked(observation{Event: e})
 }
 
-func (h *hub) sendLocked(e Event) {
+// Publish once. The live stream and the durable batch see the same event,
+// including the identity in effect when the event was produced.
+func (h *hub) sendLocked(o observation) {
+	e := o.Event
+	if h.recording && e.ID != "" {
+		o.birth, o.flow = h.births[e.ID], h.flowOf[e.ID]
+		if o.program == "" {
+			o.program = h.programOf[e.ID]
+		}
+		h.pending = append(h.pending, o)
+	}
 	for c := range h.clients {
 		select {
 		case c <- e:
 		default:
-			// A client that does not keep up misses events; it asks the
-			// API again when it reconnects
+			// Reconnecting reloads the current state. Staying connected
+			// after a gap could leave the last transition invisible.
+			delete(h.clients, c)
+			close(c)
 		}
 	}
 }
@@ -139,7 +155,7 @@ func (h *hub) line(id, text string) {
 	if len(h.lines) > keptLines {
 		h.lines = append([]Line(nil), h.lines[len(h.lines)-keptLines:]...)
 	}
-	h.sendLocked(Event{Kind: "output", At: l.At, ID: l.ID, Text: l.Text})
+	h.sendLocked(observation{Event: Event{Kind: "output", At: l.At, ID: l.ID, Text: l.Text}})
 }
 
 func (h *hub) output(id string, limit int) []Line {
@@ -158,44 +174,38 @@ func (h *hub) output(id string, limit int) []Line {
 }
 
 // observe sends an event for every instance given that changed since it
-// was last looked at, and says those whose status changed. Given those
+// was last looked at. Given those
 // written lately, or all of them (see Daemon.look).
-func (h *hub) observe(instances []*flowrt.Instance, program string) []Happened {
+func (h *hub) observe(instances []*flowrt.Instance, program string, held bool, decorate ...func(*flowrt.Instance, *View)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	var happened []Happened
-	now := time.Now().UnixMilli()
 	for _, inst := range instances {
+		h.births[inst.ID] = inst.Birth
 		if inst.Status != flowrt.Running {
 			h.flush(inst.ID)
 		}
 		h.flowOf[inst.ID] = inst.Flow
-		if life := inst.ID + "/" + inst.Birth; h.status[life] != string(inst.Status) {
-			// An instance started since the program was last looked at may
-			// have ended before it was seen running: it started all the same
-			if h.status[life] == "" && h.looked[program] && inst.Status != flowrt.Waiting && inst.Status != flowrt.Running {
-				happened = append(happened, Happened{Instance: inst.ID, Birth: inst.Birth, Status: string(flowrt.Running), Flow: inst.Flow, Program: program, At: now})
-			}
-			h.status[life] = string(inst.Status)
-			happened = append(happened, Happened{Instance: inst.ID, Birth: inst.Birth, Status: string(inst.Status), Flow: inst.Flow, Program: program, At: now})
-		}
+		h.programOf[inst.ID] = program
 		v := viewOf(inst)
-		signature := fmt.Sprint(v.Status, v.WakeAt, v.Phase, v.Cancel, v.Stopped, len(v.Steps), len(v.Undos), len(v.Children), v.Awaits, len(inst.State))
+		for _, fn := range decorate {
+			fn(inst, &v)
+		}
+		retries := 0
+		for _, n := range inst.Tries {
+			if n > 1 {
+				retries += n - 1
+			}
+		}
+		signature := fmt.Sprint(program, v.Birth, v.Version, v.Aside, v.Behind, v.Stage, v.Pass, v.Status, v.WakeAt, v.Phase, v.Cancel, v.Stopped, v.Steps, retries, len(inst.Tries), v.Replaying, len(v.Undos), len(v.Children), v.Awaits, len(inst.State))
 		if h.seen[inst.ID] == signature {
 			continue
 		}
 		h.seen[inst.ID] = signature
-		h.sendLocked(Event{Kind: "instance", At: stamp(), ID: inst.ID, Instance: &v})
+		event := Event{Kind: "instance", At: stamp(), ID: inst.ID, Instance: &v}
+		h.sendLocked(observation{Event: event, program: program, retries: retries,
+			steps: len(inst.Tries), initial: !h.looked[program], held: held})
 	}
 	h.looked[program] = true
-	return happened
-}
-
-// flow is the flow of an instance seen.
-func (h *hub) flow(id string) string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.flowOf[id]
 }
 
 // events streams what happens, until the client goes.
@@ -205,11 +215,34 @@ func (d *Daemon) events(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "stream", "this connection cannot stream")
 		return
 	}
+	var changes <-chan struct{}
+	var id string
+	if principalOf(r).User != "" {
+		cookie, err := r.Cookie(sessionCookie)
+		if err != nil {
+			return
+		}
+		id = sessionID(cookie.Value)
+		changes = d.Keep.changes()
+		if _, ok := d.Keep.Session(id, time.Now().UnixMilli()); !ok {
+			fail(w, http.StatusUnauthorized, "session", "sign in again")
+			return
+		}
+	}
+	valid := func() bool {
+		if id == "" {
+			return true
+		}
+		changes = d.Keep.changes()
+		s, ok := d.Keep.Session(id, time.Now().UnixMilli())
+		return ok && !s.Renew
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	compact := r.URL.Query().Get("compact") == "1"
 	c := d.hub.subscribe()
 	defer d.hub.unsubscribe(c)
 	fmt.Fprint(w, ": the events of the daemon\n\n")
@@ -220,12 +253,42 @@ func (d *Daemon) events(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-changes:
+			if !valid() {
+				return
+			}
+			continue
 		case <-alive.C:
+			if !valid() {
+				return
+			}
 			fmt.Fprint(w, ": still here\n\n")
-		case e := <-c:
+		case e, ok := <-c:
+			if !ok {
+				return
+			}
+			select {
+			case <-changes:
+				if !valid() {
+					return
+				}
+			default:
+			}
+			if compact {
+				// The paged console needs invalidation keys only.
+				e = Event{ID: e.ID, Kind: e.Kind, At: e.At}
+			}
 			data, _ := json.Marshal(e)
 			fmt.Fprintf(w, "data: %s\n\n", data)
 		}
 		flusher.Flush()
 	}
+}
+
+func (h *hub) identify(inst *flowrt.Instance, program string) {
+	h.mu.Lock()
+	h.births[inst.ID] = inst.Birth
+	h.flowOf[inst.ID] = inst.Flow
+	h.programOf[inst.ID] = program
+	h.mu.Unlock()
 }

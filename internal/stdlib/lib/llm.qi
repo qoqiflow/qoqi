@@ -68,6 +68,8 @@ import std.time;
 import std.time.{Duration};
 import std.io;
 import std.path;
+import std.runtime;
+import std.trace;
 import std.ops.{Show};
 import std.money;
 import std.money.{Money, Usd};
@@ -236,6 +238,7 @@ pub struct Reply {
     stop: Stop = Stop.End;
     usage: Usage = Usage {};
     model: String = "";     // the model that answered
+    dollars: Float = 0.0;   // what it cost, by the prices llm knows of the model
     raw: Json = Json.Null;  // the answer as the provider wrote it
     priv from: String = "";
 }
@@ -308,6 +311,7 @@ pub enum ErrorKind {
     TooLarge,     // the request is too large for the model
     Refused,      // the model declined to answer
     Shape,        // the answer never fitted the type asked for
+    OverBudget,   // the budget of the model is spent
     Other,
 }
 
@@ -350,7 +354,11 @@ impl Show for Error {
 
 // --- Providers ---
 
-// Who answers: a service and the way it is asked.
+// Who answers: a service and the way it is asked. A provider is data, as
+// a model is, so that Model.Custom is kept with a flow: what implements it
+// holds numbers, texts and structs of those, never a function. Its reply
+// may say what it cost in dollars; otherwise llm counts it by the prices it
+// knows, 0 for a model it does not.
 pub trait Provider {
     fn name() -> String;
     fn complete(request: Request) -> Result<Reply, Error>;
@@ -375,12 +383,13 @@ pub trait Provider {
 // A model of a provider, and how it is asked: what llm.anthropic,
 // llm.openai and llm.fake give.
 pub struct Client {
-    priv provider: Provider;
+    priv provider: Provider? = null;
+    priv respond: (fn(Request) -> Reply)? = null;  // llm.fake's: a function, so not a Provider, which is data
     name: String;
     system: String = "";
     maxTokens: Int = 16000;
     effort: String = "";
-    retries: Int = 2;  // more tries of a call that failed for a while
+    retries: Int = 2;                              // more tries of a call that failed for a while
     cache: Bool = false;
 }
 
@@ -412,12 +421,27 @@ pub fn openai(
     return Client { provider: OpenAIApi { key: key, address: address }, name: model };
 }
 
+// A model of a provider of the program's own: a service llm does not know,
+// asked as the provider says.
+//
+//     struct Gemini { key: String; }
+//
+//     impl llm.Provider for Gemini {
+//         fn name() -> String { return "gemini"; }
+//         fn complete(request: llm.Request) -> Result<llm.Reply, llm.Error> { ... }
+//     }
+//
+//     let model = llm.client(Gemini { key: os.env("GEMINI_KEY") ?? "" }, "gemini-x");
+pub fn client(provider: Provider, model: String) -> Client {
+    return Client { provider: provider, name: model };
+}
+
 // A model that answers what a function says, without the network: for
 // the tests of what a program does with the answers.
 //
 //     let model = llm.fake(fn(request: llm.Request) -> llm.Reply { return llm.answer("Hello"); });
 pub fn fake(respond: fn(Request) -> Reply) -> Client {
-    return Client { provider: Fake { respond: respond }, name: "fake" };
+    return Client { respond: respond, name: "fake" };
 }
 
 impl Client {
@@ -504,10 +528,12 @@ impl Client {
         };
 
         while true {
-            let made = if streaming {
-                self.provider.stream(request, told)
+            let made = if self.respond != null {
+                faked(self.respond, request, told, streaming)
+            } else if streaming {
+                self.provider!.stream(request, told)
             } else {
-                self.provider.complete(request)
+                self.provider!.complete(request)
             };
 
             if made is Ok {
@@ -540,6 +566,7 @@ impl Client {
 //     const opus = Model.Anthropic("claude-opus-5-5");
 //     const haiku = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(20.usd(), Per.Day));
 //     const nightly = haiku.batched(6.hours());
+//     const local = Model.Custom(Ollama { address: "http://localhost:11434" }, "llama-4");
 //
 //     @llm.Describe { text: "A push notification that brings this person back to the app" }
 //     step fn personalize(person: Person, moment: Moment) -> Push;
@@ -548,7 +575,7 @@ impl Client {
 //
 // The model is told what the step is for (its @llm.Describe), what it was
 // given, as JSON, and answers in the shape of what the step returns. Each
-// call notes its tokens and an estimate of its price with flow.measure,
+// call notes its tokens and an estimate of its price with trace.measure,
 // as "llm.tokens" and "llm.dollars".
 pub enum Model {
     Anthropic(String),
@@ -557,6 +584,8 @@ pub enum Model {
     OrElse(Model, Model),       // the second when the first fails
     Budgeted(Model, Usd, Per),  // nothing past that much over the period
     Batched(Model, Int),        // through the Message Batches API, at half the price
+    Scripted([Reply]),          // the replies of a script, in turn, without the network: for tests
+    Custom(Provider, String),   // a model of a provider of the program's own, by its name
 }
 
 impl Model {
@@ -572,7 +601,7 @@ impl Model {
     }
 
     // The same model, as long as what the models cost over the period,
-    // by flow.total, is under the limit: budget(20.usd(), Per.Day).
+    // by trace.total, is under the limit: budget(20.usd(), Per.Day).
     pub const fn budget(limit: Usd, per: Per) -> Model {
         return Model.Budgeted(self, limit, per);
     }
@@ -584,55 +613,97 @@ impl Model {
         return Model.Batched(self, within.inMilliseconds());
     }
 
-    // What carrying out a call with these settings gives.
-    fn carryWith(call: Call, settings: Settings) -> Result<Json, Failed> {
+    // What the model answers to a request, as its settings say: short,
+    // another when it fails, within a budget, through a batch. Each answer
+    // notes its tokens and an estimate of its price with trace.measure,
+    // as "llm.tokens" and "llm.dollars", under the attribute "model". A
+    // failure is the last model's: one the service says is for a while
+    // is retryable, for the step to be run again later.
+    pub fn complete(request: Request) -> Result<Reply, Error> {
+        return self.completeWith(request, Settings {});
+    }
+
+    fn completeWith(request: Request, settings: Settings) -> Result<Reply, Error> {
         match self {
             case Anthropic(name): {
-                return carried(anthropic(name), call, settings);
+                return asked(anthropic(name), request, settings);
             }
 
             case OpenAI(name): {
-                return carried(openai(name), call, settings);
+                return asked(openai(name), request, settings);
+            }
+
+            case Custom(provider, name): {
+                return asked(client(provider, name), request, settings);
             }
 
             case Short(inner, tokens): {
                 // Settings of its own: the model orElse gives is not short
-                return inner.carryWith(call, Settings {
+                return inner.completeWith(request, Settings {
                     maxTokens: tokens,
                     within: settings.within,
                 });
             }
 
             case OrElse(first, second): {
-                match first.carryWith(call, settings) {
-                    case Ok(document): {
-                        return Ok(document);
+                match first.completeWith(request, settings) {
+                    case Ok(reply): {
+                        return Ok(reply);
                     }
 
                     case Err(_): {
-                        return second.carryWith(call, settings);
+                        return second.completeWith(request, settings);
                     }
                 }
             }
 
             case Budgeted(inner, limit, per): {
                 // To the nearest cent: a call costs a fraction of one
-                let spent = flow.total("llm.dollars", per).usd();
+                let spent = trace.total("llm.dollars", per.length()).usd();
 
                 if spent >= limit {
-                    return Err(Failed {
+                    return Err(Error {
+                        kind: ErrorKind.OverBudget,
                         message: "the budget is spent: ${spent.format()} of ${limit.format()} over the last ${perName(per)}",
                     });
                 }
 
-                return inner.carryWith(call, settings);
+                return inner.completeWith(request, settings);
             }
 
             case Batched(inner, within): {
-                return inner.carryWith(call, Settings {
+                return inner.completeWith(request, Settings {
                     maxTokens: settings.maxTokens,
                     within: within,
                 });
+            }
+
+            case Scripted(replies): {
+                // The replies in turn of one conversation: as many as the
+                // model answered in it already
+                let turn = 0;
+
+                for message in request.messages {
+                    if message.role == Role.Assistant {
+                        turn += 1;
+                    }
+                }
+
+                if turn >= replies.len() {
+                    return Err(Error {
+                        kind: ErrorKind.Other,
+                        message: "the script has no reply ${turn + 1}: it has ${replies.len()}",
+                    });
+                }
+
+                let reply = replies[turn];
+
+                if reply.model == "" {
+                    reply.model = "script";
+                }
+
+                // Nothing to note: a script costs nothing
+                return Ok(reply);
             }
         }
     }
@@ -643,31 +714,63 @@ impl Carrier for Model {
     // (too many requests, overloaded) runs the step again later, with
     // flow.retry; any other is the step's.
     fn carry(call: Call) -> Result<Json, String> {
-        match self.carryWith(call, Settings {}) {
-            case Ok(document): {
-                return Ok(document);
+        let about = call.note<Describe>()?.text ?? "Carry out ${call.step}.";
+        let returns = call.returns;
+        let wrapped = false;
+        let shape: Json? = null;
+
+        if returns != null {
+            let schema = schemaOfType(returns);
+            wrapped = returns.kind() != Kind.Struct || isLibraryCollection(returns);
+
+            if wrapped {
+                schema = objectOf([("value", schema)]);
             }
 
-            case Err(failed): {
-                if failed.retryable {
-                    flow.retry(failed.message, failed.after.milliseconds());
+            shape = schema;
+        }
+
+        let request = Request {
+            system: "You carry out ${call.step}, a step of a program: what it is for comes first, then what it was given, as JSON. Answer with what it returns, in the shape asked for.",
+            messages: [user("${about}\n\nGiven:\n${call.args.stringify()}")],
+            shape: shape,
+        };
+
+        match self.complete(request) {
+            case Ok(reply): {
+                if returns == null {
+                    return Ok(Json.Null);
                 }
 
-                return Err(failed.message);
+                match json.parse(reply.text) {
+                    case Ok(document): {
+                        if wrapped {
+                            return Ok(document.get("value") ?? Json.Null);
+                        }
+
+                        return Ok(document);
+                    }
+
+                    case Err(_): {
+                        return Err("${reply.model} did not answer in the shape of what ${call.step} returns");
+                    }
+                }
+            }
+
+            case Err(error): {
+                if error.retryable() {
+                    flow.retry(error.message, (error.retryAfter ?? 1000).milliseconds());
+                }
+
+                return Err(error.message);
             }
         }
     }
 }
 
 struct Settings {
-    maxTokens: Int = 16000;
-    within: Int = 0;  // batched, at most that long; 0 for at once
-}
-
-struct Failed {
-    message: String;
-    retryable: Bool = false;
-    after: Int = 1000;
+    maxTokens: Int? = null;  // short: at most that many, whatever the request says
+    within: Int = 0;         // batched, at most that long; 0 for at once
 }
 
 fn perName(per: Per) -> String {
@@ -686,93 +789,82 @@ fn perName(per: Per) -> String {
     }
 }
 
-// The answer of a model to a call: what the step is for, what it was
-// given, and the shape of what it returns.
-fn carried(client: Client, call: Call, settings: Settings) -> Result<Json, Failed> {
-    let about = call.note<Describe>()?.text ?? "Carry out ${call.step}.";
-    let returns = call.returns;
-    let wrapped = false;
-    let shape: Json? = null;
+// A model that answers the replies of a script in turn, without the
+// network: for the tests of an agent or of a step a model carries out.
+//
+//     let model = llm.script([llm.asking([...]), llm.answer("Done")]);
+pub fn script(replies: [Reply]) -> Model {
+    return Model.Scripted(replies);
+}
 
-    if returns != null {
-        let schema = schemaOfType(returns);
-        wrapped = returns.kind() != Kind.Struct || isLibraryCollection(returns);
+// What a model of a provider answers to a request, as the settings say.
+// The request is the caller's, and given again to the model orElse
+// gives: it is sent as a copy.
+fn asked(client: Client, request: Request, settings: Settings) -> Result<Reply, Error> {
+    let maxTokens = request.maxTokens;
 
-        if wrapped {
-            schema = objectOf([("value", schema)]);
-        }
-
-        shape = schema;
+    if settings.maxTokens != null && settings.maxTokens < maxTokens {
+        maxTokens = settings.maxTokens;
     }
 
-    let request = Request {
+    let sent = Request {
         model: client.name,
-        system: "You carry out ${call.step}, a step of a program: what it is for comes first, then what it was given, as JSON. Answer with what it returns, in the shape asked for.",
-        messages: [user("${about}\n\nGiven:\n${call.args.stringify()}")],
-        shape: shape,
-        maxTokens: settings.maxTokens,
+        system: request.system,
+        messages: request.messages,
+        tools: request.tools,
+        shape: request.shape,
+        maxTokens: maxTokens,
+        effort: request.effort,
+        cache: request.cache,
     };
 
-    let made = if settings.within > 0 && client.provider is AnthropicApi {
-        (client.provider as AnthropicApi).batch(request, settings.within)
+    let batched = settings.within > 0 && client.provider is AnthropicApi;
+
+    let made = if batched {
+        (client.provider as AnthropicApi).batch(sent, settings.within)
     } else {
-        client.complete(request)
+        client.complete(sent)
     };
 
-    match made {
-        case Ok(reply): {
-            let batched = settings.within > 0 && client.provider is AnthropicApi;
-
-            flow.measure(
-                "llm.tokens",
-                (reply.usage.input + reply.usage.output).toFloat(),
-                "{token}",
-                { "model": client.name },
-            );
-
-            flow.measure(
-                "llm.dollars",
-                dollarsOf(client.name, reply.usage, batched),
-                "USD",
-                { "model": client.name },
-            );
-
-            if returns == null {
-                return Ok(Json.Null);
-            }
-
-            match json.parse(reply.text) {
-                case Ok(document): {
-                    if wrapped {
-                        return Ok(document.get("value") ?? Json.Null);
-                    }
-
-                    return Ok(document);
-                }
-
-                case Err(_): {
-                    return Err(Failed {
-                        message: "${client.name} did not answer in the shape of what ${call.step} returns",
-                    });
-                }
-            }
+    if made is Ok(reply) {
+        if reply.model == "" {
+            reply.model = client.name;
         }
 
-        case Err(error): {
-            return Err(Failed {
-                message: "${client.name}: ${error.message}",
-                retryable: error.retryable(),
-                after: error.retryAfter ?? 1000,
-            });
+        // A provider that knows what its models cost says it; llm knows
+        // the prices of Anthropic's
+        if reply.dollars == 0.0 {
+            reply.dollars = dollarsOf(client.name, reply.usage, batched);
         }
+
+        measured(client.name, reply);
     }
+
+    return made;
+}
+
+// Notes what a model used, under the key of the step that asked: a step
+// carried out again counts once, and each step counts.
+fn measured(model: String, reply: Reply) {
+    let key = if runtime.inStep() { flow.key() } else { "" };
+
+    trace.withAttributes({ "model": model }, fn() {
+        trace.measure(
+            "llm.tokens",
+            (reply.usage.input + reply.usage.output).toFloat(),
+            "{token}",
+            key,
+        );
+
+        trace.measure("llm.dollars", reply.dollars, "USD", key);
+    });
 }
 
 // What a call cost, in dollars, by the prices of Anthropic per million
 // tokens; half through a batch. An estimate: 0 for a model it does not
 // know. A call often costs less than a cent, which a Usd cannot hold, so
 // the cost is counted in whole hundred-millionths of a cent, and only made
-// a Float of dollars at the end, for flow.measure.
+// a Float of dollars at the end, for trace.measure.
 fn dollarsOf(model: String, usage: Usage, batched: Bool) -> Float {
     let (input, output) = pricesOf(model);
 
@@ -1095,7 +1187,8 @@ pub fn schemaOf<T>() -> Json {
     return schemaOfType(reflect.typeOf<T>());
 }
 
-fn schemaOfType(type: Type) -> Json {
+// The same, for a type known only when the program runs.
+pub fn schemaOfType(type: Type) -> Json {
     return schemaIn(type, []);
 }
 
@@ -2228,18 +2321,26 @@ fn openaiFailure(answer: Response, document: Json) -> Error {
 
 // --- Fake ---
 
-struct Fake {
-    priv respond: fn(Request) -> Reply;
-}
+// What llm.fake answers, given as a stream gives it when one is asked for.
+fn faked(
+    respond: fn(Request) -> Reply,
+    request: Request,
+    each: fn(Event) -> Void,
+    streaming: Bool,
+) -> Result<Reply, Error> {
+    let reply = respond(request);
 
-impl Provider for Fake {
-    fn name() -> String {
-        return "fake";
+    if streaming {
+        if reply.text != "" {
+            each(Event.Text(reply.text));
+        }
+
+        for call in reply.calls {
+            each(Event.Calling(call));
+        }
     }
 
-    fn complete(request: Request) -> Result<Reply, Error> {
-        return Ok(self.respond(request));
-    }
+    return Ok(reply);
 }
 
 // --- What providers have in common ---

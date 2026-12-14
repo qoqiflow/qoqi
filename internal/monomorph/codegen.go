@@ -44,6 +44,11 @@ func (m *Monomorphizer) generateFnInstance(original *ast.FnDecl, key Instantiati
 
 	// Clone and substitute the function
 	newFn := &ast.FnDecl{
+		Step:          original.Step,
+		Queue:         original.Queue,
+		QueueTok:      original.QueueTok,
+		Undo:          original.Undo,
+		Within:        m.cloneAndSubstituteExpr(original.Within, subst),
 		BaseNode:      original.BaseNode,
 		Name:          m.mangleName(key),
 		TypeParams:    m.typeParamsIn(inst.TypeArgs),
@@ -56,10 +61,8 @@ func (m *Monomorphizer) generateFnInstance(original *ast.FnDecl, key Instantiati
 		CopyOf:        original.Name,
 		// The copy of an open step, for the type of its carrier, is the
 		// step: a step of the flow, as long as it may take
-		Step:   original.Step,
-		Open:   original.Open,
-		Within: original.Within,
-		Const:  original.Const,
+		Open:  original.Open,
+		Const: original.Const,
 	}
 	args := make([]string, len(inst.TypeArgs))
 	for i, t := range inst.TypeArgs {
@@ -174,7 +177,11 @@ func (m *Monomorphizer) substituteASTType(astType *ast.Type, subst TypeSubstitut
 		// Check if this is a type parameter
 		if concreteType, ok := subst[astType.Name]; ok {
 			// Convert the concrete type back to AST type
-			return m.typeToASTType(concreteType)
+			written := m.typeToASTType(concreteType)
+			if written != nil {
+				written.BaseNode = astType.BaseNode
+			}
+			return written
 		}
 		// Otherwise, keep the type as-is but substitute generics
 		newGenerics := make([]*ast.Type, len(astType.Generics))

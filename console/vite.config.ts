@@ -9,11 +9,13 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
-    alias: { '@': path.resolve(__dirname, 'src') },
+    alias: { '@': path.resolve(import.meta.dirname, 'src') },
   },
   build: {
-    outDir: path.resolve(__dirname, '../internal/flowd/console'),
+    outDir: path.resolve(import.meta.dirname, '../internal/flowd/console'),
     emptyOutDir: true,
+    // The daemon only serves fonts from its own origin (font-src 'self').
+    assetsInlineLimit: 0,
     sourcemap: false,
     chunkSizeWarningLimit: 900,
   },

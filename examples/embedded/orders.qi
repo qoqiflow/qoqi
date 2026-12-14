@@ -1,0 +1,38 @@
+// Run with qoqi run examples/embedded/orders.qi order:42
+// Pass a fresh id for each order. Restart with the same id to read its result.
+import std.flow;
+import std.flow.{Flow, Inbox};
+import std.os;
+
+struct Order {
+    amount: Int;
+    paid: Inbox<Int> = flow.inbox<Int>(1);
+}
+
+impl Flow<String> for Order {
+    fn run() -> String {
+        stage awaitingPayment;
+        let payment = wait self.paid.receive();
+
+        if payment == self.amount {
+            return "paid";
+        }
+
+        return "review";
+    }
+}
+
+fn main() {
+    let engine = flow.open().expect("open flow store");
+    defer engine.close();
+    let id = os.args().at(0) ?? "order:42";
+    engine.start(id, Order { amount: 15000 }).expect("start order");
+
+    let delivery = engine.send(id, "paid", 15000, "payment-1");
+
+    if delivery.isErr() && engine.status(id).expect("order status") != "done" {
+        delivery.expect("deliver payment");
+    }
+
+    println(id, engine.result(id, 5.seconds()).expect("order result"));
+}

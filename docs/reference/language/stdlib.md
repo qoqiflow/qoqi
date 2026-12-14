@@ -29,6 +29,9 @@ The helpers that only compute are `const fn`s: durations (`5.days()`), numbers, 
 | [`std.map`](#stdmap) | `Map<K, V>`: values found by a key of any type |
 | [`std.option`](#stdoption) | Chaining steps on values that may be `null` |
 | [`std.result`](#stdresult) | `Result<T, E>`, surviving a failure with `attempt`, traces |
+| [`std.runtime`](#stdruntime) | The current program, task, flow, step and call site |
+| [`std.context`](#stdcontext) | Typed application values for a call and the tasks it starts |
+| [`std.trace`](#stdtrace) | Typed events and timed spans in programs, flows and steps |
 | [`std.io`](#stdio) | Reading input, files, the environment |
 | [`std.time`](#stdtime) | The clock, dates, waiting, measuring |
 | [`std.random`](#stdrandom) | Random numbers, identifiers |
@@ -46,11 +49,12 @@ The helpers that only compute are `const fn`s: durations (`5.days()`), numbers, 
 | [`std.semver`](#stdsemver) | Versions, 1.4.2, and the constraints on them, `^1.2 \|\| ^2.0` |
 | [`std.encoding`, `std.hash`](#stdencoding-and-stdhash) | Base64, hex, URL encoding; SHA, MD5, HMAC |
 | [`std.http`](#stdhttp) | Asking web servers, and being one; files, forms, OAuth2, AWS signatures |
+| [`std.agent`](#stdagent) | Typed conversations, tool calls, approvals, budgets and durable turns |
 | [`std.llm`](#stdllm) | Language models: texts, data of a type, tools, answers as they come, images and PDFs; Anthropic and OpenAI |
 | [`std.url`](#stdurl) | Addresses taken apart, changed and resolved |
 | [`std.sql`](#stdsql) | Databases: SQLite, Postgres and MySQL, rows and transactions |
 | [`std.task`](#stdtask) | Doing several things at once: tasks and channels |
-| [`std.flow`](../../concepts/flows.md) | Flows, programs that wait for days: steps, [inboxes and their addresses](../../concepts/waiting.md#messages-from-outside), [trials](../../guides/testing-flows.md) |
+| [`std.flow`](../../concepts/flows.md) | [Embedded engines and daemon clients](../../concepts/flows.md#running-flows-from-main), flows that wait for days, steps, [inboxes and their addresses](../../concepts/waiting.md#messages-from-outside), [trials](../../guides/testing-flows.md) |
 | [`std.compiler`](#stdcompiler) | Asking the compiler about a program: its mistakes, its declarations, what a name is |
 | [`std.test`](#stdtest) | Tests and checks; what `qoqi test` runs |
 | [`std.layout`](#stdlayout) | Text laid out to fit a width |
@@ -599,6 +603,188 @@ For failures: returning one with its reason, and surviving one that would stop t
 | `Location` | `function`, `file`, `line`, `column`; `describe()` |
 
 The builtin `panic(values...)`, which stops the program, needs no import.
+
+---
+
+## `std.runtime`
+
+`runtime.context()` returns a snapshot of the task making the call. A helper can skip its own frame to report the line of the program that called it.
+
+```qoqi
+import std.runtime;
+
+fn report(message: String) {
+    let ctx = runtime.context(1);
+    println(ctx.caller?.function, ctx.flow?.id, ctx.step?.attempt, message);
+}
+
+fn main() {
+    report("ready");  // main null null ready
+}
+```
+
+| Function | Result |
+| --- | --- |
+| `context(skip: Int = 0) -> Context` | A fresh snapshot. Changing it leaves the running program's context alone. |
+| `inFlow() -> Bool` | True inside a running flow, including its steps. |
+| `inStep() -> Bool` | True inside a step run by the flow runtime, including tasks the step starts. |
+
+The two checks work without walking the stack. The same methods on a `Context` check the snapshot instead.
+
+| Field of `Context` | Meaning |
+| --- | --- |
+| `program: ProgramInfo` | `name: String?` is the deployment name or the entry filename without `.qi`. `version: String?` is the executing program's fingerprint. Either can be absent in an embedded machine. |
+| `task: TaskInfo` | `id: Int` is [`task.current()`](#stdtask). `parent: Int?` identifies the spawning task within this machine. `name: String` is its logical path. |
+| `flow: FlowInfo?` | The instance's `id`, flow type `name`, `version`, optional parent instance ID `parent`, last `stage` (initially null) and number of stages passed `pass`. A step can execute newer code than its instance. |
+| `step: StepInfo?` | The active step's `name`, `key` and `attempt`, starting at 1. The last two agree with `flow.key()` and `flow.attempt()`. |
+| `caller: result.Location?` | The call site in this task, or null when `skip` is negative or beyond the stack. |
+| `cancellation: String?` | The reason already received through `flow.cancelled()`, or the cancellation reason while undoing work. Reading it never consumes a signal. |
+
+Calling a `step fn` from `main` leaves both `flow` and `step` null. Calling one from another step keeps the outer step's identity. A [trial](../../guides/testing-flows.md) runs a real flow in memory. Replacement functions supplied by a test run in the test's own machine.
+
+Use the logical flow and step keys to correlate effects. Task numbers, source locations and code versions can change on a replay or deployment. Keep those for diagnostics. The compiler checks effects in both branches of an `if`, even when its condition is `runtime.inFlow()`.
+
+---
+
+## `std.context`
+
+A caller can supply a value to the functions it calls without passing it through every intermediate function. The declared type is the key. Give values with different meanings their own types, even if both hold a string.
+
+```qoqi
+import std.context;
+import std.task;
+
+struct Tenant { id: String; }
+
+fn tenant() -> String {
+    return context.get<Tenant>()?.id ?? "none";
+}
+
+fn main() {
+    let child = context.with(Tenant { id: "north" }, fn() -> task.Task<String> {
+        println(context.with(Tenant { id: "south" }, tenant));  // south
+        return task.start(tenant);
+    });
+
+    println(tenant());                        // none
+    println((wait child).expect("tenant"));   // north
+}
+```
+
+| Function | What it does |
+| --- | --- |
+| `with<T, R>(value: T, action: fn() -> R) -> R` | Bind `T` while running `action`. Restore the previous binding on return or failure. |
+| `get<T>() -> T?` | Read the nearest binding for exactly `T`, or null. |
+| `has<T>() -> Bool` | Test whether `T` is bound, including a bound null. |
+| `isEmpty() -> Bool` | Test whether the task has any bindings. |
+| `current() -> Context` | Capture the current bindings for later. |
+| `empty() -> Context` | Make an empty context. Use `context.empty().run(work)` to start a scope without inherited values. |
+| `bind<R>(action: fn() -> R) -> fn() -> R` | Return a callback that uses the bindings present when it was made. |
+
+On a captured context, `get<T>()` and `has<T>()` inspect its bindings. `saved.with(value)` derives a new context and leaves `saved` unchanged. `saved.run(action)` installs exactly those bindings for the call and returns the action's result. For example, `context.empty().with<String?>(null)` has a binding for `String?` and none for `String`.
+
+**Tasks.** A task inherits the bindings at the call to `task.start` or `task.run`. Rebinding a type in one task leaves its siblings alone. The values themselves keep their usual reference semantics. Tasks can still share a mutable value.
+
+**Flows.** An active scope survives a wait and resumption. Values in a suspended flow can be saved with it, so keep credentials out of the context. A durable step or a child flow starts with its own empty context. Pass the required data as ordinary arguments or flow fields, then use `context.with` inside the step or child. This makes the inputs available on a retry and when another version runs the step. See [`std.runtime`](#stdruntime) for the execution metadata supplied by the runtime.
+
+---
+
+## `std.trace`
+
+Use `emit` for a single event and `withSpan` to measure an operation. Both work in plain programs, flows and steps.
+
+```qoqi
+import std.trace;
+
+struct ModelUsage { input: Int; output: Int; }
+
+fn main() {
+    trace.withSpan("analysis", fn(op: trace.Span) {
+        op.set("model", "demo");
+        trace.emit(ModelUsage { input: 40, output: 10 });
+    });
+}
+```
+
+The program writes two JSON lines to standard error. The event is named `ModelUsage` and its `data` contains the two counts. The completed span carries the same `spanId`, the model in `data` and elapsed wall time in `durationMs`, including waits.
+
+| Function | Behavior |
+| --- | --- |
+| `trace.emit(value)` | Uses the declared type name and `json.encode(value)`. |
+| `trace.measure(name, value, unit = "", key = "")` | Records a numeric sample. The value is a `Float`. Its attributes are those of the context. |
+| `trace.withAttributes(attributes, action)` | Gives the measures recorded during `action`, and in the tasks it starts, these attributes, a `Dict<String>`: `{"model": "claude-haiku-5-5"}`. Those of an outer call are kept; an inner one wins on a name they share. |
+| `trace.total(name, over)` | Adds up the samples of a measure the instances of this program recorded over the last `over`, a `Duration`, whatever their flow: what a budget is checked against. Read in a step; outside a flow it is `0`. |
+| `trace.withSpan(name, action)` | Passes the active span to `action`, returns its result and closes the span with `defer`, including on panic. Nested spans have a `parentSpanId`. |
+| `trace.current()` | Returns the innermost scoped span or `null`. |
+| `trace.span(name)` | Starts a manual measurement. Call `defer op.end();` after creating it. This leaves the current binding unchanged. |
+| `op.set(key, value)` | Saves a JSON attribute. A later value replaces an earlier one. |
+| `op.end()` | Emits the completed span once. Further calls to `set` and `end` have no effect. |
+| `trace.withConsole(action)` | Publishes traces from a plain program to the daemon for the duration of the call. |
+| `trace.withSink(write, action)` | Sends the records to a synchronous `fn(Json) -> Void` during `action` and returns the action's result. Useful for testing. |
+
+The records include the program, task and call site, plus the flow, stage, step and attempt when available. For spans this describes where the span started. Scoped spans and sinks use [`std.context`](#stdcontext). Tasks inherit the scope. A durable step or child flow starts with its own scope.
+
+**In the console**, select **Event log → Trace** or filter an execution's timeline by **Trace**. Search by event name or span ID. Expand a record to inspect the data and source location. The [support agent](../../../examples/agent/README.md) shows how to opt in to a summary per turn.
+
+**Storage.** The daemon journals explicit trace records independently of ordinary output. The private service sets `QOQI_TRACE=0` to suppress publication to the daemon journal and live feed. Custom sinks are unaffected. Exclude secrets, prompts and personal data. The default destination replaces records larger than 16 KiB with a size warning. A custom sink receives the original JSON value. Records may repeat after a retry or replay, and a crash may lose buffered records. Use the stored step result for decisions and billing.
+
+### Sending traces from a plain program
+
+Start `qoqi serve`, then run this file with `qoqi run main.qi`. No deployment is needed.
+
+```qoqi
+import std.trace;
+
+struct ModelUsage { tokens: Int; }
+
+fn main() {
+    trace.withConsole(fn() {
+        trace.withSpan("analysis", fn(op: trace.Span) {
+            op.set("model", "demo");
+            trace.emit(ModelUsage { tokens: 12 });
+            trace.measure("session.cost", 0.0042, "USD");
+        });
+    });
+}
+```
+
+In **Event log**, choose **Programs** under **Source**. Follow the session link to see just this call's records. Each `withConsole` call creates a fresh session. Tasks inherit it through `std.context`. The action returns its usual result. After the call, the previous destination applies again.
+
+The library uses `QOQI_PATH/daemon.json` (by default `~/.qoqi/daemon.json`). For a remote daemon, provide both `QOQI_URL` and `QOQI_TOKEN` in the environment. A URL supplied this way never receives a token from the local file. Use HTTPS except for a loopback daemon. Keep the token private and send only records that console users may read.
+
+Each [request](../http-api.md#post-apitracessession) waits for a response for up to two seconds. If discovery fails the current destination stays active. If a request fails, the library writes the record and subsequent records in this scope to standard error. A client with `QOQI_TRACE=0` skips the network entirely. Use `withConsole` in ordinary code. Flows already publish via their runtime and the compiler restricts file and network access in flow code.
+
+### Measuring a session
+
+`trace.measure` uses the same destination as `emit`, including a custom sink or standard error outside a flow. A plain program can keep the lines with `qoqi run main.qi 2>session.jsonl` if it writes no other diagnostics. Only `withConsole` opts into sending records to the daemon.
+
+```qoqi
+import std.trace;
+
+fn main() {
+    trace.measure("session.cost", 0.0042, "USD");
+}
+```
+
+The amount is an example. [`std.llm`](#stdllm) exposes token counts through `reply.usage` and cumulative counts through `chat.usage`. Calculate the amount using the provider's rates and its accounting for cached tokens. For durable business records, keep the amount and currency in the step result. Measurements are for reporting.
+
+Emit a final session total once per flow execution or program session. **Analytics** groups measurements by name and unit. For each flow execution or program session, only the first value with a given name, unit and key contributes to the total. Program samples contribute to the overall totals and are excluded when a specific flow is selected. The default key is empty. To sum individual calls, give each a different stable key, such as `trace.measure("model.cost", cost, "USD", "turn-${turn}")`. Reusing the key on a retry avoids double counting. Each publication can still appear in the event log. Ordinary events and span attributes do not contribute automatically.
+
+In a flow, the console keeps each sample with the program, the flow and its attributes, and `trace.total` adds them up for the program: what `llm.Model.budget` reads. The journal is indexed every few moments, so the daemon also counts the samples it saw itself since it started, and a total is the larger of the two.
+
+```qoqi
+step fn charge(order: Order) -> Result<Charge, Decline> {
+    let charge = gateway.charge(order.id, order.cents, flow.key())?;
+
+    trace.withAttributes({"region": order.region}, fn() {
+        trace.measure("shop.revenue", order.cents.toFloat() / 100.0, "USD", flow.key());
+    });
+
+    return Ok(charge);
+}
+```
+
+The daemon retains the full journal for 30 days. It keeps the numeric sample, name, unit, flow, time and a hash of its identity for 732 days to cover the longest reporting window. Use short, consistent names and units (up to 255 UTF-8 bytes each). `QOQI_TRACE=0` disables collection of new measurements along with other traces.
 
 ---
 
@@ -1515,6 +1701,68 @@ A server listening on another address than `127.0.0.1` can be asked by anyone wh
 
 ---
 
+## `std.agent`
+
+An agent is a model, what it is told, the tools it may use and what it may spend, kept as data: a flow keeps it through a crash and a new version. The model is an [`llm.Model`](#models-that-carry-out-open-steps), the same that carries out an open step: short, another when it fails, within a budget over the day. The [support flow](../../../examples/agent/support.qi) shows the whole of it; the offline demo runs with `qoqi run examples/agent console`.
+
+```qoqi
+import std.agent;
+import std.flow;
+import std.flow.{Per};
+import std.llm.{Model};
+import std.money;
+import std.money.{Usd};
+
+const sonnet = Model.Anthropic("claude-sonnet-5-5").orElse(Model.Anthropic("claude-haiku-5-5")).budget(20.usd(), Per.Day);
+const desk = flow.queue("desk");
+
+struct Ticket { order: String; }
+
+step fn delivery(ticket: Ticket) -> String { ... }
+step fn openCase(order: String, summary: String) -> Result<String, String>;
+
+fn escalate(ticket: Ticket, args: Escalation) -> Result<String, String> {
+    return openCase(ticket.order, args.summary) by desk;
+}
+
+impl Flow<agent.Outcome<Resolution>> for Support {
+    fn run() -> agent.Outcome<Resolution> {
+        let support = agent.withContext(sonnet, Ticket { order: self.order })
+            .named("support")
+            .instructions("Check delivery before answering. Open at most one case.")
+            .actionWith(delivery, "Read the current shipment status")
+            .toolWith(escalate, "Open one support case", agent.approvedBy(self.approvals, 24.hours()))
+            .budget(agent.Budget { turns: 6, cost: Usd { amount: 5 } });
+
+        return agent.answer(support, self.question);
+    }
+}
+```
+
+| Call | Behaviour |
+| --- | --- |
+| `agent.new(model)` | An `Agent<Void>`: its tools are given only what the model asks with |
+| `agent.withContext(model, context)` | An `Agent<C>`: its tools may also be given `context`, which the model never chooses |
+| `.instructions(text)`, `.named(name)` | The system text, and the agent's name in what llm traces (`"agent"` unless named) |
+| `.maxTokens(n)`, `.effort(e)`, `.cached()` | At most `n` tokens a reply (4096), how much the model thinks (`"low"` to `"max"`), the instructions and tools kept in the provider's cache |
+| `.tool(f, description, approval)` | A tool given what the model asks with: `f` takes a struct whose fields are the arguments, described with `@llm.Describe` |
+| `.action(f, ...)`, `.toolWith(f, ...)`, `.actionWith(f, ...)` | A tool without arguments, one given the context then the arguments, one given only the context |
+| `.budget(budget)`, `.trace(mode)` | What one answer may take, and what the trace says of each turn |
+| `agent.answer<T>(agent, question)` | In `run`: the answer, a stage passed on each turn, so that an instance moves to a new version between two turns |
+| `agent.ask<T>(agent, question)` | The same anywhere else: in `main`, a test, a function |
+| `agent.start<T, C>(agent, question)` | A `Run`, for a loop of your own: `while run.going() { stage turn; run.next(); }`, then `run.outcome()`. `run.last()`, `run.turns()`, `run.toolErrors()`, `run.usage()` and `run.cost()` read it; `run.end()` stops it with `Stop.Ended` |
+| `agent.approvedBy(inbox, within)` | The approval of a tool: each call waits for an `agent.Review` in the inbox, `agent.approve(call, by)` or `agent.deny(call, note, by)`, at most `within` |
+
+A tool is a named function, never a closure: a named function is data. Its name, in snake case (`openCase` is `open_case`), is what the model calls. A `step fn` as a tool is a step: kept, keyed and replaceable in a trial. A tool that calls an open step has it carried out by what it is called `by`: a queue of the project, the application of another team, or a model. A tool that returns `Err` tells the model it failed; one that panics is a failure the model is told of as well.
+
+`agent.Budget` defaults to 8 turns, 16 tool calls and 8192 output tokens; `tokens`, `time` and `cost`, a `Usd`, are limits when set. The cost is by the prices `std.llm` knows of the models (`reply.dollars`); a cost limit stops the answer with `Stop.MissingPrice` when a model llm knows no price of answers. A budget of the model, `model.budget(20.usd(), Per.Day)`, is another thing: what every instance of the program spent on it over the day.
+
+The `Outcome<T>` is the answer, a `Result<T, agent.Stop>`, with the usage, `dollars` (a Float) and `cost()` (a `Usd`, to the next cent), the turns and the reviews: a flow returns it as it is. Each call of the model is the step `agent.complete`: in a flow, its reply is kept, and a failure for a while is tried again later with `flow.retry`. What it used is traced by llm as `llm.tokens` and `llm.dollars`, with the attributes `model` and `agent`.
+
+`agent.Trace.Summary` emits an `agent.Activity` event and spans for each turn through [std.trace](#stdtrace); `agent.Trace.Content` adds the question, the answer and the tools' input and output, which may hold personal data. The default is `Trace.Off`. The **Agents** page of the console groups the turns by execution and session.
+
+In a test, `llm.script([...])` is a model that answers its replies in turn: `agent.calls(tool, args, id)` asks for a tool, `agent.answers(value)` gives the answer.
+
 ## `std.llm`
 
 Asking a language model for a text, for data of a type, or for a task it carries out with the tools a program gives it.
@@ -1552,6 +1800,7 @@ chat.usage                                              // the tokens of every c
 | `llm.anthropic(model = "claude-opus-5-5", key = "", address = "")` | A `Client` of a model of Anthropic. The key is `ANTHROPIC_API_KEY` and the address `ANTHROPIC_BASE_URL` unless given. The models that take them are given server-side fallbacks: a request one of them declines is answered by another in the same call |
 | `llm.openai(model, key = "", address = "https://api.openai.com/v1")` | A `Client` of a model of a service that answers as OpenAI's chat completions do: OpenAI with the key in `OPENAI_API_KEY`, or another at its address (Mistral, Groq, vLLM, Ollama) |
 | `llm.fake(respond: fn(Request) -> Reply)` | A model that answers what a function says, without the network: for tests. `llm.answer(text)` and `llm.asking(calls)` make its replies |
+| `llm.client(provider, model)` | A `Client` of a provider of the program's own: a struct that implements `llm.Provider` (`name()`, `complete(request)`, and `stream` if it streams). Its reply may set `dollars`; otherwise llm counts it by the prices it knows |
 | `model.withSystem(text)`, `withEffort("low" ... "max")`, `withMaxTokens(n)`, `cached()` | The same model, changed. `cached` keeps the system text and the tools in the provider's cache |
 | `model.ask(prompt, attachments = []) -> Result<String, Error>`, `extract<T>(prompt, attempts = 3, attachments = []) -> Result<T, Error>` | One question, with the images and documents it shows |
 | `model.stream(prompt, each: fn(Event) -> Void, attachments = []) -> Result<String, Error>` | One question, the answer given to `each` as it comes |
@@ -1612,10 +1861,14 @@ const nightly = writer.batched(6.hours());
 | `Model.Anthropic(name)`, `Model.OpenAI(name)` | The model of that name, the key and the address as `llm.anthropic` and `llm.openai` read them |
 | `model.short(tokens)` | The same, the answer in so many tokens at most |
 | `model.orElse(other)` | `other` when the first fails, an answer cut short included: `haiku.short(800).orElse(opus)` is Haiku when 800 tokens are enough, and Opus, not short, when they are not |
-| `model.budget(limit, Per.Day)` | The model while what the program spent on models over the last day, hour or month (`Per.Hour`, `Per.Day`, `Per.Month`) is under `limit`, a [`Usd`](#stdmoney) such as `20.usd()` (to the nearest cent); past it, a failure: the model an `orElse` around it gives, or the step is not carried out |
+| `model.budget(limit, Per.Day)` | The model while what the program spent on models over the last day, by `trace.total("llm.dollars", ...)`, hour or month (`Per.Hour`, `Per.Day`, `Per.Month`) is under `limit`, a [`Usd`](#stdmoney) such as `20.usd()` (to the nearest cent); past it, a failure: the model an `orElse` around it gives, or the step is not carried out |
 | `model.batched(within)` | Sent in a batch of Anthropic's Message Batches, at half the price, the step waiting `within` at most for it |
+| `llm.script(replies)`, `Model.Scripted(replies)` | The replies, in turn of one conversation, without the network: for tests |
+| `Model.Custom(provider, name)` | The model of that name of a provider of the program's own, as `llm.client` asks it. The provider is kept with the flow, so it is data: every type that implements `llm.Provider` holds numbers, texts and structs of those, never a function (`F0004`) |
 
-The model is asked the step's `@llm.Describe`, or "Carry out" and its name, then what it was given as JSON, and told the shape of what it returns, as `extract` is. Each call measures what it cost, with `flow.measure`: `llm.tokens` (`{token}`) and `llm.dollars` (`USD`, from the price of the model, a `Usd` per million tokens; a Float, since one call often costs a fraction of a cent), with the attribute `model`. The console shows them ([measures](../../guides/production.md#measures)). A failure that may pass, a 429, a 529, the network, is the step asking to be run again (`flow.retry`).
+`model.complete(request)` asks it outside a step's carrier, as its settings say: what an agent does each turn. The reply says which model answered (`reply.model`) and what it cost (`reply.dollars`); a model past its budget fails with `ErrorKind.OverBudget`.
+
+The model is asked the step's `@llm.Describe`, or "Carry out" and its name, then what it was given as JSON, and told the shape of what it returns, as `extract` is. Each call traces what it cost, with `trace.measure`: `llm.tokens` (`{token}`) and `llm.dollars` (`USD`, from the price of the model, a `Usd` per million tokens; a Float, since one call often costs a fraction of a cent), with the attribute `model`, under the key of the step. The console shows them ([measures](../../guides/production.md#measures)). A failure that may pass, a 429, a 529, the network, is the step asking to be run again (`flow.retry`).
 
 A step carried out by a model waits for its batch inside the step: a daemon that restarts sends it again.
 

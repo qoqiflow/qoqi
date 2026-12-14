@@ -366,11 +366,24 @@ func (c *Checker) checkLeavesDefer(stmt ast.Stmt) {
 // checkBlockExpr types statements that end in a value. One without a value
 // always leaves, and has no type: nil.
 func (c *Checker) checkBlockExpr(e *ast.BlockExpr) Type {
+	if e.Inline != nil {
+		prev := c.currentFn
+		defer func() { c.currentFn = prev }()
+	}
 	state := c.flowSnapshot()
 	defer c.flowRestore(state)
 
-	for _, stmt := range e.Stmts {
+	for i, stmt := range e.Stmts {
+		if e.Inline != nil && i == len(e.Inline.Params) {
+			c.currentFn = e.Inline
+		}
 		c.checkStmt(stmt)
+	}
+	if e.Inline != nil {
+		if e.Inline.ReturnType == nil {
+			return Void
+		}
+		return c.resolveType(e.Inline.ReturnType)
 	}
 	if e.Value == nil {
 		return nil

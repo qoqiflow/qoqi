@@ -25,6 +25,10 @@ type Info struct {
 	// absent.
 	Casts map[*ast.CastExpr]string
 
+	// ArrayViews marks array reads which must not share storage with
+	// their source. A nonempty descriptor rechecks a flow typing fact.
+	ArrayViews map[ast.Expr]string
+
 	// Tests maps each type test to the description of the type it tests
 	// for, in the same form as Casts, and TestedTypes to that type.
 	Tests       map[*ast.TypeTestExpr]string
@@ -85,6 +89,7 @@ func NewInfo() *Info {
 		StageTypes:   make(map[*ast.ExprStmt]map[string]string),
 		StructFields: make(map[string]map[string]string),
 		Defs:         make(map[string]Type),
+		ArrayViews:   make(map[ast.Expr]string),
 		Casts:        make(map[*ast.CastExpr]string),
 
 		Tests:       make(map[*ast.TypeTestExpr]string),

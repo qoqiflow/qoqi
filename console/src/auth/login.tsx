@@ -18,12 +18,7 @@ export function LoginPage() {
   return (
     <AuthCard
       title="Sign in"
-      hint={
-        <>
-          The first time: <span className="font-medium text-foreground">admin</span>, password <span className="font-medium text-foreground">admin</span>, which
-          you change then. Forgot yours? <code className="font-mono text-xs">qoqi users passwd &lt;name&gt;</code> gives another.
-        </>
-      }
+      hint="Use your console account to access this daemon."
     >
       <form
         className="grid gap-4"
@@ -57,6 +52,9 @@ export function LoginPage() {
           <LogIn /> Sign in
         </Button>
       </form>
+      <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">First sign-in or lost password?</summary>
+        <p className="mt-2">Use the initial admin credentials shown by the daemon. To reset a password, run <code>qoqi users passwd &lt;name&gt;</code> on the host.</p>
+      </details>
     </AuthCard>
   );
 }

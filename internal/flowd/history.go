@@ -67,7 +67,7 @@ func (d *Daemon) view(dep flowrt.Deployed, sources bool) *DeployView {
 		if p.Name != dep.Name {
 			continue
 		}
-		v.Serving = fingerprintOf(p) == dep.Version
+		v.Serving = p.seq == dep.Seq || (p.seq == 0 && fingerprintOf(p) == dep.Version)
 		for _, inst := range p.Runtime.Store.List("", "") {
 			if inst.Version == dep.Version && inst.Status != flowrt.Done && inst.Status != flowrt.Failed {
 				v.Alive++

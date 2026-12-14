@@ -22,3 +22,19 @@ $ make console-dev      # serves it from here, with /api sent to a daemon on 127
 ```
 
 With `make console-dev`, open `http://localhost:5173` and sign in (`admin`, `admin` the first time). `QOQI_FLOW=http://127.0.0.1:7071 npm run dev` for a daemon elsewhere.
+
+## Find an execution
+
+Open **Executions** or use the global search with `/` or `⌘K` / `Ctrl+K`. Select several states to match any of them. Other filters narrow that selection. **Inbox** matches a waiting flow listening to a message, including webhooks. It does not imply human approval.
+
+The search box on Executions supports these queries.
+
+- `flow:Expense status:waiting after:24h` finds recent waits.
+- `stage:asking retries:>1` finds executions at this stage with at least two retries.
+- `field:author=lin` matches an exact top-level scalar input. Use the field filter for values containing spaces.
+- `expense:1042` searches text. For an exact match use `instance:expense:1042`.
+- `parent:order:4`, `version:38d0ab33` and `inbox:pending` narrow the list further.
+
+Choose **Views** to save filters and sort order for your account. Shared URLs contain the search terms. Keep sensitive values out of URLs and saved views. A row opens a preview and its ID opens the full execution. Use **Pause** on the first page to hold the list still. Older pages stay in place until refreshed. The selection supports copying IDs and links for the current page.
+
+**Event log** shows recorded events in reverse chronological order. Choose **Output** for printed lines. The **Timeline** tab scopes history to one execution and its birth. See the [HTTP API](../docs/reference/http-api.md#console-queries) for storage and timing details.

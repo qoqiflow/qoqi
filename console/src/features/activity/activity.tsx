@@ -44,8 +44,8 @@ export function ActivityPage() {
     <div className="grid gap-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="grid gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight">Activity</h1>
-          <p className="text-sm text-muted-foreground">What the flows did, day by day: kept by the daemon as it happens.</p>
+          <h1 className="text-2xl font-semibold tracking-tight">Analytics</h1>
+          <p className="text-sm text-muted-foreground">Throughput, outcomes and latency by flow.</p>
         </div>
         <Select value={flow || '*'} onValueChange={(v) => set('flow', v === '*' ? '' : v)}>
           <SelectTrigger className="w-48" aria-label="Flow">
@@ -90,6 +90,8 @@ export function ActivityOf({ flow = '' }: { flow?: string }) {
 
   return (
     <div className="grid gap-6">
+      <Summary days={recent} span={span} setSpan={setSpan} />
+      {!!stats.measures?.length && <Measurements flow={flow} days={span} />}
       <section className="grid gap-4 rounded-xl border bg-card p-5" aria-label="A year, day by day">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold">
@@ -120,18 +122,16 @@ export function ActivityOf({ flow = '' }: { flow?: string }) {
         />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs text-muted-foreground">
-            {picked ? <PickedDay stats={stats} day={picked} /> : 'A square is a day: pick one to see it.'}
+            {picked ? <Link className="hover:underline" to={'/instances?'+new URLSearchParams({from:picked,to:picked,...(flow?{flow}:{})})}><PickedDay stats={stats} day={picked} /> · View starts →</Link> : 'Select a day to see its totals.'}
           </span>
           <Legend />
         </div>
       </section>
 
-      <Summary days={recent} span={span} setSpan={setSpan} />
-
       <div className="grid gap-6 xl:grid-cols-2">
         <section className="grid content-start gap-4 rounded-xl border bg-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold">How they ended</h2>
+            <h2 className="text-sm font-semibold">Execution outcomes</h2>
             <OutcomeLegend />
           </div>
           <OutcomeBars days={recent} />
@@ -192,9 +192,53 @@ function Summary({ days, span, setSpan }: { days: DayStats[]; span: number; setS
         <StatTile label="Started" value={sum('started').toLocaleString()} hint={`${(sum('started') / Math.max(1, days.length)).toFixed(1)} a day`} />
         <StatTile label="Done" value={sum('done').toLocaleString()} />
         <StatTile label="Failed" value={sum('failed').toLocaleString()} hint={ended > 0 ? `${(failRate * 100).toFixed(1)}% of those that ended` : 'none ended'} tone={failRate > 0.05 ? 'bad' : undefined} />
-        <StatTile label="Stopped" value={sum('stopped').toLocaleString()} hint="a person decided" />
+        <StatTile label="Stopped" value={sum('stopped').toLocaleString()} hint="Reached a stop" />
         <StatTile label="Steps run" value={sum('steps').toLocaleString()} hint={`${Math.round(sum('steps') / Math.max(1, days.length)).toLocaleString()} a day`} />
       </div>
+    </section>
+  );
+}
+
+const quantity = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 12 });
+
+function Measurements({ flow, days }: { flow: string; days: number }) {
+  const query = useStats(days, flow);
+  if (query.isLoading) return <Skeleton className="h-32 rounded-xl" />;
+  if (!query.data) return <p role="alert">Could not load measurements.</p>;
+  return (
+    <section className="overflow-hidden rounded-xl border bg-card">
+      <h2 className="flex items-center gap-2 border-b px-4 py-3 text-sm font-semibold">
+        <BarChart3 className="size-4 text-primary" /> Measurements · Last {days} days
+      </h2>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="pl-4">Name</TableHead>
+            <TableHead>Unit</TableHead>
+            <TableHead className="text-right">Samples</TableHead>
+            <TableHead className="text-right">Average</TableHead>
+            <TableHead className="pr-4 text-right">Total</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {query.data.measures.map(({ name, unit, samples, total }) => (
+            <TableRow key={JSON.stringify([name, unit])}>
+              <TableCell className="pl-4 font-mono text-xs">{name}</TableCell>
+              <TableCell>{unit || '—'}</TableCell>
+              <TableCell className="text-right tabular-nums">{samples.toLocaleString()}</TableCell>
+              <TableCell className="text-right tabular-nums">{quantity.format(total / samples)}</TableCell>
+              <TableCell className="pr-4 text-right font-medium tabular-nums">{quantity.format(total)}</TableCell>
+            </TableRow>
+          ))}
+          {!query.data.measures.length && (
+            <TableRow>
+              <TableCell colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
+                No measurements in this period.
+              </TableCell>
+            </TableRow>
+          )}
+        </TableBody>
+      </Table>
     </section>
   );
 }
@@ -213,7 +257,7 @@ function FlowTable({ stats }: { stats: Stats }) {
             <TableHead className="text-right">Done</TableHead>
             <TableHead className="text-right">Failed</TableHead>
             <TableHead className="text-right">Median</TableHead>
-            <TableHead className="pr-4 text-right">95th</TableHead>
+            <TableHead className="pr-4 text-right">P95</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -251,7 +295,7 @@ function TopSteps({ stats }: { stats: Stats }) {
   return (
     <section className="rounded-xl border bg-card">
       <h2 className="flex items-center gap-2 border-b px-4 py-3 text-sm font-semibold">
-        <Footprints className="size-4 text-primary" /> The steps that run the most
+        <Footprints className="size-4 text-primary" /> Most active steps
       </h2>
       {top.length === 0 ? (
         <p className="px-4 py-6 text-sm text-muted-foreground">No step ran yet.</p>
