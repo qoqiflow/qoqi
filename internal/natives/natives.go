@@ -151,6 +151,11 @@ var ofTheMachine = map[string]bool{
 	"std.dict.indexed":             true,
 	"std.flow.deliver":             true,
 	"std.flow.deliverUndone":       true,
+	"std.flow.deliverOpen":         true,
+	"std.flow.answerKept":          true,
+	"std.flow.keptAnswer":          true,
+	"std.flow.stepName":            true,
+	"std.flow.served":              true,
 	"std.flow.noteUndo":            true,
 	"std.flow.watchInstance":       true,
 	"std.json.typed":               true,
@@ -169,6 +174,7 @@ var ofTheMachine = map[string]bool{
 	"std.reflect.make":             true,
 	"std.reflect.methodsOf":        true,
 	"std.reflect.partsOf":          true,
+	"std.reflect.readersOf":        true,
 	"std.reflect.traitsOf":         true,
 	"std.reflect.valueCode":        true,
 	"std.reflect.variant":          true,
@@ -348,6 +354,9 @@ type Context struct {
 	Done <-chan struct{}
 
 	// For a program run for a flow
+	// Served is the name a daemon serves the program under: what
+	// flow.measure notes a measure of; "" elsewhere
+	Served   string
 	Store    func() (*sql.DB, sqldb.Kind, error)
 	FlowHost FlowHost
 	Step     Step

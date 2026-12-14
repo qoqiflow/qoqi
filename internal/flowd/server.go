@@ -443,6 +443,7 @@ func (d *Daemon) Handler(hosts ...string) http.Handler {
 	mux.HandleFunc("POST /api/sandboxes/{id}/{act}", d.admin(d.actTrial))
 	mux.HandleFunc("POST /api/format", d.format)
 	mux.HandleFunc("GET /api/stats", d.stats)
+	mux.HandleFunc("GET /api/measures", d.measures)
 	public := http.NewServeMux()
 	public.HandleFunc("GET /api/auth", d.authState)
 	public.HandleFunc("POST /api/auth/login", d.login)

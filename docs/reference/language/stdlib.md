@@ -17,6 +17,8 @@ fn main() -> Int {
 
 Whole programs built on it: a [report on a web server's log](../../../examples/logs/main.qi), a [sales report](../../../examples/sales/main.qi) from a CSV file, a [report on issues](../../../examples/issues/main.qi) read from JSON into structs, [invoices](../../../examples/invoices/main.qi) from packages, and the [flows](../../../examples/flows) of a shop and of subscriptions.
 
+The helpers that only compute are `const fn`s: durations (`5.days()`), numbers, texts, encodings, options, results and arrays. A constant can be made of them: `const RETENTION = 5.days();`, `const SLUG = "Hello World".lower().replace(" ", "-");`. Those that read the clock or take a function are ordinary functions.
+
 | Module | For |
 |--------|-----|
 | [`std.math`](#stdmath) | Numbers, conversion between `Int` and `Float` |
@@ -35,6 +37,7 @@ Whole programs built on it: a [report on a web server's log](../../../examples/l
 | [`std.os`](#stdos) | Program arguments, exit, running other programs |
 | [`std.log`](#stdlog) | Messages about what a program does, with levels and values, as text or JSON |
 | [`std.format`](#stdformat) | Numbers, sizes, durations and tables written for people |
+| [`std.money`](#stdmoney) | Amounts of money in whole cents: the trait `Money` and a struct per currency (`Usd`, `Eur`, `Xaf`, ...), explicit rounding, shares that lose no cent |
 | [`std.json`](#stdjson) | Reading, searching and writing JSON; JSON read into structs and written from them |
 | [`std.reflect`](#stdreflect) | Types as values: their fields, methods, default values and annotations |
 | [`std.regex`](#stdregex) | Regular expressions |
@@ -932,6 +935,75 @@ grace   45
 
 ---
 
+## `std.money`
+
+Amounts of money, as Martin Fowler's Money pattern has them: a whole number of the currency's smallest unit, and a currency. There is no `Float` in an amount, so no cent is ever lost or made up: `0.1.eur() + 0.2.eur()` is `0.30 EUR`.
+
+`Money` is a trait. Each currency is a struct that implements it: `Usd`, `Eur`, `Gbp`, `Jpy`, `Chf`, `Cad`, `Xaf`, `Xof`. The currency is in the type, so the compiler keeps currencies apart. A function that takes a `Usd` takes dollars and nothing else, `1.usd() + 1.eur()` does not compile, and a function that takes any amount says so with the trait.
+
+```rust
+import std.money;
+import std.money.{Money, Rounding, Usd, Xaf};
+
+const fee = 500.xaf();                      // Xaf: 500 FCFA, a constant
+const price = 19.usd();                     // Usd: 19.00 USD
+const shipping = Usd { amount: 499 };       // 4.99 USD, from cents
+
+fn pay(amount: Usd) { ... }                 // dollars only: pay(fee) does not compile
+fn describe(amount: Money) -> String { return amount.format(); }       // any currency
+fn doubled<M: Money>(amount: M) -> M { return amount.times(2); }       // any, and the same back
+
+let total = price.times(3) + shipping;      // 61.99 USD
+let tax = total.multiply(0.1925, Rounding.HalfUp);     // 11.93 USD
+println(total.format(), total.allocate([70, 30]));     // $61.99 [43.40 USD, 18.59 USD]
+```
+
+Each currency struct has one field, `amount: Int`, counted in the smallest unit: `Usd { amount: 1999 }` is 19.99 USD and `Xaf { amount: 500 }` is 500 FCFA. Each one is `Add`, `Subtract`, `Equal`, `Ordered` and `Show`, all of them const fns but `show`. So `const total = price + shipping;` is a constant, `ops.sorted` and `ops.largest` work, and an amount prints as accounts write it: `1999.50 USD`, `500 XAF`.
+
+| Function | Result |
+|----------|--------|
+| `n.usd()`, `eur()`, `gbp()`, `jpy()`, `chf()`, `cad()`, `xaf()`, `xof()` | `n` whole units of the currency: `20.eur()` is 20.00 EUR, `500.xaf()` is 500 FCFA. They are const fns on an `Int`. On a `Float`, `usd()`, `eur()`, `gbp()`, `chf()` and `cad()` round to the nearest cent: `19.99.usd()` |
+| `money.USD`, `EUR`, `GBP`, `JPY`, `CHF`, `CAD`, `XAF`, `XOF` | Zero in each currency. Use them where a function needs to be told the currency: `money.total(lines, money.XAF)` |
+| `money.total(items, currency)` | The sum of amounts of one currency, and zero for none |
+| `money.parse(text, currency)` | An amount as a person writes it: `money.parse("1,250.50", money.USD)` gives a `Usd?`. It reads `"-5"` and `"1 250"`. Separators of thousands go between groups of three, so `"12,50"` is `null` rather than 1250. It also gives `null` for more digits after the point than the currency has, and for text that is not a number |
+| `money.digits(code)`, `money.scale(digits)` | `digits` is the number of digits after the point under ISO 4217: 2 for USD, 0 for JPY, XAF and XOF, 3 for KWD and BHD, 4 for CLF, and 2 for a code it does not list. `scale` is the number of smallest units in one: 100, or 1. Both are const fns |
+| `money.symbol(code)` | `$`, `€`, `£`, `¥`, `CA$`, `FCFA`, `CFA`, or the code itself |
+
+What a `Money` has, whatever the currency:
+
+| Method | Result |
+|--------|--------|
+| `amount()`, `currency()`, `withAmount(amount)` | The amount in the smallest unit, the ISO 4217 code (`"USD"`), and another amount of the same currency. These three are what a currency implements |
+| `digits()` | `money.digits` of its code. A currency may give its own |
+| `times(count)`, `negated()`, `abs()` | `5.usd().times(3)` is 15.00 USD |
+| `multiply(factor, rounding)` | The amount times a factor, rounded as asked: `price.multiply(0.1925, Rounding.HalfUp)`. The factor is read to nine decimals and the product is worked out exactly from them, never through a `Float` |
+| `ratio(numerator, denominator, rounding)` | The amount times a fraction, exactly: `price.ratio(1, 3, Rounding.Down)` |
+| `allocate(ratios)` | Shares by ratios of whole numbers, with not a cent lost: `100.usd().allocate([1, 1, 1])` is 33.34, 33.33 and 33.33. The cents that the shares cannot hold whole go one each to the first shares with a ratio |
+| `split(parts)` | Equal shares: `10.usd().split(3)` is 3.34, 3.33, 3.33 |
+| `exchanged(into, rate, rounding)` | The value in the currency of `into`, whose own amount does not count. `rate` is what one unit of this currency is worth in that one: `100.eur().exchanged(money.XAF, 655.957, Rounding.HalfUp)` is a `Xaf` of 65596 |
+| `isZero()`, `isPositive()`, `isNegative()` | |
+| `format(thousands = ",", point = ".")` | As people read it: `$1,999.50`, `-£0.05`, `¥3`, `500 FCFA`, `4.00 CHF`. `format(".", ",")` is `€1.999,50` and `format(" ")` is `1 250 000 FCFA` |
+| `decimal()` | As a machine reads it, without separators: `1999.50`, `-0.05`, `500` |
+
+`Rounding` says how an amount that falls between two amounts the currency can hold becomes one of them, as Java's `BigDecimal` does: `HalfEven` (banker's rounding, where a half goes to the even neighbour), `HalfUp` (a half away from zero), `HalfDown`, `Up` (away from zero), `Down` (towards zero), `Ceiling` and `Floor`. There is no default: whoever multiplies says how to round.
+
+Another currency is a struct of the program that implements the three methods. It then has everything else:
+
+```rust
+struct Ngn { amount: Int; }                 // the Nigerian naira, in kobo
+impl Money for Ngn {
+    fn amount() -> Int { return self.amount; }
+    fn currency() -> String { return "NGN"; }
+    fn withAmount(amount: Int) -> Ngn { return Ngn { amount: amount }; }
+}
+```
+
+Its operators are the program's to implement too: `impl Add for Ngn { const fn plus(...) }`, and the same for `Subtract`, `Equal`, `Ordered` and `Show`.
+
+An amount is data. Each currency implements `json.Encode` and `json.Decode`, so `json.encode` writes `{"amount": 1999, "currency": "USD"}`, even of an amount known only as a `Money`. `json.decode<Usd>` reads that back, and refuses an amount in another currency or one that does not say its currency: `expected an amount in USD, found one in EUR`. A flow's fields and a step's arguments and results are not written through `std.json`: there, an amount is `{"amount": 1999}`, and its type gives the currency. So the pages, `qoqi start` and the applications that carry out steps use that object, and `qoqi gen` writes a type for each currency a step uses (`Usd`, `Xaf`, ...) for Go, PHP and TypeScript. For a whole program, see [money.qi](../../../examples/money.qi).
+
+---
+
 ## `std.json`
 
 A document is a value of an enum, so a `match` takes it apart and the compiler checks every kind is handled:
@@ -1004,6 +1076,33 @@ Two annotations change how a field is read and written:
 | `@json.Key { name: "issue_key" }` | The key of the field in a document, when it is not its name |
 | `@json.Skip` | The field is neither read nor written: it keeps its default value, or is `null` when it is optional. One that has neither cannot be skipped, which `decode` says |
 
+### Types that write and read themselves
+
+A type that implements `json.Encode` is written by its `toJson` instead of from its fields. A type that implements `json.Decode` is read by its static fn `fromJson` instead. This applies wherever the value is: at the top of a document, in a field, in an array, or known only as `Any` or by a trait. It works for an enum as well as a struct.
+
+```rust
+struct Cents { n: Int; }
+
+impl json.Encode for Cents {
+    fn toJson() -> Json { return Json.String("${self.n}c"); }          // "1250c"
+}
+
+impl json.Decode for Cents {
+    static fn fromJson(document: Json) -> Result<Cents, String> {
+        let n = document.text()?.replace("c", "").parseInt();
+        if n == null { return Err("expected a text like 1250c, found ${document}"); }
+        return Ok(Cents { n: n });
+    }
+}
+```
+
+| Trait | |
+|-------|--|
+| `json.Encode` | `fn toJson() -> Json`: what `encode` writes of a value |
+| `json.Decode` | `static fn fromJson(document: Json) -> Result<Self, String>`: the value a document stands for, or why it does not stand for one. `decode` reports that reason at the place of the value: `lines[1]: expected a text like 1250c, found 12` |
+
+A type may implement one of them and not the other. One that writes itself its own way usually reads itself too. `decode` reaches the `fromJson` of the types it reads, and nothing more: a flow that decodes JSON reaches the world only if one of those does.
+
 A `DecodeError` has `path` and `message`, and prints as both: `fields.status.name: expected String, found Number`, `labels[1]: expected String, found Number`. A text that is not JSON gives the error of `parse`, with an empty path.
 
 `encode` writes a struct as an object of its fields, in the order they are declared and without the `priv` ones, and the collections of the library as `decode` reads them. What is known only as `Any`, or by a trait, is written from what it is when the program runs: a struct then has its fields in the order of their names, and `@json.Key` and `@json.Skip` are not seen.
@@ -1042,6 +1141,7 @@ for field in reflect.typeOf<Issue>().fields() {
 | `module() -> String` | The module a struct, an enum or a trait is declared in, as it is imported: `std.dict`; `""` for the program's own and any other type |
 | `methods() -> [Method]`, `method(name) -> Method?` | The methods of a struct or an enum, and the functions of its type (`static`), in the order they are written, those of its traits after its own. Of a type of the library, only those the program calls |
 | `traits() -> [Type]` | The traits a struct or an enum implements |
+| `reader() -> (fn(Any) -> Any)?` | What reads a value of a type that implements `json.Decode`: its `fromJson`, given a `Json`, which gives a `Result` of the type. `null` for any other type. `json.decode` calls it |
 | `make(values: [Any]) -> Any` | A value of the struct, from the values of its fields in their order. A `priv` field has its default value whatever it is given. Nothing is checked: cast what is made, `as T`, before using it. A value of a generic struct carries the type, `Box<Int>`, when what it is given is of the types the type arguments give its fields; otherwise it carries none, as one made of data |
 | `variant(name, values) -> Any` | A value of the enum |
 | `code() -> String` | A text that names the type, the same for the same type |
@@ -1089,7 +1189,7 @@ pub struct Label { text: String; }
 
 **In a generic method.** A value of a generic type carries the type it was made of, `Box<Int>`, and a method called on it is the one of that type, however the value is known: as a `Box<Int>`, through a trait it implements, as `Any` and cast. A method that asks what its type parameters are (`typeOf<T>()`, `json.decode<T>`) is made again for each type the program names, and so is one that calls it on `self` or on a value whose type names them, a lambda inside it or the method taken as a value (`let f = box.what`) included; the one called is the one made for the type the value carries. A test or a cast to them (`value is T`, `value as T`, `case [T]:`) and a value made of them (`Box<Box<T>> { v: self }`) read them from `self`, in the methods of the library's own generic types as well, so these are compiled once. A value whose type arguments nothing says is answered as one of its type for any: `T` is `Any`, and a struct a test names (`x is Box<T>`) is told by what it holds. A method that makes a value of a larger type from `self` each time it is called (`Box<Box<T>> { v: self }`), over and over, stops the program past 64 nested type arguments rather than lose track of them.
 
-**What it costs.** A program carries what it says of types only for the types it asks `typeOf` of, and the types they are made of: one that asks nothing carries nothing. The default values and the annotations are made by small functions of their own, run when they are asked for. The methods are told only to a program that asks for them (`methods()`, `method(name)`, `traits()`), with a small function for each that calls it, which keeps the method in the program. One that asks `typeOfValue` carries what is said of all its structs and enums. What is asked is what the program reaches from its own functions and from the default values and annotations of its types, not the names it writes: a method of its own named `method` asks nothing. The functions of the runtime say what they need with `@Needs { what: Need.Methods }` written before them in `std.reflect`, which the compiler reads.
+**What it costs.** A program carries what it says of types only for the types it asks `typeOf` of, and the types they are made of: one that asks nothing carries nothing. The default values and the annotations are made by small functions of their own, run when they are asked for. The methods are told only to a program that asks for them (`methods()`, `method(name)`, `traits()`), with a small function for each that calls it, which keeps the method in the program. `reader()`, which `json.decode` calls, is the `fromJson` of a type that implements `json.Decode`, and nothing else. One that asks `typeOfValue` carries what is said of all its structs and enums. What is asked is what the program reaches from its own functions and from the default values and annotations of its types, not the names it writes: a method of its own named `method` asks nothing. The functions of the runtime say what they need with `@Needs { what: Need.Methods }` written before them in `std.reflect`, which the compiler reads.
 
 **Is it reflection?** It is less than the reflection of Java or Go. A type is asked for by its name in the code, `typeOf<T>()`, and only those types and what they are made of are known when the program runs; a value tells the type it was made of (`typeOfValue`), type arguments included. Nothing can be added to a type, and a `priv` field is neither read nor written. What a program does with what it learns, `json.decode` for one, is Qoqi like any other.
 
@@ -1449,8 +1549,8 @@ chat.usage                                              // the tokens of every c
 
 | Function / method | Result |
 |-------------------|--------|
-| `llm.anthropic(model = "claude-opus-5-5", key = "", address = "")` | A model of Anthropic. The key is `ANTHROPIC_API_KEY` and the address `ANTHROPIC_BASE_URL` unless given. The models that take them are given server-side fallbacks: a request one of them declines is answered by another in the same call |
-| `llm.openai(model, key = "", address = "https://api.openai.com/v1")` | A model of a service that answers as OpenAI's chat completions do: OpenAI with the key in `OPENAI_API_KEY`, or another at its address (Mistral, Groq, vLLM, Ollama) |
+| `llm.anthropic(model = "claude-opus-5-5", key = "", address = "")` | A `Client` of a model of Anthropic. The key is `ANTHROPIC_API_KEY` and the address `ANTHROPIC_BASE_URL` unless given. The models that take them are given server-side fallbacks: a request one of them declines is answered by another in the same call |
+| `llm.openai(model, key = "", address = "https://api.openai.com/v1")` | A `Client` of a model of a service that answers as OpenAI's chat completions do: OpenAI with the key in `OPENAI_API_KEY`, or another at its address (Mistral, Groq, vLLM, Ollama) |
 | `llm.fake(respond: fn(Request) -> Reply)` | A model that answers what a function says, without the network: for tests. `llm.answer(text)` and `llm.asking(calls)` make its replies |
 | `model.withSystem(text)`, `withEffort("low" ... "max")`, `withMaxTokens(n)`, `cached()` | The same model, changed. `cached` keeps the system text and the tools in the provider's cache |
 | `model.ask(prompt, attachments = []) -> Result<String, Error>`, `extract<T>(prompt, attempts = 3, attachments = []) -> Result<T, Error>` | One question, with the images and documents it shows |
@@ -1490,6 +1590,34 @@ An `Attachment` has its `media` (`Media.Image` or `Media.Document`), its `type` 
 **Failures.** A call that fails for a while, too many requests (429), the service overloaded (529) or failing (5xx), the network, is made again `model.retries` times (2), after what the service says to wait or a little longer each time, as long as it says it may be. What still fails is an `Error`: its `kind` (`Network`, `Auth`, `RateLimited`, `Overloaded`, `Server`, `BadRequest`, `TooLarge`, `Refused`, `Shape`, `Other`), `status`, `message`, `retryAfter: Int?` in milliseconds, and `retryable()`. In a flow, a model is asked in a step, like anything else that reaches the network; a step that gets a retryable error can call `flow.retry(error.describe(), (error.retryAfter ?? 30000).milliseconds())`, which waits without holding anything.
 
 A model that declines (`Stop.Refusal`) is an `Error` of kind `Refused`; an answer cut short (`Stop.MaxTokens`) one of kind `Other` that says to give it more tokens.
+
+What `llm.anthropic`, `llm.openai` and `llm.fake` give is a `Client`: the program holds it, and calls it. It was named `Model` before; `Model` is now the model as a value of data, below.
+
+### Models that carry out open steps
+
+`Model` is an enum: a model named, and what is made of it. It is data, so a flow keeps it, and it implements `std.flow.Carrier`, so it carries out an [open step](../../concepts/steps.md#open-steps-the-call-says-who-carries-it-out): `write(invoice, 0) by writer`. Its methods are const fns: a constant can be made of them.
+
+```rust
+import std.llm.{Model};
+import std.flow.{Per};
+import std.money;
+
+const opus = Model.Anthropic("claude-opus-5-5");
+const writer = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(5.usd(), Per.Day));
+const nightly = writer.batched(6.hours());
+```
+
+| Variant, or const fn | What it carries out the step with |
+|----------------------|-----------------------------------|
+| `Model.Anthropic(name)`, `Model.OpenAI(name)` | The model of that name, the key and the address as `llm.anthropic` and `llm.openai` read them |
+| `model.short(tokens)` | The same, the answer in so many tokens at most |
+| `model.orElse(other)` | `other` when the first fails, an answer cut short included: `haiku.short(800).orElse(opus)` is Haiku when 800 tokens are enough, and Opus, not short, when they are not |
+| `model.budget(limit, Per.Day)` | The model while what the program spent on models over the last day, hour or month (`Per.Hour`, `Per.Day`, `Per.Month`) is under `limit`, a [`Usd`](#stdmoney) such as `20.usd()` (to the nearest cent); past it, a failure: the model an `orElse` around it gives, or the step is not carried out |
+| `model.batched(within)` | Sent in a batch of Anthropic's Message Batches, at half the price, the step waiting `within` at most for it |
+
+The model is asked the step's `@llm.Describe`, or "Carry out" and its name, then what it was given as JSON, and told the shape of what it returns, as `extract` is. Each call measures what it cost, with `flow.measure`: `llm.tokens` (`{token}`) and `llm.dollars` (`USD`, from the price of the model, a `Usd` per million tokens; a Float, since one call often costs a fraction of a cent), with the attribute `model`. The console shows them ([measures](../../guides/production.md#measures)). A failure that may pass, a 429, a 529, the network, is the step asking to be run again (`flow.retry`).
+
+A step carried out by a model waits for its batch inside the step: a daemon that restarts sends it again.
 
 ---
 

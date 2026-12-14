@@ -31,7 +31,7 @@ func (c *Checker) checkStep(d *ast.FnDecl) {
 	if !d.Step {
 		return
 	}
-	if len(d.TypeParams) > 0 {
+	if len(d.TypeParams) > 0 && !d.Open {
 		c.errorfWithSuggestion(d.Token(), ErrStepNotData,
 			"Write it for the types it is used with",
 			"a step has no type parameters: what it is given and returns is kept, and is of a type known where it is written")
@@ -41,7 +41,16 @@ func (c *Checker) checkStep(d *ast.FnDecl) {
 		if param.Type == nil {
 			continue
 		}
-		if why := c.notData(c.resolveType(param.Type), map[string]bool{}); why != "" {
+		if d.Open && len(d.TypeParams) > 0 && param.Type.Name == d.TypeParams[0] {
+			// The carrier of an open step: checked in each copy, for the
+			// type of the carrier a call gives
+			continue
+		}
+		if why := c.notData(c.resolveType(param.Type), map[string]bool{}); why != "" && d.Open && param == d.Params[len(d.Params)-1] {
+			c.errorfWithSuggestion(param.Token(), ErrStepNotData,
+				"Carry it out with data: a constant or a field of the flow, its fields numbers, texts, structs and enums of those",
+				"what carries out %s is kept with the flow, and has to be data: %s is %s", lastName(d.CopyOf), param.Type.String(), why)
+		} else if why != "" {
 			c.errorfWithSuggestion(param.Token(), ErrStepNotData,
 				"Give the step the data it needs instead: numbers, texts, structs, enums, arrays and dictionaries of those",
 				"what a step is given is kept with the flow, and has to be data: '%s' is %s", param.Name, why)

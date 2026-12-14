@@ -1,11 +1,12 @@
 # Flows to try
 
-Three programs of flows, each with its tests:
+Four programs of flows, each with its tests:
 
 | File | What it is |
 |------|------------|
 | [shop.qi](shop.qi) | An order holds the goods, has the payment made by a flow of its own, then books a van. Undos, a step asked to run again, a step never run twice, a child flow, cancelling |
 | [approvals.qi](approvals.qi) | An expense waits for a manager's word, and goes one level up when nobody answers. A manager answers through the expense's inbox |
+| [reminders.qi](reminders.qi) | An unpaid invoice is reminded three times at most, each reminder written by a model: an open step, whose call says what carries it out, `write(invoice, round) by writer`. `writer` is a constant made by const fns: Claude Haiku in 800 tokens, and Claude Opus when that is not enough, while the models cost less than five dollars a day. The tests replace the step by its name, and call no model |
 | [subscriptions.qi](subscriptions.qi) | A fourteen-day trial, then a subscription billed each month: nudges and reminders on their day, a declined card tried again a day apart, a change of plan, a subscription that outlives its trial. A day lasts what the instance says, so a month can pass in a minute and a half |
 
 ## Their tests
@@ -67,6 +68,18 @@ $ qoqi send expense:1 answers '{"approved": true, "why": ""}' --key mail-1
 Change the code and deploy it again: an instance asleep moves to the new version at once, when the new code, played again from its last stage, does what it did; otherwise it goes on in its version and moves at its next stage, `stage asking` in the approvals, if the stage holds the same variables. `approvals.flow.lock` keeps the shape of each stage; the daemon says what a new version changed of them.
 
 The fields are JSON as a person writes it: the daemon types them from the program, a struct inside them needs no `"$type"`, a variant is written by its name, `"Approved"` or `{"Refused": "why"}`, and a `Duration` as a text with its unit, `"1m"`, `"3s"`, `"1h30m"`. `qoqi ui` gives the same start as a form made from the types.
+
+## Reminders written by a model
+
+The reminders call Claude: the daemon is given a key first.
+
+```text
+$ export ANTHROPIC_API_KEY=...
+$ qoqi start Reminder reminder:1 '{"invoice": {"id": "F-12", "customer": "Awa", "cents": 42000, "days": 12}, "patience": "1m"}'
+$ qoqi send reminder:1 payments '"paid by transfer"' --key pay-1
+```
+
+What each reminder cost is measured as it is written, as `llm.tokens` and `llm.dollars`, by model: the console's Measures page shows them; the budget in `writer` reads what the last day spent, with `flow.total("llm.dollars", Per.Day)`.
 
 ## Weeks in a few minutes
 

@@ -26,6 +26,7 @@ func (c *checker) checkQueues(prog *ast.Program, queues []string) {
 	for _, name := range queues {
 		declared[name] = true
 	}
+	c.checkOpenQueues(prog, declared, queues)
 	for _, decl := range prog.Decls {
 		step, ok := decl.(*ast.FnDecl)
 		if !ok || !step.Step || isLibrary(step) {

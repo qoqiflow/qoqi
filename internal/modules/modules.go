@@ -259,7 +259,7 @@ func (l *loader) parse(name, file, src string) *module {
 	m.statics = make(map[string]map[string]bool)
 	for _, decl := range m.prog.Decls {
 		impl, ok := decl.(*ast.ImplDecl)
-		if !ok || impl.TraitName != "" || m.types[impl.StructName] == nil {
+		if !ok || m.types[impl.StructName] == nil {
 			continue
 		}
 		for _, method := range impl.Methods {
@@ -267,7 +267,7 @@ func (l *loader) parse(name, file, src string) *module {
 				if m.statics[impl.StructName] == nil {
 					m.statics[impl.StructName] = make(map[string]bool)
 				}
-				m.statics[impl.StructName][method.Name] = method.Pub
+				m.statics[impl.StructName][method.Name] = method.Pub || impl.TraitName != ""
 			}
 		}
 	}
@@ -628,6 +628,7 @@ func libraryModulesWith(name, except string) []string {
 			continue
 		}
 		for _, line := range strings.Split(src, "\n") {
+			line = strings.Replace(line, "pub const ", "pub ", 1)
 			rest, ok := strings.CutPrefix(line, "pub fn ")
 			if !ok {
 				rest, ok = strings.CutPrefix(line, "pub extern fn ")
@@ -655,6 +656,7 @@ func methodNames(src string) map[string]bool {
 		}
 		line = strings.TrimLeft(line, " \t")
 		line = strings.TrimPrefix(line, "pub ")
+		line = strings.TrimPrefix(line, "const ")
 		if !strings.HasPrefix(line, "fn ") {
 			continue
 		}

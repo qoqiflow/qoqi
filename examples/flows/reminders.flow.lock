@@ -1,0 +1,16 @@
+{
+  "format": "qoqi.flow.lock/1",
+  "version": "sha256:8de4548208e54311fb92ffa319fa4061b25a5da2134130bfdf6046dd31a09aca",
+  "flows": {
+    "Reminder": {
+      "reminding": {
+        "loop.end#1": "Int",
+        "round": "Int",
+        "self": "Reminder",
+        "self.invoice": "Invoice#e5f9166a4308",
+        "self.patience": "std.time.Duration#bf338d1a6f29",
+        "self.payments": "std.flow.Inbox<String>#75abc2845066"
+      }
+    }
+  }
+}

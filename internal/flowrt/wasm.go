@@ -43,6 +43,7 @@ func Where(prog *program.Program, state []byte) ([]core.Place, error) {
 type wasmMachine struct {
 	clock   func() int64
 	open    func() (*sql.DB, sqldb.Kind, error)
+	served  string
 	out     io.Writer
 	host    core.FlowHost
 	queues  core.Queues
@@ -56,6 +57,7 @@ type wasmMachine struct {
 
 func (a *wasmMachine) SetClock(clock func() int64)                        { a.clock = clock }
 func (a *wasmMachine) SetStore(open func() (*sql.DB, sqldb.Kind, error))  { a.open = open }
+func (a *wasmMachine) SetServed(name string)                              { a.served = name }
 func (a *wasmMachine) SetOutput(w io.Writer)                              { a.out = w }
 func (a *wasmMachine) SetFlowHost(host core.FlowHost)                     { a.host = host }
 func (a *wasmMachine) SetQueues(queues core.Queues)                       { a.queues = queues }
@@ -77,6 +79,7 @@ func (a *wasmMachine) set(w *wasmrt.Machine) {
 	if a.open != nil {
 		w.SetStore(a.open)
 	}
+	w.SetServed(a.served)
 	if a.out != nil {
 		w.SetOutput(a.out)
 	}

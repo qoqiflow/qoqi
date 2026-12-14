@@ -225,7 +225,8 @@ func CompileOptions(src, file string, opts Options, errs *errors.Handler) *Resul
 	if failed() {
 		return result
 	}
-	table, typeInfo = reanalyzeReporting(prog, errs, types.ErrGenericExtern, types.ErrEndlessTypes)
+	// What a step is given, in the copy of an open step made for its carrier
+	table, typeInfo = reanalyzeReporting(prog, errs, types.ErrGenericExtern, types.ErrEndlessTypes, types.ErrStepNotData)
 	if failed() {
 		return result
 	}

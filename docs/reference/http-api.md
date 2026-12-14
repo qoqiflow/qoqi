@@ -184,6 +184,10 @@ A flow of a draft tried: an instance run in memory with a clock that moves only 
 
 What happened, day by day, cut at midnight `tz` minutes from UTC: instances started, done, failed and stopped and steps run each day; each flow, with how long its instances took (median, 95th); the steps that run the most; the starts by day of the week and hour. Kept from the time the daemon has the console's tables.
 
+### `GET /api/measures?days=7&tz=60&program=`
+
+What the steps noted with `flow.measure`, over the last `days`, those of one `program` or of all of them: `programs` lists those that noted any. Each measure with its unit, its total and how many times it was noted, its amount each day (cut at midnight `tz` minutes from UTC), and its totals by attributes, the largest first.
+
 ## Steps carried out by applications
 
 ### `POST /api/attempts`

@@ -59,6 +59,15 @@ const (
 	NeedDefaults    = "Defaults"
 	NeedAnnotations = "Annotations"
 	NeedCallers     = "Callers"
+	NeedReaders     = "Readers"
+)
+
+// Decoding is the trait of a type that reads itself from JSON, and the
+// static fn it asks for: what a reader of the type calls (NeedReaders).
+const (
+	Decoding     = "std.json.Decode"
+	DecodingFn   = "fromJson"
+	DecodingFrom = "std.json.Json"
 )
 
 // NeedsOf reads what a function says it needs with @Needs, by the name of

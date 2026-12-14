@@ -216,7 +216,7 @@ var waitingNatives = map[string]bool{
 	"std.sql.end": true, "std.sql.close": true, "std.sql.storeTx": true,
 	"std.io.readLine": true, "std.io.readBytes": true,
 	"std.os.execute": true, "std.os.executeIn": true, "std.os.nextSignal": true,
-	"std.flow.deliver": true, "std.flow.deliverUndone": true,
+	"std.flow.deliver": true, "std.flow.deliverUndone": true, "std.flow.deliverOpen": true,
 }
 
 // Waits says which host functions can wait, for wasmgen.Options.

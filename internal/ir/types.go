@@ -24,6 +24,10 @@ type TypeDecl struct {
 	// methods of the type, and the traits it implements
 	Methods []MethodDecl
 	Traits  []string
+
+	// The function that reads a value of it from JSON, when it implements
+	// std.json.Decode: it calls Type.fromJson. "" if none
+	Reader string
 }
 
 // FieldDecl is a field of a struct.

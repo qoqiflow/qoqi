@@ -239,7 +239,7 @@ func (r *Runtime) dryRun(w *Instance, forget []string) (*DryRun, error) {
 			report.given = append(report.given, msg.Seq)
 		}
 	}
-	dry := &Runtime{Program: r.Program, Store: store, Out: io.Discard, Now: r.Now, MaxTries: r.MaxTries, Replace: r.Replace, dry: report}
+	dry := &Runtime{Name: r.Name, Program: r.Program, Store: store, Out: io.Discard, Now: r.Now, MaxTries: r.MaxTries, Replace: r.Replace, dry: report}
 	if err := dry.take(w.ID); err != nil && !errors.Is(err, errDry) {
 		return nil, err
 	}

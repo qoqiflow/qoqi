@@ -33,7 +33,7 @@ Every diagnostic has a code, and usually a suggestion that says the fix. `qoqi c
 | `F0007` | A `migrate fn` that does not fit its flow: no such flow, no such stage, or not the shape of the stage | [Migrations](../concepts/versioning.md#migrations) |
 | `F0009` | A step that returns `Settled<T>` without saying its time limit (`within d`) | [Steps](../concepts/steps.md#after-a-crash) |
 | `F0011` | A warning: since the version deployed, a stage changed shape, and no `migrate fn` says how an instance there goes on. The daemon refuses the deploy while an instance is there | [flow.lock](../concepts/versioning.md#flowlock) |
-| `F0012` | A step `by` a queue that `qoqi.json` does not declare | [Queues](configuration.md#queues) |
+| `F0012` | A step `by` a queue that `qoqi.json` does not declare, declared so or carried out by `flow.queue("name")` at its call | [Queues](configuration.md#queues) |
 | `F0013` | A flow that would wait (call a step, `wait`) inside a function the machine calls from Go: the one given to `result.attempt` or `result.guard`, directly or through a function that hands it on, or the `show`, `equals` or `compare` of a type, which it calls as it formats, compares or sorts. The instance could not be written there. Call the step outside, and give what it returned | [Steps](../concepts/steps.md) |
 | `W0011` | A loop of `run` that waits with no stage in it: the instance keeps everything it did since it started, and moves to a new version only by being played again from its start | [Versions](../concepts/versioning.md) |
 
@@ -94,7 +94,7 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E2019` | A method declared twice |
 | `E2020` | An empty array with nothing to say its type |
 | `E2021` | A cast that can never succeed, or one that cannot be checked when the program runs: to a type parameter of a method of a trait impl, which a call through the trait cannot make again for each type; a cast that keeps or changes an array or generic struct as a view of a wider one (`items as [Int]` from `[Any]`) |
-| `E2022` | An assignment to a constant |
+| `E2022` | An assignment to a constant, or a change to what it holds, through it or a variable given its value |
 | `E2023` | Code that can never run (a warning) |
 | `E2024` | Type arguments on a method that takes none, or the wrong number |
 | `E2025` | A whole number outside what an `Int` holds |
@@ -122,6 +122,8 @@ See [resuming with a fix](../concepts/failures.md#resuming-with-a-fix).
 | `E2047` | A generic function taken as a value: nothing says what its type parameters are. Write a function that calls it, `(x: Int) -> id(x)` |
 | `E2048` | An annotation that cannot be: of a struct not declared `@Annotation`, in a place its `on` does not list, written twice when it is not `repeatable`; an `@Annotation` whose `on` or `repeatable` is not written out |
 | `E2049` | An extern function with type parameters called with nothing saying what they are |
+| `E2050` | `by` after a call that is not of an open step, or an open step called without `by` |
+| `E2051` | A `const fn` that calls what is not a `const fn`, a variant, `panic`, `toString`, `len` or `push` |
 | `E3001` | A generic function or type whose type arguments cannot be worked out |
 | `E3002` | Generic types that would make each other forever, or a type looked at as a value (`reflect.typeOf`) that is made of ever larger types |
 | `E3003` | The wrong number of type arguments |

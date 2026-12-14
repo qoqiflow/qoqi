@@ -296,6 +296,19 @@ type FnDecl struct {
 	Undo     string
 	Within   Expr
 
+	// Open marks a step with neither a body nor a queue, `step fn
+	// personalize(person: Person) -> Push;`: each call says what carries it
+	// out, `personalize(person) by haiku`, a value of a type that
+	// implements std.flow.Carrier. The parser gives it a type parameter
+	// for that type, the carrier as its last parameter, and a body that
+	// hands the call to it (see parser.openStep)
+	Open bool
+
+	// Const marks a function that can be run when the program is
+	// compiled, `const fn short(...)`: it reaches nothing outside the
+	// program and calls only other const fns, so a constant may call it
+	Const bool
+
 	// Migrate marks a migration of a flow, `migrate fn polling(...)`:
 	// written in an impl of the flow, named after a stage of the version
 	// before, it takes the variables that stage had and gives the struct
@@ -349,6 +362,9 @@ func (d *FnDecl) String() string {
 	}
 	if d.Step {
 		sb.WriteString("step ")
+	}
+	if d.Const {
+		sb.WriteString("const ")
 	}
 	sb.WriteString("fn " + d.Name)
 	if len(d.TypeParams) > 0 {
@@ -1125,6 +1141,11 @@ type CallExpr struct {
 	BaseNode
 	Func Expr
 	Args []Expr
+
+	// By is what carries out an open step, written after its call:
+	// `personalize(person) by haiku`. The parser adds it to Args as their
+	// last, the carrier the open step takes (see FnDecl.Open)
+	By Expr
 }
 
 func (e *CallExpr) exprNode() {}

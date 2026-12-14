@@ -390,6 +390,37 @@ export interface Stats {
   hours: number[][];
 }
 
+export interface MeasureDay {
+  day: string;
+  amount: number;
+}
+
+export interface MeasureSeries {
+  attributes: Record<string, string>;
+  total: number;
+  count: number;
+}
+
+/** A measure the steps noted with flow.measure, over the days asked. */
+export interface MeasureStats {
+  name: string;
+  unit: string;
+  total: number;
+  count: number;
+  days: MeasureDay[];
+  by: MeasureSeries[];
+}
+
+export interface Measures {
+  from: string;
+  to: string;
+  /** Whose measures these are; every program's when absent. */
+  program?: string;
+  /** The programs that noted any over the days. */
+  programs: string[];
+  measures: MeasureStats[];
+}
+
 export interface TestCase {
   name: string;
   ok: boolean;

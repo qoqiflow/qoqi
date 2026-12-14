@@ -61,6 +61,11 @@ type Checker struct {
 	// annotating is set while the value of an annotation is checked
 	annotating bool
 
+	// heldConstants are the variables that hold the value of a constant,
+	// by their declaration, with the constant's name: let r = RIGHT. The
+	// value is the constant's own, and cannot be changed through them
+	heldConstants map[ast.Node]string
+
 	// The statements after the one being checked, in its block, and the
 	// let without a type whose value is a call being checked: what a
 	// generic call says nothing of may be said by how its variable is
@@ -265,6 +270,7 @@ func (c *Checker) checkFnDecl(d *ast.FnDecl) {
 	c.recordSignature(d, d)
 	c.checkDefaults(d.Params)
 	c.checkStep(d)
+	defer c.checkConstFn(d)
 
 	// A function body may run at any later time, so it cannot rely on what
 	// is known here about outer variables that change; and what it assigns
@@ -406,6 +412,14 @@ func (c *Checker) checkTraitMethods(d *ast.TraitDecl) {
 		}
 		if method.ReturnType != nil {
 			c.resolveType(method.ReturnType)
+		}
+		// A static fn of a trait is each type's own: the trait says what
+		// it takes and gives, not what it does
+		if method.Static && method.Body != nil {
+			c.errorfWithSuggestion(method.Token(), ErrSignatureMismatch,
+				"Write its signature alone, static fn "+method.Name+"(...) -> ...;, and its body in each impl",
+				"static fn '%s' of trait '%s' has a body: each type that implements the trait writes its own", method.Name, d.Name)
+			continue
 		}
 		// If the method has a body, check it
 		if method.Body != nil {
@@ -588,16 +602,97 @@ func (c *Checker) checkNotInConst(target ast.Expr) {
 	if !ok || root == target {
 		return
 	}
+	c.refuseChangeOfConstant(target, ident)
+}
+
+// refuseChangeOfConstant reports a change to what a constant holds,
+// written through the constant or a variable that holds its value: the
+// value is the same wherever the constant is used.
+func (c *Checker) refuseChangeOfConstant(at ast.Node, ident *ast.Ident) {
 	sym := c.table.Defs[ident]
 	if sym == nil {
 		return
 	}
 	if _, isConst := sym.Decl.(*ast.ConstDecl); isConst {
-		c.errorfWithSuggestion(target.Token(), ErrAssignToConst,
+		c.errorfWithSuggestion(at.Token(), ErrAssignToConst,
 			fmt.Sprintf("Copy it into a variable to change the copy: let mine = %s;", ident.Name),
 			"cannot change what the constant '%s' holds", ident.Name)
+		return
+	}
+	if name, held := c.heldConstants[sym.Decl]; held {
+		c.errorfWithSuggestion(at.Token(), ErrAssignToConst,
+			"Make a value of its own to change: a new struct, or arrays.copy for an array",
+			"'%s' holds the value of the constant '%s', which cannot be changed", ident.Name, name)
 	}
 }
+
+// constantOf is the constant whose value an expression is, or a part of
+// it: RIGHT, RIGHT.start, LINES[0], or a variable that holds one. A call
+// makes a value of its own, and is none.
+func (c *Checker) constantOf(expr ast.Expr) (string, bool) {
+	for {
+		switch e := expr.(type) {
+		case *ast.MemberExpr:
+			expr = e.Expr
+			continue
+		case *ast.IndexExpr:
+			expr = e.Expr
+			continue
+		}
+		break
+	}
+	ident, ok := expr.(*ast.Ident)
+	if !ok {
+		return "", false
+	}
+	sym := c.table.Defs[ident]
+	if sym == nil {
+		return "", false
+	}
+	if _, isConst := sym.Decl.(*ast.ConstDecl); isConst {
+		return ident.Name, true
+	}
+	name, held := c.heldConstants[sym.Decl]
+	return name, held
+}
+
+// rootIdent is the name a target is reached from, through fields and
+// items: points for points[0].x.
+func rootIdent(expr ast.Expr) *ast.Ident {
+	for {
+		switch e := expr.(type) {
+		case *ast.MemberExpr:
+			expr = e.Expr
+			continue
+		case *ast.IndexExpr:
+			expr = e.Expr
+			continue
+		case *ast.Ident:
+			return e
+		}
+		return nil
+	}
+}
+
+// notePlainOrHeld notes whether a variable now holds the value of a
+// constant, from what it was given last, in the order of the code.
+func (c *Checker) notePlainOrHeld(decl ast.Node, value ast.Expr) {
+	if value == nil {
+		return
+	}
+	if name, held := c.constantOf(value); held {
+		if c.heldConstants == nil {
+			c.heldConstants = make(map[ast.Node]string)
+		}
+		c.heldConstants[decl] = name
+		return
+	}
+	delete(c.heldConstants, decl)
+}
+
+// changesInPlace are the methods of arrays that change the array they are
+// called on.
+var changesInPlace = map[string]bool{"push": true, "pop": true, "removeAt": true, "insertAt": true, "clear": true}
 
 // checkNotConst reports an assignment to a name that cannot be assigned:
 // one declared with const, or a variable of a for loop.
@@ -654,6 +749,9 @@ func (c *Checker) checkAssignment(e *ast.BinaryExpr) Type {
 		sym = c.table.Defs[ident]
 
 		c.checkNotConst(ident, sym)
+		if sym != nil && sym.Decl != nil {
+			c.notePlainOrHeld(sym.Decl, e.Right)
+		}
 	} else if value, ok := c.indexWrite(e); ok {
 		c.checkNotInConst(e.Left)
 		left = value
@@ -724,10 +822,31 @@ func (c *Checker) verifyTraitImpl(implDecl *ast.ImplDecl, traitDecl *ast.TraitDe
 	for _, method := range implDecl.Methods {
 		implMethods[method.Name] = method
 	}
+	// The static functions of the impl were taken out of it, as functions
+	// of the type: Type::name
+	statics := make(map[string]*ast.FnDecl)
+	for _, decl := range c.prog.Decls {
+		if fn, ok := decl.(*ast.FnDecl); ok && fn.StaticOf == implDecl.StructName && fn.CopyOf == "" {
+			statics[strings.TrimPrefix(fn.Name, ast.StaticName(fn.StaticOf, ""))] = fn
+		}
+	}
 
 	// Check each trait method
 	for _, traitMethod := range traitDecl.Methods {
 		implMethod, ok := implMethods[traitMethod.Name]
+		if static, isStatic := statics[traitMethod.Name]; !ok && isStatic {
+			implMethod, ok = static, true
+		}
+		if ok && implMethod.Static != traitMethod.Static {
+			kind, asked, want := "a method", "a static fn", "static fn "+traitMethod.Name
+			if implMethod.Static {
+				kind, asked, want = "a static fn", "a method", "fn "+traitMethod.Name
+			}
+			c.errorfWithSuggestion(implMethod.Token(), ErrSignatureMismatch,
+				fmt.Sprintf("Write it %s, as trait '%s' does", want, traitDecl.Name),
+				"'%s' is %s here, and %s in trait '%s'", traitMethod.Name, kind, asked, traitDecl.Name)
+			continue
+		}
 		if !ok && traitMethod.Body != nil {
 			// The trait says what the method does when an impl does not
 			continue
@@ -910,6 +1029,7 @@ func (c *Checker) checkBlockEnding(s *ast.BlockStmt) (ending map[*resolve.Symbol
 }
 
 func (c *Checker) checkLetStmt(s *ast.LetStmt) {
+	defer c.notePlainOrHeld(s, s.Value)
 	if call, ok := s.Value.(*ast.CallExpr); ok && s.Type == nil {
 		// let xs = none(); then total(xs): what none gives is what total
 		// takes, if nothing else says
@@ -1555,6 +1675,9 @@ func (c *Checker) checkCallExpr(e *ast.CallExpr) Type {
 	c.expected = nil
 
 	if !c.waitsOnWaitable(e) {
+		return Unknown
+	}
+	if !c.checkCarrier(e) {
 		return Unknown
 	}
 	if ident, isIdent := e.Func.(*ast.Ident); isIdent && ident.Name == ast.EntriesFunction {

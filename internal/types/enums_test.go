@@ -467,6 +467,12 @@ func TestConstantsAccepted(t *testing.T) {
 		{"hidden by a local of the same name", `const N = 3;
 			fn main() -> Int { let N = "text"; N = "other"; return __len(N); }`},
 		{"hidden by a parameter", `const N = 3; fn f(N: String) -> Int { return __len(N); } fn main() -> Int { return f("x") + N; }`},
+		{"a copy of a constant changed, and a variable that held one given another", `struct P { x: Int; } const ORIGIN = P { x: 0 };
+			fn moved(p: P) -> P { return P { x: p.x + 1 }; }
+			fn main() -> Int {
+				let mine = moved(ORIGIN); mine.x = 2;
+				let p = ORIGIN; p = P { x: 1 }; p.x = 3;
+				let q = ORIGIN; let r = q.x; return r + mine.x; }`},
 		{"in a generic function and a method", `const STEP = 2; struct C { n: Int; }
 			impl C { fn next() -> Int { return self.n + STEP; } }
 			fn bump<T>(v: T) -> Int { return STEP; }
@@ -491,6 +497,9 @@ func TestConstantsRejected(t *testing.T) {
 		{"assigned", `const N = 3; fn main() -> Int { N = 4; return N; }`, ErrAssignToConst, "cannot assign to constant 'N'"},
 		{"compound assignment", `const N = 3; fn main() -> Int { N += 1; return N; }`, ErrAssignToConst, "cannot assign to constant 'N'"},
 		{"incremented", `const N = 3; fn main() -> Int { N++; return N; }`, ErrAssignToConst, "cannot assign to constant 'N'"},
+		{"a field, through a variable", `struct P { x: Int; } const ORIGIN = P { x: 0 }; fn main() -> Int { let p = ORIGIN; p.x = 1; return p.x; }`, ErrAssignToConst, "'p' holds the value of the constant 'ORIGIN'"},
+		{"an item, through two variables", `const XS = [1, 2]; fn main() -> Int { let a = XS; let b = a; b[0] += 1; return b[0]; }`, ErrAssignToConst, "'b' holds the value of the constant 'XS'"},
+		{"a part of a constant, through a variable", `struct P { xs: [Int]; } const HOLD = P { xs: [1] }; fn main() -> Int { let xs = HOLD.xs; xs[0] = 2; return xs[0]; }`, ErrAssignToConst, "'xs' holds the value of the constant 'HOLD'"},
 		{"defined by itself", `const A = A + 1;`, ErrConstantCycle, "constant 'A' is defined in terms of itself"},
 		{"defined in a circle", `const A = B; const B = C * 2; const C = A - 1;`, ErrConstantCycle, "is defined in terms of itself"},
 		{"value from a call", `fn size() -> Int { return 1; } const N = size();`, ErrNotConstant, "has to be known when the program is compiled"},

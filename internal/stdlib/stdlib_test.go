@@ -88,14 +88,14 @@ func TestModulesAreEmbedded(t *testing.T) {
 	want := []string{
 		"std.arrays", "std.compiler", "std.csv", "std.dict", "std.encoding", "std.flow", "std.format", "std.formatter", "std.fs", "std.hash", "std.http", "std.io", "std.json",
 		"std.layout", "std.list", "std.llm", "std.log", "std.map",
-		"std.math", "std.ops", "std.option", "std.os", "std.path", "std.random", "std.reflect", "std.regex", "std.result", "std.semver", "std.set", "std.sql", "std.strings", "std.task", "std.test", "std.time", "std.url",
+		"std.math", "std.money", "std.ops", "std.option", "std.os", "std.path", "std.random", "std.reflect", "std.regex", "std.result", "std.semver", "std.set", "std.sql", "std.strings", "std.task", "std.test", "std.time", "std.url",
 	}
 	if got := stdlib.Modules(); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("expected the modules %v, got %v", want, got)
 	}
 
 	src, err := stdlib.Read(stdlib.Root + "/math.qi")
-	if err != nil || !strings.Contains(src, "pub fn abs(") {
+	if err != nil || !strings.Contains(src, "pub const fn abs(") {
 		t.Errorf("expected the source of std.math, got %v", err)
 	}
 	if _, err := stdlib.Read(stdlib.Root + "/nothing.qi"); err == nil {

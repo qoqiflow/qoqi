@@ -1029,12 +1029,14 @@ func (c *Checker) constType(d *ast.ConstDecl) Type {
 	}
 	c.constBusy[d] = true
 
-	c.checkConstantExpr(d.Value)
 	var declared Type
 	if d.Type != nil {
 		declared = c.resolveType(d.Type)
 	}
 	value := c.checkExprAs(d.Value, declared)
+	// After its type: a call of a const fn is told by the type of what it
+	// is called on
+	c.checkConstantExpr(d.Value)
 
 	result := value
 	if declared != nil {
@@ -1065,7 +1067,7 @@ func (c *Checker) checkConstantExpr(expr ast.Expr) {
 		c.checkConstantExpr(e.Expr)
 		return
 	case *ast.BinaryExpr:
-		if !ast.IsAssignment(e.Op) {
+		if !ast.IsAssignment(e.Op) && c.constOperator(e) {
 			c.checkConstantExpr(e.Left)
 			c.checkConstantExpr(e.Right)
 			return
@@ -1086,6 +1088,16 @@ func (c *Checker) checkConstantExpr(expr ast.Expr) {
 		}
 		// Shape.Circle(1.0): a value of an enum that holds constants
 		if c.isVariantRef(variantCallee(e)) {
+			for _, arg := range e.Args {
+				c.checkConstantExpr(arg)
+			}
+			return
+		}
+		// haiku.short(800): a const fn given constants
+		if c.constCallee(e) != nil {
+			if member, ok := e.Func.(*ast.MemberExpr); ok && c.typeNamed(member.Expr) == nil {
+				c.checkConstantExpr(member.Expr)
+			}
 			for _, arg := range e.Args {
 				c.checkConstantExpr(arg)
 			}
@@ -1121,8 +1133,24 @@ func (c *Checker) checkConstantExpr(expr ast.Expr) {
 		return
 	}
 	c.errorfWithSuggestion(expr.Token(), ErrNotConstant,
-		"Use literals, operators, other constants, and structs, arrays and values of enums made of those; for anything else, write a function that returns the value",
+		"Use literals, operators, other constants, const fns, and structs, arrays and values of enums made of those; for anything else, write a function that returns the value",
 		"the value of a constant has to be known when the program is compiled")
+}
+
+// constOperator reports whether an operator can make a constant: one of
+// the language, or one a trait gives a meaning with a const fn, as
+// std.time does for 90.minutes() + 30.seconds().
+func (c *Checker) constOperator(e *ast.BinaryExpr) bool {
+	method, overloaded := c.info.OperatorMethods[e]
+	if !overloaded {
+		return true
+	}
+	left := c.info.Types[e.Left]
+	if left == nil {
+		return true // Reported where it is checked
+	}
+	decl := c.methodDecl(left, method)
+	return decl != nil && decl.Const
 }
 
 // isInterpolation reports whether a call is the one a `${...}` in a string

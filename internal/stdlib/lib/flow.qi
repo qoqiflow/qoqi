@@ -23,8 +23,13 @@
 // See docs/flow.md.
 
 import std.dict.{Dict};
+import std.json;
+import std.json.{Json};
+import std.reflect;
+import std.reflect.{Type};
 import std.sql;
-import std.sql.{Tx};
+import std.sql.{Tx, Value};
+import std.time;
 import std.task.{Waitable};
 import std.time.{Duration};
 
@@ -106,6 +111,252 @@ pub extern fn deliver(queue: String, params: String, within: Int) -> Any;
 // how long it may take.
 pub extern fn limit(within: Int);
 pub extern fn deliverUndone(queue: String, params: String, within: Int, undo: Any) -> Any;
+
+// --- Open steps and their carriers ---
+
+// A step with neither a body nor a queue is open: each call says what
+// carries it out, after `by`.
+//
+//     step fn personalize(person: Person, moment: Moment) -> Push;
+//
+//     let push = personalize(person, moment) by haiku;
+//
+// What comes after `by` is a value of a type that implements Carrier: a
+// constant, or data of the flow. The step is a step like any other, its
+// key, its result kept, never run twice once it returned; its body is
+// the carrier's `carry`, given the call as data, and what it answers is
+// read as what the step returns.
+pub trait Carrier {
+    fn carry(call: Call) -> Result<Json, String>;
+}
+
+// A queue of the project, as a carrier: the application that serves it
+// carries out the step, as it does a step declared `by` the queue. Its
+// address and its secret are in qoqi.json, read by the daemon when the
+// step is sent; a queue qoqi.json does not declare is an error (F0012).
+//
+//     const warehouse = flow.queue("warehouse");
+//
+//     step fn reserve(order: String, items: [Item]) -> Result<Hold, Problem>;
+//
+//     let hold = reserve(order.id, order.items) by warehouse;
+pub struct Queue {
+    name: String;
+    within: Int = 60000;  // how long the application has, in milliseconds
+    undo: String = "";    // the step that undoes what it carries out, by its name
+}
+
+// The queue of that name in qoqi.json.
+pub const fn queue(name: String) -> Queue {
+    return Queue { name: name };
+}
+
+impl Queue {
+    // The same queue, the application having that long to answer: a
+    // minute unless it says.
+    pub const fn within(length: Duration) -> Queue {
+        return Queue { name: self.name, within: length.inMilliseconds(), undo: self.undo };
+    }
+}
+
+// The queue, the step it carries out undone by another if the flow fails:
+// what `reserve(cart) by warehouse undo release` is written as. The step
+// that undoes it is a step of the program, given what the application
+// answered as the undo.
+pub fn undone(queue: Queue, step: Any) -> Queue {
+    return Queue { name: queue.name, within: queue.within, undo: stepName(step) };
+}
+
+// The name of a step, given as a value: what undoes a step of a queue.
+extern fn stepName(step: Any) -> String;
+
+// The name a daemon serves the program under, what its measures are
+// noted under; "" in a test or a run of its own.
+extern fn served() -> String;
+
+impl Carrier for Queue {
+    fn carry(call: Call) -> Result<Json, String> {
+        // What the application answered is a value of the program already:
+        // kept for the step, which reads it as it is
+        deliverOpen(self.name, call.step, call.params.join(","), self.within, self.undo);
+        return Ok(Json.Null);
+    }
+}
+
+extern fn deliverOpen(queue: String, step: String, params: String, within: Int, undo: String);
+
+// What a queue answered for the open step that runs, a value of the
+// program already, which the step returns as it is: what an open step is
+// written as, after its carrier. A program does not call them by hand.
+pub extern fn answerKept() -> Bool;
+pub extern fn keptAnswer() -> Any;
+
+// A call of an open step, as its carrier is given it.
+pub struct Call {
+    step: String;      // The name of the step: personalize
+    key: String;       // The key of this step of this instance, flow.key()
+    attempt: Int;      // Which attempt this is, flow.attempt()
+    notes: [Any];      // The annotations written before the step
+    args: Json;        // What the step was given, by parameter name
+    params: [String];  // The names of its parameters, in order
+    returns: Type?;    // What it returns, null for nothing
+}
+
+impl Call {
+    // The annotation of a type written before the step, if one is.
+    //
+    //     let about = call.note<llm.Describe>()?.text ?? "";
+    pub fn note<T>() -> T? {
+        for note in self.notes {
+            if note is T {
+                return note as T;
+            }
+        }
+
+        return null;
+    }
+}
+
+// What an open step is written as: the call its carrier is given. A
+// program does not call these by hand.
+pub fn call<R>(step: String, notes: [Any], args: [(String, Json)]) -> Call {
+    let made = callNothing(step, notes, args);
+    made.returns = reflect.typeOf<R>();
+    return made;
+}
+
+pub fn callNothing(step: String, notes: [Any], args: [(String, Json)]) -> Call {
+    let given = json.object();
+
+    let params: [String] = [];
+
+    for (name, value) in args {
+        given = given.set(name, value);
+        params.push(name);
+    }
+
+    return Call {
+        step: step,
+        key: key(),
+        attempt: attempt(),
+        notes: notes,
+        args: given.done(),
+        params: params,
+        returns: null,
+    };
+}
+
+pub fn arg<T>(name: String, value: T) -> (String, Json) {
+    return (name, json.encode(value));
+}
+
+// What the carrier answered, read as what the step returns. A carrier
+// that answers Err stops the step: the instance fails with its reason,
+// as a step that panics does. One that should be tried again says so
+// itself, with flow.retry.
+pub fn answered<R>(answer: Result<Json, String>, step: String) -> R {
+    match answer {
+        case Ok(document): {
+            match json.decodeValue<R>(document) {
+                case Ok(value): {
+                    return value;
+                }
+
+                case Err(problem): {
+                    panic("what the carrier of ${step} answered is not what it returns: ${problem.describe()}");
+                }
+            }
+        }
+
+        case Err(reason): {
+            panic("${step} was not carried out: ${reason}");
+        }
+    }
+}
+
+pub fn done(answer: Result<Json, String>, step: String) {
+    let _ = keptAnswer();
+
+    if answer is Err {
+        panic("${step} was not carried out: ${answer.reason()!}");
+    }
+}
+
+// --- Measures ---
+
+// A length of time a total is counted over: the last hour, the last day,
+// the last 30 days.
+pub enum Per {
+    Hour,
+    Day,
+    Month,
+}
+
+impl Per {
+    pub const fn milliseconds() -> Int {
+        match self {
+            case Hour: {
+                return 3600000;
+            }
+
+            case Day: {
+                return 86400000;
+            }
+
+            case Month: {
+                return 30 * 86400000;
+            }
+        }
+    }
+}
+
+// Notes an amount of something a step used, under a name: the tokens a
+// model read, the dollars it cost. Kept in the flows' database with what
+// the step returns, so a step that runs again does not count twice, and
+// under the program: the console shows each program's, and flow.total
+// adds up those of this one. The name, the unit and the attributes follow
+// OpenTelemetry's metric model: "USD", "{token}", "ms", and what tells
+// the amounts apart, {"model": "claude-haiku-5-5"}. Asked outside a step,
+// it stops the program.
+//
+//     flow.measure("llm.dollars", usage.dollars, "USD", {"model": name});
+pub fn measure(name: String, amount: Float, unit: String = "", attributes: Dict<String> = {}) {
+    let tx = store()!;
+    tx.exec(measuresTable)!;
+
+    tx.exec(
+        "INSERT INTO qoqi_measures (program, name, amount, unit, attributes, at, step) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            Value.Text(served()),
+            Value.Text(name),
+            Value.Float(amount),
+            Value.Text(unit),
+            Value.Text(json.encode(attributes).stringify()),
+            Value.Int(time.now()),
+            Value.Text(key()),
+        ],
+    )!;
+}
+
+// How much of a measure the instances of this program noted over the
+// last hour, day or month, whatever their flow: what a budget is checked
+// against. Another program the daemon serves has its own.
+//
+//     if flow.total("llm.dollars", Per.Day).usd() >= 20.usd() { ... }
+pub fn total(name: String, per: Per) -> Float {
+    let tx = store()!;
+    tx.exec(measuresTable)!;
+
+    let row = tx.one(
+        "SELECT COALESCE(SUM(amount), 0) AS total FROM qoqi_measures WHERE program = ? AND name = ? AND at >= ?",
+        [Value.Text(served()), Value.Text(name), Value.Int(time.now() - per.milliseconds())],
+    )!;
+
+    return row?.float("total") ?? 0.0;
+}
+
+// The daemon reads the same table, for the console
+const measuresTable = "CREATE TABLE IF NOT EXISTS qoqi_measures (program VARCHAR(200) NOT NULL, name VARCHAR(200) NOT NULL, amount DOUBLE PRECISION NOT NULL, unit VARCHAR(50) NOT NULL, attributes TEXT NOT NULL, at BIGINT NOT NULL, step VARCHAR(500) NOT NULL)";
 
 // What `within d` is given as: d is a Duration, 2.hours(). A number alone
 // is not one, and is told so.

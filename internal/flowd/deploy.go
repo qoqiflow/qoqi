@@ -209,6 +209,7 @@ func (d *Daemon) Deploy(pkg *Package, dry bool) (*Report, error) {
 		served.Runtime.Deploy(chunk, sends, boundary)
 	} else {
 		rt := flowrt.New(chunk, store, d.Out)
+		rt.Name = pkg.Name
 		rt.Workers = d.Workers
 		rt.Shapes = d.shapesOf(pkg.Name)
 		rt.Queues, rt.Boundary = sends, boundary

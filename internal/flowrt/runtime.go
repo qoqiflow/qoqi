@@ -167,6 +167,9 @@ func (i *Instance) copy() *Instance {
 
 // Runtime runs the flows of one program against a store.
 type Runtime struct {
+	// Name is what a daemon serves the program as: what its measures are
+	// noted under
+	Name    string
 	Program *program.Program
 	Store   Store
 	Out     io.Writer
@@ -1190,6 +1193,7 @@ func (r *Runtime) takeHeld(id string) error {
 	machine := NewMachine()
 	machine.SetClock(r.Now)
 	machine.SetStore(r.database)
+	machine.SetServed(r.Name)
 	if out := r.outOf(inst.ID); out != nil {
 		machine.SetOutput(out)
 	}
@@ -1946,6 +1950,7 @@ func (r *Runtime) undo(inst *Instance, u core.Undo, key string, attempt int) ([]
 	machine := NewMachine()
 	machine.SetClock(r.Now)
 	machine.SetStore(r.database)
+	machine.SetServed(r.Name)
 	if out := r.outOf(inst.ID); out != nil {
 		machine.SetOutput(out)
 	}

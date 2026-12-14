@@ -245,7 +245,9 @@ func (c *Checker) methodOn(recv Type, name string) (*ast.FnDecl, map[string]Type
 			return nil, nil
 		}
 		for _, m := range decl.Methods {
-			if m.Name != name {
+			// A static fn of a trait is called on a type, Cents.parse(text),
+			// and is not a method of a value
+			if m.Name != name || m.Static {
 				continue
 			}
 			bindings := make(map[string]Type, len(decl.TypeParams))

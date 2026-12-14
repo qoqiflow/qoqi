@@ -18,6 +18,8 @@ import (
 type Machine interface {
 	SetClock(clock func() int64)
 	SetStore(open func() (*sql.DB, sqldb.Kind, error))
+	// SetServed gives the name the program is served under
+	SetServed(name string)
 	SetOutput(w io.Writer)
 	SetFlowHost(host core.FlowHost)
 	SetQueues(queues core.Queues)

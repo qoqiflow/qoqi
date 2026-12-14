@@ -63,11 +63,19 @@ func stepShapes(schema *flowd.Schema, manifest *program.Manifest) (map[string]st
 			continue
 		}
 		fn := manifest.Function(step.Name)
+		if step.Open {
+			// The step made for the queue as its carrier
+			fn = manifest.Function(step.Name + program.QueueCopySuffix)
+		}
 		if fn == nil {
 			return nil, fmt.Errorf("the step %s by %s is not in the program: its shape cannot be written", step.Name, step.Queue)
 		}
 		name := step.Name[strings.LastIndex(step.Name, ".")+1:]
-		shapes[name] = program.StepShape(name, fn.Signature)
+		signature := fn.Signature
+		if step.Open {
+			signature = program.WithoutCarrier(signature)
+		}
+		shapes[name] = program.StepShape(name, signature)
 	}
 	return shapes, nil
 }

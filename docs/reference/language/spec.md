@@ -57,11 +57,11 @@ Full description: [enums.md](enums.md).
 
 ### Constants
 - `const LIMIT = 100;` at the top level of a file, optionally with a type (`const RATIO: Float = 1.5;`) and `pub`.
-- The value is made of literals, operators and other constants; nothing else (`E2032`). It is worked out when the program is compiled.
+- The value is made of literals, operators, other constants and calls of `const fn`s whose receiver and arguments are constant; nothing else (`E2032`). It is worked out when the program is compiled.
 - Constants may be declared in any order and refer to each other, but not, through each other, to themselves (`E2031`).
 - A constant of type `String`, `Int`, `Float` or `Bool` may be the pattern of a `case`: `case HAND_OVER:` (see Patterns on constants below).
 - A constant cannot be assigned (`E2022`). A local variable or a parameter of the same name hides it.
-- A constant can also be a struct, an array or a value of an enum made of constants: it is made once, the first time it is used, and is read-only with all it holds. A variable outside functions is a `let` (see Variables outside functions).
+- A constant can also be a struct, an array, a value of an enum or a call of a `const fn` made of constants: it is made once, the first time it is used, and is read-only with all it holds: a change written through the constant, or through a variable given its value (`let r = RIGHT; r.x = 1;`), is refused when the program is compiled (`E2022`); one through a parameter, a loop variable or a match, when it runs. A variable outside functions is a `let` (see Variables outside functions).
 
 ### Annotations
 - An annotation is written before a struct, a field, a function (a method too) or an enum: `@` and a struct literal, `@json.Key { name: "issue_key" }`. `@Skip` alone is `Skip {}`. A declaration may have several, each usually on a line of its own.
@@ -86,6 +86,7 @@ Full description: [enums.md](enums.md).
 - Usage: Behaviors define a set of methods that a type must implement. They are similar to interfaces in other languages.
 - A trait may be implemented for a struct, an enum, or one of `Int`, `Float`, `String`, `Bool`; once per type.
 - Default methods: a trait method with a body is copied into every impl that does not write it.
+- Static fns: `static fn parse(text: String) -> Self;` in a trait asks each impl for a function of the type, written `static fn` there too and called on the type, `Cents.parse(text)`. It has no body in the trait, and it is not a method of a value of the trait (`E2013`, `E2015`).
 - Type parameters: `trait Source<T> { fn next() -> T?; }`, implemented as `impl Source<Int> for Counter` or `impl<T> Source<T> for List<T>`. `Source<Int>` and `Source<String>` are different types.
 - Requirements: `<T: Ordered + Show>` after `fn name`, `struct Name`, `enum Name` or `impl`. Inside, the methods of those traits can be called on a `T`; where type arguments are given or inferred, each has to implement them (`E2036`).
 - The traits of `std.ops` give meaning to syntax on types that implement them: `Equal` (`==`, `!=`), `Ordered` (`<`, `<=`, `>`, `>=`), `Add`/`Subtract`/`Multiply`/`Divide` (`+ - * /` and their assignments), `Show` (`println`, `toString`, `"${}"`), `Iterable<T>` (`for`), `Indexed<K, V>` (`a[k]`), `IndexedSet<K, V>` (`a[k] = v`). See [traits.md](traits.md).
@@ -141,9 +142,17 @@ Full description: [enums.md](enums.md).
 - Generic Variadic: `fn collect<T>(items: ...T) -> [T] { ... }`.
 - Values of their own: `fn page(items: [String], number: Int = 1, size: Int = PAGE)`. Parameters with a value come after those without (`E0001`). A call to the function or method by its name may leave out any number of the last ones, which then take their values (`E2009` gives the range of counts accepted); the value is checked against the parameter's type, and is evaluated at the call, each time, in the scope of the function's module: it may name constants and functions, not parameters.
 
+### Const fns
+- `const fn` before a function or a method says it may make a constant: `const opus = Model.Anthropic("claude-opus-5-5"); const writer = opus.short(800);`.
+- Its body calls nothing but other `const fn`s, the variants of enums, `panic` and `toString` (`E2051`), so that it reaches nothing outside the program. It may build an array of its own: `len()`, `items[1..3]` and `push` are allowed.
+- A function of a type can be one: `static const fn zero() -> Point` (or `const static fn`), and `const ORIGIN = Point.zero();` is a constant.
+- A method of a trait's impl can be a `const fn` too. An operator a trait gives a meaning makes a constant only when its method is one: `const GRACE = 90.minutes() + 30.seconds();` (`E2032` otherwise).
+- The helpers of the standard library that only compute are const fns, so a constant can be made of them: `const RETENTION = 5.days();`, `const SLUG = "Hello World".lower().replace(" ", "-");`, `const ROOT = 16.0.sqrt();`. That covers durations, numbers, texts, encodings, options, results and arrays. Those that read the clock (`fromNow()`, `time.now()`), and those that take a function (`map`, `filter`, `sortedBy`, ...), are not.
+- Called in a constant, with constant arguments, its value is the constant's: made once, the first time the constant is used. Called anywhere else, it is an ordinary call.
+
 ### Methods
 - Fields are as visible as their struct. `priv name: Type;` makes a field its module's: another module reading, assigning, giving in a literal or matching it is `E2042`, and a literal there that leaves out a `priv` field without a value of its own is `E2042` too. The fields of an `extern struct` are never private. `priv` is a word only before a field's name. `std.reflect` neither shows nor changes a `priv` field.
-- `static fn` in a plain `impl` (not of a trait) declares a function of the type: `Point.origin()`, `geo.Point.origin()`, `Box.of(1)` for an `impl<T> Box<T>`, whose type parameters it takes. It has no `self` (`E8012`) and is not called on a value (`E2015` says how it is). It is as visible as `pub` makes it; `Point.nothing()` is `E2015`. `static` is a word only before `fn` in an `impl`. A method that never names `self` is valid, with a warning (`E8011`).
+- `static fn` in a plain `impl`, or in a trait's when the trait asks for it, declares a function of the type: `Point.origin()`, `geo.Point.origin()`, `Box.of(1)` for an `impl<T> Box<T>`, whose type parameters it takes. It has no `self` (`E8012`) and is not called on a value (`E2015` says how it is). It is as visible as `pub` makes it; `Point.nothing()` is `E2015`. `static` is a word only before `fn` in an `impl` or a `trait`. A method that never names `self` is valid, with a warning (`E8011`).
 - `impl Trait for Type { fn ... }` implements a trait; `impl Type { fn ... }` adds methods that belong to no trait.
 - For a generic struct the type parameters are introduced after `impl` and repeated on the struct: `impl<T> Stack<T> { fn peek() -> T? { ... } }`, `impl<T> Sized for Stack<T> { ... }`. On a `Stack<Int>`, `peek()` then returns `Int?`.
 - A method can have type parameters of its own, given or inferred at the call like those of a generic function: `fn map<U>(f: fn(T) -> U) -> Stack<U>` is called as `stack.map<String>(toString)` or just `stack.map(toString)`.
@@ -199,7 +208,7 @@ Full description: [modules.md](modules.md).
 - **Null.** `case null:` matches null; the cases below it see the value as not null. A match that gives a value, on an optional, handles null with `case null:` or `default` (`E2028`); a statement runs no case for null.
 - **`Any`** accepts every value, and that is all it does: a value of type `Any` can be passed along, printed, converted with `toString` and compared with `==`. It cannot be used as a number, indexed, called, iterated or assigned to a more specific type without a cast.
 - **Casts.** `value as Type` treats a value as a more specific type: out of `Any`, out of an optional or union, or from a trait to a struct implementing it. The cast is verified when it runs and stops the program if the value is something else. A cast that can never succeed (`1 as String`) is a compile error (`E2021`); one to a wider type is free. `as` binds tighter than the binary operators: `v as Int + 1` is `(v as Int) + 1`. The check goes into the value as a type test does: every element of an array, a generic struct by the type it carries, a variant of a generic enum by what it holds. A function type is compared with the signature of the function: it must accept at least what the type passes and return what it promises.
-- **Constants.** A name declared with `const` cannot be assigned (`E2022`). The value it refers to can still be changed: `const xs = [1]; xs[0] = 2;` is fine.
+- **Constants.** A name declared with `const` cannot be assigned (`E2022`), nor can what its value holds: `const xs = [1]; xs[0] = 2;` is refused, and so is `let ys = xs; ys.push(3);`, through a variable that holds the value (`E2022`). Through a parameter, a loop variable or a match, the machine refuses it when it runs. Change a copy: `arrays.copy`, or a new struct.
 - **Cases.** What a case of a match statement does is a block, or one statement without braces, which is the block of it: `case Err(e): return Err(e);`, `case Light.Red: stops += 1;`, `case 0: continue;`. `case a | b:` runs for either pattern and names nothing (`E2029`). `case p if cond:` runs when `p` matches and `cond`, which sees the names of `p`, holds; it is not counted when a match is checked for completeness. `case low..high:` and `case low..=high:` match numbers (`Int` or `Float`).
 - **Defer.** `defer stmt;` and `defer { ... }` run when the enclosing block is left, by any way out, a failure passing through included; the defers of a block run last first, after the value of a `return` has been worked out. The body cannot leave the defer: `return`, `?`, and `break`/`continue` of an outer loop are `E2039`.
 - **Returns.** A function with a return type other than `Void` must return a value on every path (`E2004`). `while true` without a `break`, and a `match` whose cases all return and which has a `default` or handles every variant of an enum, count as returning. Statements that can never run, after a `return`, `break` or `continue`, produce a warning (`E2023`).
@@ -256,7 +265,11 @@ Annotation   = "@" TypeName [TypeArgs] [ "{" [ Ident ":" Expr { "," Ident ":" Ex
 Import       = [ "pub" ] "import" ModulePath [ "." "{" Ident { "," Ident } "}" | "as" Ident ] ";" ;
 ModulePath   = Ident { "." Ident } ;
 Decl         = FnDecl | ExternDecl | ConstDecl | StructDecl | EnumDecl | TraitDecl | ImplDecl ;   (* "pub" not allowed before ImplDecl *)
-ConstDecl    = "const" Ident [ ":" Type ] "=" Expr ";" ;      (* Expr of literals, operators and constants *)
+ConstDecl    = "const" Ident [ ":" Type ] "=" Expr ";" ;      (* Expr of literals, operators, constants and const fn calls *)
+ConstFn      = "const" FnDecl ;                               (* also in an impl *)
+StepDecl     = "step" FnSignature [ "within" Expr ] ( Block | [ "by" Ident [ "undo" Ident ] ] ";" ) ;
+                                 (* neither a Block nor a queue: an open step *)
+CarriedCall  = CallExpr "by" PostfixExpr [ "undo" Ident ] ;   (* the carrier of an open step, its last argument *)
 EnumDecl     = "enum" Ident [BoundedParams] "{" [ Variant { "," Variant } [ "," ] ] "}" ;
 StructDecl   = "struct" Ident [BoundedParams] "{" { { Annotation } [ "priv" ] Ident ":" Type [ "=" Expr ] ( ";" | "," ) } "}" ;
 TraitDecl    = "trait" Ident [TypeParams] "{" { FnSignature ( ";" | Block ) } "}" ;

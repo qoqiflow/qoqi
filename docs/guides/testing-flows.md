@@ -47,8 +47,8 @@ approvals_test.qi
 | `url(inbox)` | The address the inbox gave with `url()`, or `null` while it gave none. A trial's addresses are the same in every run: `https://hooks.test/hooks/trial-<inbox>` |
 | `call(url, message)` | Calls an address, as a provider would, with a value of what the inbox takes (a `Request` on an `Inbox<Request>`), then runs what it wakes. Gives what the daemon would answer: `202`, or `404`, `410`, `429` ([`POST /hooks/{token}`](../reference/http-api.md#post-hookstoken)) |
 | `cancel(reason)` | Cancels the instance, as a person would: it ends `failed`, once its undos have run |
-| `replace(step, function)` | In this trial, calls of the step go to the function, which takes what the step takes and returns what it returns. A step not replaced runs as it is |
-| `calls(step)` | How many times the step has run, attempts again included |
+| `replace(step, function)` | In this trial, calls of the step go to the function, which takes what the step takes and returns what it returns. A step not replaced runs as it is. An [open step](../concepts/steps.md#open-steps-the-call-says-who-carries-it-out) is named by a text, `trial.replace("write", ...)`: the function takes what it takes, its carrier left out, whatever carries out each call |
+| `calls(step)` | How many times the step has run, attempts again included; an open step by its name, `trial.calls("write")` |
 | `result()` | What `run` returned, or `null` while it has not |
 | `status()` | `"waiting"`, `"running"`, `"done"`, `"failed"` or `"stopped"` |
 | `stopped()` | Why it stopped, if it did |

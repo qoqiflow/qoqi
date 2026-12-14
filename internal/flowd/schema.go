@@ -8,6 +8,7 @@ import (
 
 	"github.com/qoqiflow/qoqi/internal/ast"
 	"github.com/qoqiflow/qoqi/internal/flows"
+	"github.com/qoqiflow/qoqi/internal/stdlib"
 )
 
 // What the daemon knows of the program it runs, for the pages: each flow,
@@ -86,10 +87,13 @@ type StepInfo struct {
 	Once    bool     `json:"once,omitempty"` // it returns a Settled: never run twice
 	// Queue is who carries it out, for a step of the application, and
 	// Undo the step that undoes it
-	Queue string    `json:"queue,omitempty"`
-	Undo  string    `json:"undo,omitempty"`
-	Doc   string    `json:"doc,omitempty"`
-	At    *Position `json:"at,omitempty"`
+	Queue string `json:"queue,omitempty"`
+	Undo  string `json:"undo,omitempty"`
+	// Open says each call says what carries it out: Queue is then the
+	// queue a call names, if one does
+	Open bool      `json:"open,omitempty"`
+	Doc  string    `json:"doc,omitempty"`
+	At   *Position `json:"at,omitempty"`
 }
 
 // Schema is what the daemon knows of its program.
@@ -116,6 +120,13 @@ func SchemaOf(entry string, prog *ast.Program, files []string) *Schema {
 			s.structs[d.Name] = d
 		case *ast.EnumDecl:
 			s.enums[d.Name] = d
+		}
+	}
+	// The open steps a queue carries out, by the carrier their calls name
+	carried := map[string]flows.QueueUse{}
+	for _, use := range flows.OpenQueues(prog) {
+		if _, seen := carried[use.Step]; !seen {
+			carried[use.Step] = use
 		}
 	}
 	served := map[string]bool{}
@@ -156,7 +167,13 @@ func SchemaOf(entry string, prog *ast.Program, files []string) *Schema {
 				continue
 			}
 			step := &StepInfo{Name: d.Name, Returns: &Type{Kind: "void", Text: "Void"}, Doc: s.doc(d.Pos.File, d.Pos.Line), At: position(d.BaseNode)}
-			for _, p := range d.Params {
+			params := d.Params
+			if d.Open && len(params) > 0 {
+				// The carrier its calls give it is not what the step is given
+				params = params[:len(params)-1]
+				step.Open = true
+			}
+			for _, p := range params {
 				step.Params = append(step.Params, &Field{Name: p.Name, Type: s.typeOf(p.Type, nil), Default: p.Default != nil})
 			}
 			if d.ReturnType != nil {
@@ -164,6 +181,9 @@ func SchemaOf(entry string, prog *ast.Program, files []string) *Schema {
 				step.Once = strings.HasPrefix(d.ReturnType.Name, "std.flow.Settled")
 			}
 			step.Queue, step.Undo = d.Queue, d.Undo
+			if use, ok := carried[d.Name]; ok && d.Open {
+				step.Queue, step.Undo = use.Queue, lastName(use.Undo)
+			}
 			s.out.Steps = append(s.out.Steps, step)
 		}
 	}
@@ -256,7 +276,7 @@ func (s *schema) typeOf(t *ast.Type, bound map[string]*Type) *Type {
 	if t.Name == "std.flow.Inbox" && len(args) == 1 {
 		return &Type{Kind: "inbox", Elem: args[0], Text: text}
 	}
-	if st := s.structs[t.Name]; st != nil && !strings.HasPrefix(t.Name, "std.") {
+	if st := s.structs[t.Name]; st != nil && (!strings.HasPrefix(t.Name, "std.") || strings.HasPrefix(t.Name, "std.money.")) {
 		s.declare(name, func() *Decl {
 			d := &Decl{Kind: "struct", Name: t.Name, Text: text, Doc: s.doc(st.Pos.File, st.Pos.Line), At: position(st.BaseNode)}
 			d.Fields = s.fields(st.Fields, params(st.TypeParams, args))
@@ -331,9 +351,15 @@ func (s *schema) doc(file string, line int) string {
 	}
 	lines, ok := s.docs[file]
 	if !ok {
-		data, err := os.ReadFile(file)
-		if err == nil {
-			lines = strings.Split(string(data), "\n")
+		var data string
+		if stdlib.IsPath(file) {
+			// The library's files are kept in the binary
+			data, _ = stdlib.Read(file)
+		} else if read, err := os.ReadFile(file); err == nil {
+			data = string(read)
+		}
+		if data != "" {
+			lines = strings.Split(data, "\n")
 		}
 		s.docs[file] = lines
 	}
@@ -378,4 +404,8 @@ func MergeSchemas(entry string, schemas []*Schema) *Schema {
 	sort.Slice(out.Steps, func(i, j int) bool { return out.Steps[i].Name < out.Steps[j].Name })
 	sort.Strings(out.Files)
 	return out
+}
+
+func lastName(name string) string {
+	return name[strings.LastIndex(name, ".")+1:]
 }

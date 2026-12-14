@@ -367,7 +367,7 @@ func TestLanguageServer(t *testing.T) {
 		{12, 30, "shapes.qi:6:11"}, // a method of its enum
 		{11, 20, "shapes.qi:2:9"},  // a type, where it is written
 		{18, 20, "main.qi:7:7"},    // a struct, where a value of it is made
-		{21, 37, "math.qi:276:11"}, // the library: its file is written out to be opened
+		{21, 37, "math.qi:276:17"}, // the library: its file is written out to be opened
 		{17, 14, "nowhere"},        // a type of the language
 		{21, 4, "nowhere"},         // a builtin
 	} {
