@@ -336,7 +336,7 @@ pub fn measure(name: String, amount: Float, unit: String = "", attributes: Dict<
 // How much of a measure every instance of every flow noted over the
 // last hour, day or month: what a budget is checked against.
 //
-//     if flow.total("llm.dollars", Per.Day) >= 20.0 { ... }
+//     if flow.total("llm.dollars", Per.Day).usd() >= 20.usd() { ... }
 pub fn total(name: String, per: Per) -> Float {
     let tx = store()!;
     tx.exec(measuresTable)!;

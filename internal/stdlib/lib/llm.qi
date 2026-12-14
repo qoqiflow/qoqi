@@ -69,6 +69,8 @@ import std.time.{Duration};
 import std.io;
 import std.path;
 import std.ops.{Show};
+import std.money;
+import std.money.{Money, Usd};
 
 // What a field or a struct is for, said to the model in the shape it is
 // asked for, and for a tool, in what it is given; before an open step, what
@@ -536,7 +538,7 @@ impl Client {
 // field of a flow, written once and named after `by`.
 //
 //     const opus = Model.Anthropic("claude-opus-5-5");
-//     const haiku = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(20.0, Per.Day));
+//     const haiku = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(20.usd(), Per.Day));
 //     const nightly = haiku.batched(6.hours());
 //
 //     @llm.Describe { text: "A push notification that brings this person back to the app" }
@@ -551,10 +553,10 @@ impl Client {
 pub enum Model {
     Anthropic(String),
     OpenAI(String),
-    Short(Model, Int),            // at most that many tokens in the answer
-    OrElse(Model, Model),         // the second when the first fails
-    Budgeted(Model, Float, Per),  // nothing past that many dollars over the period
-    Batched(Model, Int),          // through the Message Batches API, at half the price
+    Short(Model, Int),          // at most that many tokens in the answer
+    OrElse(Model, Model),       // the second when the first fails
+    Budgeted(Model, Usd, Per),  // nothing past that much over the period
+    Batched(Model, Int),        // through the Message Batches API, at half the price
 }
 
 impl Model {
@@ -569,10 +571,10 @@ impl Model {
         return Model.OrElse(self, other);
     }
 
-    // The same model, as long as every step it carried out over the
-    // period cost less than that many dollars in all, by flow.total.
-    pub const fn budget(dollars: Float, per: Per) -> Model {
-        return Model.Budgeted(self, dollars, per);
+    // The same model, as long as what the models cost over the period,
+    // by flow.total, is under the limit: budget(20.usd(), Per.Day).
+    pub const fn budget(limit: Usd, per: Per) -> Model {
+        return Model.Budgeted(self, limit, per);
     }
 
     // The same model, asked through the Message Batches API: half the
@@ -613,12 +615,13 @@ impl Model {
                 }
             }
 
-            case Budgeted(inner, dollars, per): {
-                let spent = flow.total("llm.dollars", per);
+            case Budgeted(inner, limit, per): {
+                // To the nearest cent: a call costs a fraction of one
+                let spent = flow.total("llm.dollars", per).usd();
 
-                if spent >= dollars {
+                if spent >= limit {
                     return Err(Failed {
-                        message: "the budget is spent: ${spent} of ${dollars} dollars over the last ${perName(per)}",
+                        message: "the budget is spent: ${spent.format()} of ${limit.format()} over the last ${perName(per)}",
                     });
                 }
 
@@ -767,16 +770,20 @@ fn carried(client: Client, call: Call, settings: Settings) -> Result<Json, Faile
 
 // What a call cost, in dollars, by the prices of Anthropic per million
 // tokens; half through a batch. An estimate: 0 for a model it does not
-// know.
+// know. A call often costs less than a cent, which a Usd cannot hold, so
+// the cost is counted in whole hundred-millionths of a cent, and only made
+// a Float of dollars at the end, for flow.measure.
 fn dollarsOf(model: String, usage: Usage, batched: Bool) -> Float {
     let (input, output) = pricesOf(model);
 
-    let read = usage.input.toFloat() * input
-        + usage.output.toFloat() * output
-        + usage.cacheRead.toFloat() * input * 0.1
-        + usage.cacheWrite.toFloat() * input * 1.25;
+    // Cents per million tokens, times the tokens, times 100: a cache read
+    // is a tenth of the price of the input, a cache write a quarter more
+    let units = usage.input * input.amount() * 100
+        + usage.output * output.amount() * 100
+        + usage.cacheRead * input.amount() * 10
+        + usage.cacheWrite * input.amount() * 125;
 
-    let dollars = read / 1000000.0;
+    let dollars = units.toFloat() / 10000000000.0;
 
     if batched {
         return dollars / 2.0;
@@ -785,42 +792,43 @@ fn dollarsOf(model: String, usage: Usage, batched: Bool) -> Float {
     return dollars;
 }
 
-fn pricesOf(model: String) -> (Float, Float) {
+// The prices of a model, for a million tokens in and a million out.
+fn pricesOf(model: String) -> (Usd, Usd) {
     match model {
         case "claude-fable-5-2": {
-            return (8.0, 40.0);
+            return (8.usd(), 40.usd());
         }
 
         case "claude-fable-5-1" | "claude-fable-5": {
-            return (10.0, 50.0);
+            return (10.usd(), 50.usd());
         }
 
         case "claude-opus-5-5": {
-            return (4.0, 20.0);
+            return (4.usd(), 20.usd());
         }
 
         case "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6": {
-            return (5.0, 25.0);
+            return (5.usd(), 25.usd());
         }
 
         case "claude-sonnet-5-5" | "claude-sonnet-5": {
-            return (2.0, 10.0);
+            return (2.usd(), 10.usd());
         }
 
         case "claude-sonnet-4-6": {
-            return (3.0, 15.0);
+            return (3.usd(), 15.usd());
         }
 
         case "claude-haiku-5-5": {
-            return (0.1, 0.5);
+            return (Usd { amount: 10 }, Usd { amount: 50 });
         }
 
         case "claude-haiku-4-5": {
-            return (1.0, 5.0);
+            return (1.usd(), 5.usd());
         }
 
         default: {
-            return (0.0, 0.0);
+            return (0.usd(), 0.usd());
         }
     }
 }

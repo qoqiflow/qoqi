@@ -1600,9 +1600,10 @@ What `llm.anthropic`, `llm.openai` and `llm.fake` give is a `Client`: the progra
 ```rust
 import std.llm.{Model};
 import std.flow.{Per};
+import std.money;
 
 const opus = Model.Anthropic("claude-opus-5-5");
-const writer = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(5.0, Per.Day));
+const writer = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(5.usd(), Per.Day));
 const nightly = writer.batched(6.hours());
 ```
 
@@ -1611,10 +1612,10 @@ const nightly = writer.batched(6.hours());
 | `Model.Anthropic(name)`, `Model.OpenAI(name)` | The model of that name, the key and the address as `llm.anthropic` and `llm.openai` read them |
 | `model.short(tokens)` | The same, the answer in so many tokens at most |
 | `model.orElse(other)` | `other` when the first fails, an answer cut short included: `haiku.short(800).orElse(opus)` is Haiku when 800 tokens are enough, and Opus, not short, when they are not |
-| `model.budget(dollars, Per.Day)` | The model while what the program spent on models over the last day, hour or month (`Per.Hour`, `Per.Day`, `Per.Month`) is under `dollars`; past it, a failure: the model an `orElse` around it gives, or the step is not carried out |
+| `model.budget(limit, Per.Day)` | The model while what the program spent on models over the last day, hour or month (`Per.Hour`, `Per.Day`, `Per.Month`) is under `limit`, a [`Usd`](#stdmoney) such as `20.usd()` (to the nearest cent); past it, a failure: the model an `orElse` around it gives, or the step is not carried out |
 | `model.batched(within)` | Sent in a batch of Anthropic's Message Batches, at half the price, the step waiting `within` at most for it |
 
-The model is asked the step's `@llm.Describe`, or "Carry out" and its name, then what it was given as JSON, and told the shape of what it returns, as `extract` is. Each call measures what it cost, with `flow.measure`: `llm.tokens` (`{token}`) and `llm.dollars` (`USD`, from the price of the model), with the attribute `model`. The console shows them, and the daemon sends them to OpenTelemetry ([measures](../../guides/production.md#measures-and-opentelemetry)). A failure that may pass, a 429, a 529, the network, is the step asking to be run again (`flow.retry`).
+The model is asked the step's `@llm.Describe`, or "Carry out" and its name, then what it was given as JSON, and told the shape of what it returns, as `extract` is. Each call measures what it cost, with `flow.measure`: `llm.tokens` (`{token}`) and `llm.dollars` (`USD`, from the price of the model, a `Usd` per million tokens; a Float, since one call often costs a fraction of a cent), with the attribute `model`. The console shows them, and the daemon sends them to OpenTelemetry ([measures](../../guides/production.md#measures-and-opentelemetry)). A failure that may pass, a 429, a 529, the network, is the step asking to be run again (`flow.retry`).
 
 A step carried out by a model waits for its batch inside the step: a daemon that restarts sends it again.
 

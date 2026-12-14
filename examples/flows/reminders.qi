@@ -23,6 +23,7 @@ import std.flow;
 import std.flow.{Flow, Inbox, Per};
 import std.llm;
 import std.llm.{Model};
+import std.money;
 import std.time;
 import std.time.{Duration};
 
@@ -46,7 +47,7 @@ pub enum Outcome {
 }
 
 const opus = Model.Anthropic("claude-opus-5-5");
-const writer = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(5.0, Per.Day));
+const writer = Model.Anthropic("claude-haiku-5-5").short(800).orElse(opus.budget(5.usd(), Per.Day));
 
 pub struct Reminder {
     invoice: Invoice;

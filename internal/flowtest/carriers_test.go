@@ -101,12 +101,13 @@ import std.flow;
 import std.flow.{Flow, Per};
 import std.llm;
 import std.llm.{Model};
+import std.money;
 
 pub struct Person { firstName: String; unpaid: Int; }
 pub struct Push { title: String; body: String; }
 
 const haiku = Model.Anthropic("claude-haiku-5-5").short(800);
-const capped = Model.Anthropic("claude-opus-5-5").budget(5.0, Per.Day).orElse(haiku);
+const capped = Model.Anthropic("claude-opus-5-5").budget(5.usd(), Per.Day).orElse(haiku);
 
 @llm.Describe { text: "A push that brings this person back to the app" }
 step fn personalize(person: Person) -> Push;
