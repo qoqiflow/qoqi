@@ -565,6 +565,9 @@ func (s *SQL) Save(inst *Instance) error {
 				return err
 			}
 		}
+		if err := s.forgetSpent(tx, inst); err != nil {
+			return err
+		}
 		if inst.Status == Waiting {
 			if err := s.wakeIfAnswered(tx, inst); err != nil {
 				return err
@@ -579,6 +582,21 @@ func (s *SQL) Save(inst *Instance) error {
 		}
 		return nil
 	})
+}
+
+// forgetSpent deletes, in a save of an instance, the messages it took that
+// no replay takes again. Of one sent with a key, the key stays, without
+// what it said: sent again, it is still one message.
+func (s *SQL) forgetSpent(tx *sql.Tx, inst *Instance) error {
+	before := inst.spentBefore()
+	if before == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(s.q(`DELETE FROM messages WHERE instance = ? AND taken = 1 AND pass < ? AND key = ''`), inst.ID, before); err != nil {
+		return err
+	}
+	_, err := tx.Exec(s.q(`UPDATE messages SET data = '' WHERE instance = ? AND taken = 1 AND pass < ? AND data != ''`), inst.ID, before)
+	return err
 }
 
 // makeStarted makes, in a save of the instance that started it, an

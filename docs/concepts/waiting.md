@@ -54,6 +54,8 @@ $ qoqi send expense:1 answers '{"approved": true, "why": ""}' --key mail-1
 
 or `POST /api/instances/{id}/inboxes/{inbox}` ([HTTP API](../reference/http-api.md)). The **key** makes a message sent twice one message. The message's type is checked against the inbox's.
 
+A message is kept until the flow needs it no more. Once taken, it is deleted from the store when the instance reaches its next `stage`, or ends: until then a replay may take it again. Of a message sent with a key, the key alone stays, so that the same one sent later is still not taken twice. A flow that takes messages in a loop without a `stage` keeps them all until it ends.
+
 ### An address for a provider
 
 A provider that answers later, a video rendered or a payment settled, calls back an address rather than the daemon's API. `url()` gives an inbox an address of its own, which the world calls without the daemon's token: the address is the secret.

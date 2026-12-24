@@ -246,6 +246,20 @@ func (m *Memory) Save(inst *Instance) error {
 			}
 		}
 	}
+	// What no replay takes again is forgotten, but for its key
+	if before := inst.spentBefore(); before > 0 {
+		kept := m.messages[inst.ID][:0]
+		for _, msg := range m.messages[inst.ID] {
+			if msg.taken && msg.pass < before {
+				if msg.key == "" {
+					continue
+				}
+				msg.data = nil
+			}
+			kept = append(kept, msg)
+		}
+		m.messages[inst.ID] = kept
+	}
 	saved := inst.copy()
 	saved.Taking, saved.Starting, saved.untake = nil, nil, false
 	saved.Cancel = ""

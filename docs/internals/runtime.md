@@ -323,7 +323,7 @@ send(id, channel, key, value):
     Ok(Delivered)
 ```
 
-A send from outside never waits: an application answering a webhook gets `Err(Full)` at once, and can tell the provider to try again later. A send may name the instance's `birth`, which `start` gave: a message meant for an instance that is gone then gets `Err(Ended)` instead of reaching a namesake started since. The key is the sender's: a provider that delivers a webhook twice (`evt_9f2` both times, a week apart or not) puts one `Paid` in the channel, not two, because a message is kept, marked taken, for as long as a sender may repeat it: `--keep` again, thirty days, and then the sweeper deletes it; a subscription of three years holds a month of webhooks, not three years, and a sender that repeats after a month is sending again. Without a key, every send is a message.
+A send from outside never waits: an application answering a webhook gets `Err(Full)` at once, and can tell the provider to try again later. A send may name the instance's `birth`, which `start` gave: a message meant for an instance that is gone then gets `Err(Ended)` instead of reaching a namesake started since. The key is the sender's: a provider that delivers a webhook twice (`evt_9f2` both times, a week apart or not) puts one `Paid` in the channel, not two, because its key is kept for as long as the instance is. What a message said is deleted by the write in which the instance passes the stage after it was taken, or ends: no replay takes it again. Without a key, every send is a message, and nothing of it stays.
 
 What comes from outside is taken into the channel at the instance's next write, behind the values already in it from inside, and from then on it is an ordinary value of the channel: the order of a channel is the order things were put in it. A message that lands as the instance ends, between its last turn and its last write, stays untaken: the sender was told `Delivered`, which was true, and `flow show` lists it with the ended instance.
 
@@ -438,7 +438,7 @@ CREATE TABLE channels (                       -- so that send never opens a stat
     PRIMARY KEY (instance, channel)
 );
 
-CREATE TABLE messages (                       -- sent from outside; kept --keep after taken
+CREATE TABLE messages (                       -- sent from outside; its value goes at the stage after
     seq      INTEGER PRIMARY KEY,             -- in the order they came
     instance TEXT NOT NULL, channel INTEGER NOT NULL,
     key      TEXT,                            -- the sender's, if any
@@ -522,7 +522,7 @@ A daemon that stopped for a minute (its machine paused, its collector ran) and c
 
 **`resume`** and **`end`** are a person's, on a `stopped` instance with no lease. `resume` sets `waiting` and a wait `after` already over, so that `due` finds it; it deletes the attempts that ended `failed`, except those of `Settled` steps, so that the fixed steps run again; for an instance stopped in its `finish` phase it marks the attempts of the undos that gave `Err` as `retry`, so that they run again as a next attempt, and `flow.attempt()` tells them so; for an instance stopped in its `run` phase it also sets `state` = `at_stage`, `version` = the newest, and untakes the messages taken since: the daemon that takes it up then migrates it on the way, as it would at a stage, and the first `save` writes the migrated state. `end` ends the instance as it would have ended had its undos run: `done` with the `Err` that `run` returned, or `failed` for a cancellation, `result` as written when it entered `finish`, and a note that a person ended it; it sets `cancel` on its living children as an ending `save` does, and takes one off the parent's wait.
 
-**Sweeping.** Now and then the daemon deletes the ended instances past their `keep_until` that nothing has: no `waits.other`, no `members.child`, no living child (`parent`). An `Instance<F>` kept in a variable is not seen by it, and a `wait` on it after that gives `Err(Cancelled { reason: "gone" })`. Their rows in every table go with them, their messages and attempts too, and their names are free. It also deletes the messages of living instances taken more than `--keep` ago, and forgets `daemons` whose heartbeat is long over.
+**Sweeping.** Now and then the daemon deletes the ended instances past their `keep_until` that nothing has: no `waits.other`, no `members.child`, no living child (`parent`). An `Instance<F>` kept in a variable is not seen by it, and a `wait` on it after that gives `Err(Cancelled { reason: "gone" })`. Their rows in every table go with them, their messages and attempts too, and their names are free. It also forgets `daemons` whose heartbeat is long over.
 
 A store on another database, Postgres first, is the same tables; its daemons are told of a message or a cancellation at once (`LISTEN`/`NOTIFY`) instead of on their next look, and the clock is the database's `now()`. Two counts are read and then written, `left` of a new `all` and the fullness of a channel: with several writers they lock the rows they count (`SELECT ... FOR UPDATE` on the children's rows in `instances`, on the channel's row), so that a child ending or a message landing between the count and the write is counted; `due` reads with `SKIP LOCKED`, so that daemons do not queue on one another.
 

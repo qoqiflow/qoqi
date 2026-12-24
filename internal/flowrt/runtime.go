@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -148,6 +149,19 @@ const Never = int64(1) << 62
 // ended says whether an instance has ended.
 func (i *Instance) ended() bool {
 	return i.Status == Done || i.Status == Failed
+}
+
+// spentBefore is the pass before which the messages it took are never read
+// again. A replay takes again those since its last stage, or all of them
+// before its first; an instance that ended is not played again.
+func (i *Instance) spentBefore() int {
+	switch {
+	case i.ended():
+		return math.MaxInt32
+	case i.AtStage != nil:
+		return i.AtStage.Pass
+	}
+	return 0
 }
 
 func (i *Instance) copy() *Instance {

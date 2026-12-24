@@ -283,3 +283,61 @@ func TestAMessageIsNotSleptThrough(t *testing.T) {
 		}
 	}
 }
+
+// What a message said is gone from the store once the instance passes the
+// stage after it took it, and once it ends; a key sent before is still
+// known.
+func TestAMessageTakenIsForgotten(t *testing.T) {
+	forgotten := func(t *testing.T, store flowrt.Store) {
+		rt := flowrt.New(compiled(t, inboxes), store, &bytes.Buffer{})
+		if _, err := rt.Start("c", "Counter", []byte(`{"n": 0}`)); err != nil {
+			t.Fatal(err)
+		}
+		send := func(key, command string) bool {
+			already, err := rt.Send("c", "commands", key, []byte(command))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for n := 1; n > 0; {
+				if n, err = rt.RunDue(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return already
+		}
+		said := func() string {
+			out := ""
+			for _, msg := range store.Taken("c", 0) {
+				out += string(msg.Data)
+			}
+			return out
+		}
+
+		send("", add("1"))
+		send("k", add("2"))
+		if got := said(); got != "" {
+			t.Errorf("two stages later, the store still holds %s", got)
+		}
+		if !send("k", add("2")) {
+			t.Errorf("a key sent before: expected already")
+		}
+
+		send("", stop)
+		inst, _, _ := store.Get("c")
+		if inst.Status != flowrt.Done || string(inst.Result) != "3" {
+			t.Errorf("expected done with 3, got %s %s %q", inst.Status, inst.Result, inst.Stopped)
+		}
+		if got := said(); got != "" {
+			t.Errorf("ended, the store still holds %s", got)
+		}
+	}
+
+	t.Run("memory", func(t *testing.T) { forgotten(t, flowrt.NewMemory()) })
+	for _, p := range places(t) {
+		t.Run(p.name, func(t *testing.T) {
+			store := p.open(t, p.fresh(t))
+			defer store.Close()
+			forgotten(t, store)
+		})
+	}
+}
